@@ -741,7 +741,12 @@ export class CommandRoom {
       if (!OPEN.has(task.status)) continue;
       const state = `${task.status}:${task.waitingReason ?? ''}`;
       if (!task.watch || task.watch.state !== state) {
-        task.watch = { state, since: at, attempts: task.watch?.attempts ?? 0, nudges: 0, lastNudgeAt: null };
+        // A computer that keeps dropping and coming back flips the task between states: the clock restarts, but the
+        // last reminder's time is kept, so the room is not told the same thing again on every flip.
+        task.watch = {
+          state, since: at, attempts: task.watch?.attempts ?? 0, nudges: 0, lastNudgeAt: task.watch?.lastNudgeAt ?? null,
+          ...(task.watch?.sends !== undefined ? { sends: task.watch.sends } : {}),
+        };
       }
       const watch = task.watch;
       const employee = employees.find((item) => item.id === task.employeeId);
@@ -782,7 +787,7 @@ export class CommandRoom {
         remind(10, `${code}「${shortTitle(task.title)}」在等模型恢复。请到「管理设置」检查模型连接和额度。`);
       } else if (task.status === 'assigned' && online) {
         if (age >= 10 && watch.attempts < MAX_ATTEMPTS) again(`${code}「${shortTitle(task.title)}」派出 ${age} 分钟还没被 @${name} 的电脑领取，我已重新派发。`);
-        else if (watch.attempts >= MAX_ATTEMPTS) remind(10, `${code}「${shortTitle(task.title)}」重新派发 ${watch.attempts} 次仍没被领取。@${name} 可能绑在一台没有运行 Link 的电脑上（比如重新配对之前的旧记录）。请到「管理设置 → 已连接的电脑」看它绑在哪台电脑：改绑到正在运行 Link 的那台，或移除旧电脑。改好后说“重试 ${code}”。`);
+        else if (watch.attempts >= MAX_ATTEMPTS) remind(10, `${code}「${shortTitle(task.title)}」重新派发 ${watch.attempts} 次仍没被领取。常见原因：@${name} 那台电脑上的 Link 是旧版本（旧版收不到重新派发的任务），或那台电脑反复断线。请在那台电脑上从「管理设置 → 已连接的电脑」下载最新版 Link 安装并重启；也看一下 @${name} 绑的是不是正在运行 Link 的那台电脑。处理好后说“重试 ${code}”。`);
       } else if (task.status === 'running') {
         remind(30, `${code}「${shortTitle(task.title)}」@${name} 已经 ${age} 分钟没有新进展，我在盯着。如果卡住了，可以在任务上取消，或告诉我重试。`);
       }
