@@ -6,7 +6,7 @@ import { employeesState } from '../employees/index.js';
 import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, workersState } from '../workers/index.js';
 import { linkMayBeOnline, linkOnline } from '../workers/presence.js';
 import type { PlatformSource, RoomBrain, RoomBrainInput } from './brain.js';
-import { isGreeting, smallTalkReply, asksBoard, asksRetry } from './intent.js';
+import { isGreeting, smallTalkReply, asksBoard, asksRetry, askedTaskNumber, complainsNotDone } from './intent.js';
 import {
   bindDocumentStore, attachmentHeader, documentBytes, documentStore, DocumentError, findDocument, readPage, saveDocument, MAX_DOCUMENT_BYTES,
   type RoomDocument,
@@ -282,6 +282,21 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   }
   // A question about a numbered task is answered from the task, not read by the model.
   let aboutTask = !body.followupTo && !room.namesEmployee(body.body) ? room.answerAboutTask(body.body, viewer, body.roomId) : null;
+  // "任务t296啊 你没有完成啊", or "怎么还没好" as a follow-up on a task: a nudge about work already given, never new work.
+  // Super Agent answers with the task's state and, when the task is open but not being worked, sends it again.
+  const nudgedId = room.namesEmployee(body.body) || !complainsNotDone(body.body) ? null
+    : aboutTask !== null ? `task_${askedTaskNumber(body.body)}`
+      : typeof body.followupTo === 'string' && body.followupTo ? body.followupTo : null;
+  if (nudgedId && !room.hasClientMessage(body.roomId, body.clientMessageId)) {
+    aboutTask ??= room.answerTask(nudgedId, viewer, body.roomId);
+    const nudged = room.listTasks(viewer, body.roomId).find((task) => task.id === nudgedId);
+    if (nudged && (nudged.status === 'assigned' || nudged.status === 'waiting') && !nudged.hold) {
+      const again = await retryAndSay(viewer, body.roomId, [Number(/(\d+)$/.exec(nudgedId)?.[1])]);
+      if (again) aboutTask = `${aboutTask}\n\n${again}`;
+    }
+    // Answered about that task: the message is not a follow-up that makes a new one.
+    body.followupTo = null;
+  }
   // "重试 T-5", "全部重试": a person tells Super Agent to start tasks over; it does, and says what happened.
   const retryAsk = !body.followupTo && !room.namesEmployee(body.body) ? asksRetry(body.body) : null;
   if (aboutTask === null && retryAsk && !room.hasClientMessage(body.roomId, body.clientMessageId)) {

@@ -97,7 +97,7 @@ it('a task no computer picked up is sent again after 10 minutes, then the person
   s.later(10);
   const told = s.say();
   assert.deepEqual(told.retry, []);
-  assert.match(told.messages[0]!.body, /请检查 @运营员工 那台电脑的 Link/);
+  assert.match(told.messages[0]!.body, /@运营员工 可能绑在一台没有运行 Link 的电脑上.*管理设置 → 已连接的电脑.*重试 T-1/);
   assert.equal(s.task(made.id).id, made.id);
 });
 

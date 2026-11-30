@@ -90,12 +90,23 @@ export function needsParameters(body: string): boolean {
   return !(EMAIL.test(text) || QUOTED.test(text) || RECORD.test(text));
 }
 
-const TASK_NUMBER = /(?:^|[^A-Za-z0-9])t-?(\d{1,6})(?![0-9])/iu;
+const TASK_NUMBER = /(?:^|[^A-Za-z0-9])(?:t-?\s*|任务\s*(?:t-?)?\s*)(\d{1,6})(?![0-9])/iu;
 const ASKS_ABOUT = /[?？]|是什么|是啥|什么任务|怎么样|怎样了|进展|进度|状态|完成了吗|好了吗|做完|在干嘛|what|status|how/iu;
+/** "你没有完成啊", "怎么还没好", "还没做", "卡住了", "快点": urging or complaining about work already given. */
+const NOT_DONE = /没(?:有)?(?:完成|做完|做好|弄好|搞定|好|做|动)|还没|怎么还|为什么还|咋还|卡住|卡着|不动|没反应|没动静|催一下|快点|赶紧|抓紧|结果呢|好了没|好没好|搞定没|done yet|not done|still not|stuck/iu;
 
-/** "T-5是什么任务？", "t5 怎么样了": the number of the task a question is about, else null. */
+/** "T-5是什么任务？", "t5 怎么样了", "任务t296啊 你没有完成啊": the number of the task a message is about, else null. */
 export function askedTaskNumber(body: string): number | null {
   const match = TASK_NUMBER.exec(body);
-  if (!match || !ASKS_ABOUT.test(body)) return null;
+  if (!match || !(ASKS_ABOUT.test(body) || NOT_DONE.test(body))) return null;
   return Number(match[1]);
+}
+
+/**
+ * A message that only urges or complains that work already given is not done ("你没有完成啊", "怎么还没好"), with no
+ * new work in it. Super Agent answers with the task's state and sends it again; it never becomes a new task.
+ */
+export function complainsNotDone(body: string): boolean {
+  const text = workText(body);
+  return text.length <= 60 && NOT_DONE.test(text);
 }
