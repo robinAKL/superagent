@@ -1,0 +1,74 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { freePath, insideFolder, runTool, safeName } from './room-docs-mcp.mjs';
+import { roomDocsServer, ROOM_DOCS_HINT } from './agent.mjs';
+
+function setup() {
+  const folder = mkdtempSync(join(tmpdir(), 'room docs '));
+  const bridgeFile = join(mkdtempSync(join(tmpdir(), 'room bridge ')), 'bridge.json');
+  writeFileSync(bridgeFile, JSON.stringify({ url: 'http://127.0.0.1:4567/room-docs', secret: 's3cret' }));
+  const calls = [];
+  const docs = { doc_1: { id: 'doc_1', name: '需求.md', mimeType: 'text/markdown', size: 6, uploaderKind: 'user', uploaderName: 'owner', createdAt: '2026-11-30T00:00:00.000Z' } };
+  const fetcher = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url, auth: init.headers.authorization, body });
+    const op = url.split('/').pop();
+    const json = (status, data) => ({ ok: status < 300, status, json: async () => data });
+    if (op === 'list') return json(200, { documents: Object.values(docs) });
+    if (op === 'read') return docs[body.documentId] ? json(200, { document: docs[body.documentId], readable: true, text: '# 需求', offset: 0, total: 4, nextOffset: null }) : json(404, { error: 'document_not_found' });
+    if (op === 'download') return json(200, { document: docs.doc_1, base64: Buffer.from('# 需求').toString('base64') });
+    if (op === 'upload') return json(201, { document: { ...docs.doc_1, id: 'doc_2', name: body.name, uploaderKind: 'employee', uploaderName: '分析员' } });
+    return json(404, {});
+  };
+  return { folder, env: { SUPERAGENT_ROOM_DOCS_FILE: bridgeFile, SUPERAGENT_ROOM_DOCS_DIR: folder }, fetcher, calls };
+}
+
+test('paths stay inside the project folder and never overwrite', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'room docs '));
+  assert.equal(insideFolder(folder, '../escape.txt'), null);
+  assert.equal(insideFolder(folder, 'C:/Windows/win.ini'), null);
+  assert.equal(insideFolder(folder, ''), null);
+  assert.ok(insideFolder(folder, 'out/report.docx').endsWith(join('out', 'report.docx')));
+  assert.equal(insideFolder(folder, 'missing.txt', { mustExist: true }), null);
+  writeFileSync(join(folder, 'a.txt'), 'x');
+  assert.equal(freePath(join(folder, 'a.txt')), join(folder, 'a (1).txt'));
+  assert.equal(safeName('..\\..\\a:b.txt'), 'a_b.txt');
+});
+
+test('lists, reads, downloads and uploads through the Link bridge with the task secret', async () => {
+  const { folder, env, fetcher, calls } = setup();
+  const listed = await runTool('room_documents_list', {}, { env, fetcher });
+  assert.deepEqual(listed.documents.map((doc) => doc.name), ['需求.md']);
+  assert.equal(calls[0].url, 'http://127.0.0.1:4567/room-docs/list');
+  assert.equal(calls[0].auth, 'Bearer s3cret');
+  assert.equal((await runTool('room_document_read', { documentId: 'doc_1' }, { env, fetcher })).text, '# 需求');
+  await assert.rejects(runTool('room_document_read', { documentId: 'doc_9' }, { env, fetcher }), /No such document/);
+
+  const saved = await runTool('room_document_download', { documentId: 'doc_1' }, { env, fetcher });
+  assert.equal(readFileSync(saved.savedTo, 'utf8'), '# 需求');
+  assert.equal(saved.relativePath, join('room-documents', '需求.md'));
+  const again = await runTool('room_document_download', { documentId: 'doc_1' }, { env, fetcher });
+  assert.equal(again.relativePath, join('room-documents', '需求 (1).md'));
+  await assert.rejects(runTool('room_document_download', { documentId: 'doc_1', saveAs: '../x.md' }, { env, fetcher }), /inside the project folder/);
+
+  mkdirSync(join(folder, 'out'));
+  writeFileSync(join(folder, 'out', '报价.csv'), 'a,b\n1,2');
+  const up = await runTool('room_document_upload', { path: 'out/报价.csv' }, { env, fetcher });
+  assert.equal(up.uploaded.name, '报价.csv');
+  assert.equal(Buffer.from(calls.at(-1).body.base64, 'base64').toString(), 'a,b\n1,2');
+  await assert.rejects(runTool('room_document_upload', { path: '../secret.txt' }, { env, fetcher }), /inside the project folder/);
+  await assert.rejects(runTool('room_documents_list', {}, { env: { SUPERAGENT_ROOM_DOCS_DIR: folder }, fetcher }), /not available/);
+});
+
+test('the server config keeps the secret off the command line and is removed afterwards', () => {
+  const room = roomDocsServer({ directory: 'C:/work' }, { url: 'http://127.0.0.1:1/room-docs', secret: 'abc' });
+  assert.ok(!room.server.args.join(' ').includes('abc'));
+  assert.equal(JSON.parse(readFileSync(room.server.env.SUPERAGENT_ROOM_DOCS_FILE, 'utf8')).secret, 'abc');
+  room.cleanup();
+  assert.equal(existsSync(room.server.env.SUPERAGENT_ROOM_DOCS_FILE), false);
+  assert.equal(roomDocsServer({ directory: 'C:/work' }, null), null);
+  assert.match(ROOM_DOCS_HINT, /room_document_upload/);
+});

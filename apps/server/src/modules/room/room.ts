@@ -37,6 +37,16 @@ export interface RoomMessage {
   taskIds: string[];
   /** message: someone speaking. reply: the super agent answering. report / review / cancel: an event on a task. */
   kind: MessageKind;
+  /** Files shared with this message (room documents). Everyone who can see the message can open them. */
+  attachments?: MessageAttachment[];
+}
+
+/** A room document as a message carries it: enough to show the file card; the bytes come from /room/documents. */
+export interface MessageAttachment {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
 }
 
 export type MessageKind = 'message' | 'reply' | 'report' | 'review' | 'cancel' | 'hold' | 'resume' | 'contract' | 'nudge';
@@ -138,6 +148,8 @@ export interface PostInput {
    * sent (a mailbox's sending rule), so the task needs no approval of its own. Never set from a person's message.
    */
   systemWork?: boolean;
+  /** Room documents the author uploaded and sends with this message. A message may be only files (empty body). */
+  attachments?: MessageAttachment[];
 }
 
 const OPEN: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['assigned', 'running', 'waiting']);
@@ -265,7 +277,10 @@ export class CommandRoom {
   snapshot(): RoomSnapshot {
     return {
       seq: this.seq,
-      messages: this.messages.map((message) => ({ ...message, mentions: [...message.mentions], taskIds: [...message.taskIds] })),
+      messages: this.messages.map((message) => ({
+        ...message, mentions: [...message.mentions], taskIds: [...message.taskIds],
+        ...(message.attachments ? { attachments: message.attachments.map((file) => ({ ...file })) } : {}),
+      })),
       tasks: this.tasks.map((task) => withDefaults(task)),
       members: [...this.members.entries()].map(([roomId, userIds]) => ({ roomId, userIds: [...userIds] })),
     };
@@ -275,7 +290,10 @@ export class CommandRoom {
     const room = new CommandRoom(employees);
     room.seq = saved.seq;
     for (const message of saved.messages) {
-      const copy = { ...message, mentions: [...message.mentions], taskIds: [...message.taskIds], kind: kindOf(message, saved.tasks) };
+      const copy = {
+        ...message, mentions: [...message.mentions], taskIds: [...message.taskIds], kind: kindOf(message, saved.tasks),
+        ...(message.attachments?.length ? { attachments: message.attachments.map((file) => ({ ...file })) } : {}),
+      };
       room.messages.push(copy);
       room.byClientId.set(`${copy.roomId}:${copy.clientMessageId}`, copy);
     }
@@ -332,8 +350,11 @@ export class CommandRoom {
       // A follow-up belongs with the task it continues, so the people on that task see it.
       taskIds: originalVisible ? [original.id] : [],
       kind: 'message',
+      ...(input.attachments?.length ? { attachments: input.attachments.map((file) => ({ ...file })) } : {}),
     });
     this.byClientId.set(key, message);
+    // Files with no words: shared in the conversation, nothing for Super Agent to answer.
+    if (!input.body.trim() && message.attachments?.length) return { message, reply: null, task: null, duplicate: false };
     if (input.defer) {
       // Stored now so the person sees it sent; Super Agent's answer follows through answerDeferred().
       this.deferred.set(message.id, input);
@@ -883,9 +904,42 @@ export class CommandRoom {
   /** The text Link runs for a task, with the team board as context. Only this task is the work. */
   dispatchPrompt(task: RoomTask): string {
     const board = this.boardFor(task);
+    const files = this.taskFiles(task);
+    const attached = files.length
+      ? `\n\n附件（指挥室共享文件，用 room_document_read 读取、room_document_download 下载）：\n${files.map((file) => `- ${file.name}（documentId: ${file.id}）`).join('\n')}`
+      : '';
     return board
-      ? `${task.title}\n\n---\n你在做的是 ${taskCode(task)}，只做这一个任务。下面是指挥室看板上其他未完成的任务，仅供了解团队进度，不要去做：\n${board}`
-      : task.title;
+      ? `${task.title}${attached}\n\n---\n你在做的是 ${taskCode(task)}，只做这一个任务。下面是指挥室看板上其他未完成的任务，仅供了解团队进度，不要去做：\n${board}`
+      : task.title + attached;
+  }
+
+  /** Files sent with the message that created this task, and with the messages of the tasks it follows up. */
+  taskFiles(task: RoomTask): MessageAttachment[] {
+    const files = new Map<string, MessageAttachment>();
+    const seen = new Set<string>();
+    let current: RoomTask | undefined = task;
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      const messageId: string = current.messageId;
+      const message = this.messages.find((item) => item.id === messageId);
+      for (const file of message?.attachments ?? []) if (!files.has(file.id)) files.set(file.id, file);
+      const parent: string | null = current.followupTo;
+      current = parent ? this.tasks.find((item) => item.id === parent) : undefined;
+    }
+    return [...files.values()];
+  }
+
+  /**
+   * A file the employee's computer shared while working a task: a message from the employee with the file, linked to
+   * the task. The same client id twice returns the first message.
+   */
+  fileFromWorker(task: RoomTask, file: MessageAttachment, clientMessageId: string): RoomMessage {
+    const previous = this.byClientId.get(task.roomId + ':' + clientMessageId);
+    if (previous) return previous;
+    return this.push({
+      roomId: task.roomId, tenantId: task.tenantId, authorUserId: task.assigneeUserId, body: '', clientMessageId,
+      mentions: [], taskIds: [task.id], kind: 'message', attachments: [{ ...file }],
+    });
   }
 
   /**
@@ -1048,6 +1102,16 @@ export class CommandRoom {
     const online = this.roster(viewer).filter((employee) => employee.status === 'active');
     if (online.length === 0) return '当前没有在线的数字员工。';
     return `当前有 ${online.length} 名数字员工在线：${online.map((employee) => employee.name).join('、')}。`;
+  }
+
+  /** Whether this person may read the room (and its shared documents). */
+  canSee(roomId: string, viewer: Viewer): boolean {
+    return this.canSeeRoom(roomId, viewer);
+  }
+
+  /** The digital employee's display name, for notes about what it did. */
+  employeeName(employeeId: string): string | null {
+    return this.employees().find((employee) => employee.id === employeeId)?.name ?? null;
   }
 
   private canSeeRoom(roomId: string, viewer: Viewer): boolean {

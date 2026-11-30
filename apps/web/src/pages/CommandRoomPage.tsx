@@ -9,6 +9,10 @@ import { Icon } from '../components/Icon';
 import { RichText } from '../components/RichText';
 import { GettingStarted } from '../components/GettingStarted';
 import { McpSignIn } from './McpSignIn';
+import {
+  carriesFiles, discardRoomFile, FilePreview, MAX_FILES_PER_MESSAGE, MessageFiles, PendingFiles, RoomFilesList, sizeLabel, uploadRoomFile,
+  DEFAULT_MAX_BYTES, type FileRef, type PendingFile, type RoomFile,
+} from './RoomFiles';
 
 /**
  * Command room (PRD §3.7), layout and copy from the accepted v12 prototype. Everything on the page comes from the
@@ -37,6 +41,8 @@ export interface ApiMessage {
   taskIds: string[];
   kind?: MessageKind;
   clientMessageId?: string;
+  /** Files sent with the message. */
+  attachments?: FileRef[];
 }
 
 
@@ -44,15 +50,16 @@ export interface ApiMessage {
  * A computer reports several steps per task (received, started, processing). The conversation keeps only the
  * latest step of each task, and none once the task has its report: progress is a state, not a thread.
  */
-export function collapseProgress<T extends Pick<ApiMessage, 'id' | 'kind' | 'taskIds' | 'clientMessageId'>>(messages: readonly T[]): T[] {
+export function collapseProgress<T extends Pick<ApiMessage, 'id' | 'kind' | 'taskIds' | 'clientMessageId' | 'attachments'>>(messages: readonly T[]): T[] {
   const reported = new Set(messages.filter((message) => message.kind === 'report').flatMap((message) => message.taskIds));
   const latest = new Map<string, string>();
+  const kept = (message: T) => !fromComputer(message) || message.kind === 'report' || (message.attachments?.length ?? 0) > 0;
   for (const message of messages) {
-    if (!fromComputer(message) || message.kind === 'report') continue;
+    if (kept(message)) continue;
     for (const taskId of message.taskIds) latest.set(taskId, message.id);
   }
   return messages.filter((message) => {
-    if (!fromComputer(message) || message.kind === 'report') return true;
+    if (kept(message)) return true;
     return message.taskIds.every((taskId) => !reported.has(taskId) && latest.get(taskId) === message.id);
   });
 }
@@ -468,6 +475,14 @@ export function CommandRoomPage() {
   const [acting, setActing] = useState(false);
   /** Which agent just spoke: its row in the roster pulses for a moment. */
   const [speaking, setSpeaking] = useState<string | null>(null);
+  /** Files in the composer (uploaded, sent with the next message), the room's file list, and the open preview. */
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const [roomFiles, setRoomFiles] = useState<RoomFile[] | null>(null);
+  const [maxFileBytes, setMaxFileBytes] = useState(DEFAULT_MAX_BYTES);
+  const [previewFile, setPreviewFile] = useState<FileRef | null>(null);
+  const [sideTab, setSideTab] = useState<'tasks' | 'files'>('tasks');
+  const [dragging, setDragging] = useState(false);
+  const filePicker = useRef<HTMLInputElement | null>(null);
   const lastSeq = useRef(0);
   // Business workflows live behind a header button (prototype); a #room?workflow= link opens them directly.
   const linkedWorkflow = () => {
@@ -497,7 +512,7 @@ export function CommandRoomPage() {
   const cursor = useRef(0);
   const pulling = useRef(false);
   const pullAgain = useRef(false);
-  const pending = useRef<{ id: string; body: string; followupTo: string | null } | null>(null);
+  const pending = useRef<{ id: string; body: string; followupTo: string | null; files?: string } | null>(null);
   const actionId = useRef<{ key: string; id: string } | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
@@ -523,10 +538,11 @@ export function CommandRoomPage() {
     pulling.current = true;
     try {
       const headers = await authHeaders();
-      const [rosterRes, streamRes, tasksRes] = await Promise.all([
+      const [rosterRes, streamRes, tasksRes, filesRes] = await Promise.all([
         fetch(`/api/v1/room/roster?roomId=${ROOM_ID}`, { headers }),
         fetch(`/api/v1/room/stream?roomId=${ROOM_ID}&after=${cursor.current}`, { headers }),
         fetch(`/api/v1/room/tasks?roomId=${ROOM_ID}`, { headers }),
+        fetch(`/api/v1/room/documents?roomId=${ROOM_ID}`, { headers }).catch(() => null),
       ]);
       if (!rosterRes.ok || !streamRes.ok || !tasksRes.ok) {
         setOffline(true);
@@ -540,6 +556,11 @@ export function CommandRoomPage() {
       cursor.current = nextRoomCursor(incoming, cursor.current);
       setMessages((current) => mergeRoomMessages(current, incoming));
       setTasks((data.tasks ?? []).filter((task) => typeof task.id === 'string' && typeof task.title === 'string'));
+      if (filesRes?.ok) {
+        const list = (await filesRes.json()) as { documents?: RoomFile[]; maxBytes?: number };
+        setRoomFiles(Array.isArray(list.documents) ? list.documents : []);
+        if (typeof list.maxBytes === 'number') setMaxFileBytes(list.maxBytes);
+      }
     } catch {
       setOffline(true);
     } finally {
@@ -579,6 +600,79 @@ export function CommandRoomPage() {
     return () => observer.disconnect();
   }, []);
 
+  /** Uploads files into the composer; they are shared when the message is sent. */
+  const pendingRef = useRef<PendingFile[]>([]);
+  pendingRef.current = pendingFiles;
+  const addFiles = useCallback((list: readonly File[]) => {
+    const room = Math.max(0, MAX_FILES_PER_MESSAGE - pendingRef.current.length);
+    const accepted = list.slice(0, room);
+    if (list.length > room) setNotice(`一条消息最多带 ${MAX_FILES_PER_MESSAGE} 个文件。`);
+    const added: PendingFile[] = accepted.map((file) => ({
+      key: newId('file'), name: file.name, size: file.size,
+      state: file.size > maxFileBytes || file.size === 0 ? 'failed' : 'uploading',
+      ...(file.size > maxFileBytes ? { reason: `> ${sizeLabel(maxFileBytes)}` } : file.size === 0 ? { reason: '空文件' } : {}),
+    }));
+    pendingRef.current = [...pendingRef.current, ...added];
+    setPendingFiles((current) => [...current, ...added]);
+    added.forEach((entry, index) => {
+      if (entry.state !== 'uploading') return;
+      void uploadRoomFile(ROOM_ID, accepted[index]!).then((ref) => {
+        // Removed while it was uploading: nobody will send it.
+        if (!pendingRef.current.some((item) => item.key === entry.key)) { void discardRoomFile(ref.id); return; }
+        setPendingFiles((now) => now.map((item) => (item.key === entry.key ? { ...item, state: 'ready', file: ref } : item)));
+      }, () => setPendingFiles((now) => now.map((item) => (item.key === entry.key ? { ...item, state: 'failed' } : item))));
+    });
+    input.current?.focus();
+  }, [maxFileBytes]);
+
+  function removePendingFile(key: string) {
+    const gone = pendingRef.current.find((item) => item.key === key);
+    if (gone?.file) void discardRoomFile(gone.file.id);
+    pendingRef.current = pendingRef.current.filter((item) => item.key !== key);
+    setPendingFiles((current) => current.filter((item) => item.key !== key));
+  }
+
+  const addFilesRef = useRef(addFiles);
+  addFilesRef.current = addFiles;
+  useEffect(() => {
+    let depth = 0;
+    const enter = (event: DragEvent) => {
+      if (!carriesFiles(event.dataTransfer?.types)) return;
+      event.preventDefault();
+      depth++;
+      setDragging(true);
+    };
+    const over = (event: DragEvent) => {
+      if (!carriesFiles(event.dataTransfer?.types)) return;
+      event.preventDefault();
+      event.dataTransfer!.dropEffect = 'copy';
+    };
+    const leave = (event: DragEvent) => {
+      if (!carriesFiles(event.dataTransfer?.types)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDragging(false);
+    };
+    const drop = (event: DragEvent) => {
+      if (!carriesFiles(event.dataTransfer?.types)) return;
+      // The browser must not open the file in place of the room.
+      event.preventDefault();
+      depth = 0;
+      setDragging(false);
+      const files = [...(event.dataTransfer?.files ?? [])];
+      if (files.length) addFilesRef.current(files);
+    };
+    window.addEventListener('dragenter', enter);
+    window.addEventListener('dragover', over);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragenter', enter);
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('drop', drop);
+    };
+  }, []);
+
   function changeDraft(value: string) {
     setDraft(value);
     if (viewerId) writeDraft(viewerId, value);
@@ -604,7 +698,7 @@ export function CommandRoomPage() {
   }, [draft]);
 
   /** The message just sent, shown at once while the server (and Super Agent) answer. */
-  const [outbox, setOutbox] = useState<{ id: string; body: string } | null>(null);
+  const [outbox, setOutbox] = useState<{ id: string; body: string; files?: FileRef[] } | null>(null);
   /** A message the server stored while Super Agent is still reading it: thinking until its reply shows up. */
   const [awaiting, setAwaiting] = useState<string | null>(null);
   useEffect(() => {
@@ -623,22 +717,27 @@ export function CommandRoomPage() {
 
   async function sendDraft() {
     const body = draft.trim();
-    if (!body || sending || !viewerId) return;
-    const same = pending.current && pending.current.body === body && pending.current.followupTo === followupId;
+    if (pendingFiles.some((file) => file.state === 'uploading')) { setNotice('文件还在上传，稍等一下再发送。'); return; }
+    const sentFiles = pendingFiles.filter((file) => file.state === 'ready' && file.file).map((file) => file.file!);
+    if ((!body && sentFiles.length === 0) || sending || !viewerId) return;
+    const fileKey = sentFiles.map((file) => file.id).join(',');
+    const same = pending.current && pending.current.body === body && pending.current.followupTo === followupId && pending.current.files === fileKey;
     const id = same ? pending.current!.id : newId('web');
-    pending.current = { id, body, followupTo: followupId };
+    pending.current = { id, body, followupTo: followupId, files: fileKey };
     setSending(true);
     setNotice('');
     // Show it straight away and clear the box; the reply arrives under it.
-    setOutbox({ id, body });
+    const held = pendingFiles;
+    setOutbox({ id, body, files: sentFiles });
     setDraft('');
+    setPendingFiles([]);
     stick.current = true;
-    const restore = () => { setDraft(body); setOutbox(null); };
+    const restore = () => { setDraft(body); setPendingFiles(held); setOutbox(null); };
     try {
       const response = await fetch('/api/v1/room/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(await authHeaders()) },
-        body: JSON.stringify({ roomId: ROOM_ID, body, clientMessageId: id, followupTo: followupId }),
+        body: JSON.stringify({ roomId: ROOM_ID, body, clientMessageId: id, followupTo: followupId, ...(sentFiles.length ? { attachments: sentFiles.map((file) => file.id) } : {}) }),
       });
       if (!response.ok) {
         restore();
@@ -805,7 +904,7 @@ export function CommandRoomPage() {
 
   const reviewStatus = new Set(['reported', 'outcome_unknown']);
   const firstEmployee = employees.find((employee) => employee.status === 'active') ?? employees[0];
-  const thinking = awaiting !== null || (outbox !== null && !namesAnEmployee(outbox.body, employees));
+  const thinking = awaiting !== null || (outbox !== null && outbox.body.trim() !== '' && !namesAnEmployee(outbox.body, employees));
   const states = agentStates(employees, tasks, thinking);
   // Who holds the floor: Super Agent while it reads a message, else the employee whose computer is working.
   const runningTask = tasks.find((task) => task.status === 'running') ?? null;
@@ -867,7 +966,8 @@ export function CommandRoomPage() {
       bubbles.push(<article key="outbox" className="exec-message room-outbox" data-mine="yes" data-outbox="" aria-label={t('发送中')}>
         <div className="room-msg-body">
           <header><strong>{t('我')}</strong><span>{t('发送中')}</span></header>
-          <p>{outbox.body}</p>
+          {outbox.body ? <p>{outbox.body}</p> : null}
+          {outbox.files?.length ? <MessageFiles files={outbox.files} onOpen={setPreviewFile} /> : null}
         </div>
       </article>);
     }
@@ -1037,7 +1137,8 @@ export function CommandRoomPage() {
                     ? <RichText text={roomMessage(message.body, lang)} />
                     : message.kind === 'report' || fromComputer(message)
                       ? <RichText text={message.kind === 'report' ? message.body : computerText(message.body, lang)} />
-                      : <p>{message.body}</p>}
+                      : message.body ? <p>{message.body}</p> : null}
+                  {message.attachments?.length ? <MessageFiles files={message.attachments} onOpen={setPreviewFile} /> : null}
                   {linked ? (
                     <div className="room-task-ref" data-status={linked.status}>
                       <span className="room-task-ref-meta"><i aria-hidden="true" />{taskCode(linked.id)} · {taskStatusLabel(linked, lang)}</span>
@@ -1060,12 +1161,19 @@ export function CommandRoomPage() {
               </p>
             ) : null}
             <div className="room-composer-box">
+              <PendingFiles files={pendingFiles} onRemove={removePendingFile} />
               <textarea
                 id="room-draft"
                 ref={input}
                 value={draft}
                 disabled={!viewer}
                 onChange={(event) => changeDraft(event.target.value)}
+                onPaste={(event) => {
+                  const files = [...event.clipboardData.files];
+                  if (!files.length) return;
+                  event.preventDefault();
+                  addFiles(files);
+                }}
                 aria-controls={mentionOpen ? 'room-mentions' : undefined}
                 aria-activedescendant={mentionOpen && employees[mentionActive] ? `mention-${employees[mentionActive]!.id}` : undefined}
                 onKeyDown={(event) => {
@@ -1102,9 +1210,12 @@ export function CommandRoomPage() {
                 </div>
               ) : null}
               <div className="exec-composer-actions room-composer-bar">
+                <input ref={filePicker} type="file" multiple hidden data-room-file-input onChange={(event) => { if (event.target.files) addFiles([...event.target.files]); event.target.value = ''; }} />
+                <button type="button" className="room-chip room-chip-action" data-attach disabled={!viewer || pendingFiles.length >= MAX_FILES_PER_MESSAGE}
+                  title={`${t('添加文件')}（${t('单个文件不超过')} ${sizeLabel(maxFileBytes)}）`} onClick={() => filePicker.current?.click()}><Icon name="file" size={14} />{t('文件')}</button>
                 <button type="button" className="room-chip room-chip-action" aria-haspopup="listbox" aria-expanded={mentionOpen} disabled={!viewer} onClick={() => { setMentionActive(0); setMentionOpen((open) => !open); input.current?.focus(); }}>{t('@ 提及')}</button>
                 <span>{t('Enter 发送，Shift+Enter 换行')}</span>
-                <button type="submit" className="room-send" disabled={sending || !viewer}><Icon name="send" size={16} />{t('发送')}</button>
+                <button type="submit" className="room-send" disabled={sending || !viewer || pendingFiles.some((file) => file.state === 'uploading')}><Icon name="send" size={16} />{t('发送')}</button>
               </div>
             </div>
             <p className="exec-notice" role="status" aria-label={t('指挥室提示')}>{t(notice)}</p>
@@ -1113,10 +1224,18 @@ export function CommandRoomPage() {
         <aside className="panel exec-pane room-tasks" aria-label={t('任务列表')}>
           {/* An agent waiting for a yes or no is work waiting on you: it sits with the tasks, not above the conversation. */}
           {viewer?.owner ? <WorkerApprovals key={viewer.userId} /> : null}
-          <div className="exec-pane-head room-tasks-head">
-            <h2>{t('任务')} <span className="room-count">{tasks.length}</span></h2>
+          <div className="exec-pane-head room-tasks-head room-side-tabs" role="tablist" aria-label={t('任务与文件')}>
+            <button type="button" role="tab" aria-selected={sideTab === 'tasks'} data-side-tab="tasks" onClick={() => setSideTab('tasks')}>
+              <h2>{t('任务')} <span className="room-count">{tasks.length}</span></h2>
+            </button>
+            <button type="button" role="tab" aria-selected={sideTab === 'files'} data-side-tab="files" onClick={() => setSideTab('files')}>
+              <h2>{t('文件')} <span className="room-count">{roomFiles?.length ?? 0}</span></h2>
+            </button>
           </div>
-          {tasks.length === 0 ? (
+          {sideTab === 'files' ? (
+            <RoomFilesList files={roomFiles} viewerId={viewerId} owner={!!viewer?.owner} onOpen={setPreviewFile}
+              onJump={(messageId) => { setStreamFilter('all'); setStreamQuery(''); jumpTo(messageId); }} onRemoved={() => void pull()} />
+          ) : tasks.length === 0 ? (
             <div className="room-tasks-empty">
               <Icon name="check" size={22} />
               <strong>{t('还没有待处理任务')}</strong>
@@ -1304,6 +1423,12 @@ export function CommandRoomPage() {
           </aside>
         ) : null}
       </div>
+      {dragging && viewer ? (
+        <div className="room-dropzone" data-room-dropzone aria-hidden="true">
+          <div><Icon name="upload" size={28} /><strong>{t('松开即可把文件发到指挥室')}</strong><small>{t('文件会放进输入框，点发送后出现在对话里')} · {t('单个文件不超过')} {sizeLabel(maxFileBytes)}</small></div>
+        </div>
+      ) : null}
+      {previewFile ? <FilePreview file={previewFile} onClose={() => setPreviewFile(null)} /> : null}
     </section>
   );
 }

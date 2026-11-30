@@ -2,7 +2,8 @@ import { isLinkAgent } from '@superagent/shared';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { enterTenant } from '../../tenancy.js';
 import { createHash } from 'node:crypto';
-import { flushRoom, roomState } from '../room/index.js';
+import { documentView, flushRoom, roomState, shareWorkerFile } from '../room/index.js';
+import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
 import type { RoomTask } from '../room/room.js';
 import { runtimeState } from '../runtime/index.js';
 import { claimTask, deadLetterTask, heartbeatTask, releaseTask, succeedTask, type Queryable } from '../runtime/pg-queue.js';
@@ -755,6 +756,55 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     }
     await flushRoom();
     return message;
+  });
+
+  /**
+   * Room documents for the employee working a task on this computer: list, read, download and upload the files
+   * shared in that task's room. Only the computer the task was sent to, for an employee and project bound to it.
+   */
+  async function documentTask(worker: WorkerRecord, runId: unknown): Promise<RoomTask | null> {
+    if (typeof runId !== 'string' || !runId || runId.length > 200) return null;
+    if (!(await stillValid(worker, workersState.now()))) return null;
+    const id = roomTaskOfRun(runId);
+    if (!(await workersState.registry.hasRoomDispatch(worker.tenantId, worker.id, id))) return null;
+    const task = roomState.current.listTasks({ userId: 'system', roles: ['owner'], projectScopes: [] }).find((item) => item.id === id);
+    if (!task || task.tenantId !== worker.tenantId) return null;
+    const bound = workerMayRun(worker, task) && !!worker.capabilities.roomAssignments?.some((assignment) =>
+      assignment.employeeId === task.employeeId && assignment.projectId === task.projectId);
+    return bound ? task : null;
+  }
+
+  app.post('/room-documents/:action', { bodyLimit: Math.ceil(MAX_DOCUMENT_BYTES / 3) * 4 + 64 * 1024 }, async (req, reply) => {
+    const { action } = req.params as { action: string };
+    const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown };
+    if (!['list', 'read', 'download', 'upload'].includes(action)) return reply.code(404).send({ error: 'not_found' });
+    const worker = req.worker!;
+    const task = await documentTask(worker, body.roomTaskId);
+    if (!task) return reply.code(404).send({ error: 'task_not_found' });
+    try {
+      if (action === 'list') {
+        const files = (await documentStore().list(worker.tenantId, task.roomId)).filter((doc) => doc.messageId !== null);
+        return { roomId: task.roomId, documents: files.map(documentView), attachedToTask: roomState.current.taskFiles(task).map((file) => file.id) };
+      }
+      if (action === 'upload') {
+        const doc = await saveDocument({
+          tenantId: worker.tenantId, roomId: task.roomId, name: body.name, mimeType: body.mimeType, base64: body.base64,
+          uploaderKind: 'employee', uploadedBy: task.employeeId, uploaderName: roomState.current.employeeName(task.employeeId) ?? task.employeeId, taskId: task.id,
+        });
+        await shareWorkerFile(task, doc);
+        return reply.code(201).send({ document: documentView(doc) });
+      }
+      const doc = await findDocument(worker.tenantId, task.roomId, body.documentId);
+      const bytes = await documentBytes(doc);
+      if (action === 'read') {
+        const offset = typeof body.offset === 'number' && Number.isFinite(body.offset) ? body.offset : 0;
+        return { document: documentView(doc), ...readPage(doc, bytes, offset) };
+      }
+      return { document: documentView(doc), base64: bytes.toString('base64') };
+    } catch (error) {
+      if (error instanceof DocumentError) return reply.code(error.status).send({ error: error.code });
+      throw error;
+    }
   });
 
   app.post('/tasks/:id/heartbeat', async (req, reply) => {

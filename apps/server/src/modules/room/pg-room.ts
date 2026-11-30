@@ -1,5 +1,5 @@
 import type { ResultEvidence, ResultHold, ResultVerification } from './result-gate.js';
-import type { MessageKind, PromptSnapshot, RoomSnapshot, RoomTask, TaskContract } from './room.js';
+import type { MessageAttachment, MessageKind, PromptSnapshot, RoomSnapshot, RoomTask, TaskContract } from './room.js';
 import {
   LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL,
   LOAD_MESSAGES_SQL,
@@ -24,6 +24,7 @@ interface MessageRow {
   mentions: unknown;
   task_ids: unknown;
   kind?: string | null;
+  attachments?: unknown;
 }
 
 interface TaskRow {
@@ -68,6 +69,16 @@ interface MemberRow {
   user_id: string;
 }
 
+/** Files a message carries (migration 0028). Rows from before it have none. */
+function attachmentsOf(value: unknown): { attachments?: MessageAttachment[] } {
+  const parsed = typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
+  if (!Array.isArray(parsed) || parsed.length === 0) return {};
+  const files = parsed
+    .filter((item): item is MessageAttachment => !!item && typeof item === 'object' && typeof (item as MessageAttachment).id === 'string')
+    .map((item) => ({ id: item.id, name: String(item.name ?? ''), size: Number(item.size ?? 0), mimeType: String(item.mimeType ?? 'application/octet-stream') }));
+  return files.length ? { attachments: files } : {};
+}
+
 function asStrings(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((item) => String(item));
   if (typeof value === 'string') return JSON.parse(value) as string[];
@@ -88,6 +99,7 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
       JSON.stringify(message.mentions),
       JSON.stringify(message.taskIds),
       message.kind,
+      JSON.stringify(message.attachments ?? []),
     ]);
   }
   for (const task of snapshot.tasks) {
@@ -156,6 +168,7 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
       taskIds: asStrings(row.task_ids),
       // A row from before migration 0006 has no kind; CommandRoom.restore works it out.
       kind: (KINDS.has(row.kind as MessageKind) ? row.kind : undefined) as MessageKind,
+      ...attachmentsOf(row.attachments),
     })),
     tasks: tasks.rows.map((row) => {
       const context = asContext(row.context);

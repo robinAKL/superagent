@@ -7,6 +7,11 @@ import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, workersState
 import { linkMayBeOnline, linkOnline } from '../workers/presence.js';
 import type { PlatformSource, RoomBrain, RoomBrainInput } from './brain.js';
 import { isGreeting, smallTalkReply, asksBoard, asksRetry } from './intent.js';
+import {
+  bindDocumentStore, attachmentHeader, documentBytes, documentStore, DocumentError, findDocument, readPage, saveDocument, MAX_DOCUMENT_BYTES,
+  type RoomDocument,
+} from './documents.js';
+import { type MessageAttachment } from './room.js';
 import { CommandRoom, roomHooks, stateText, taskCode, type EmployeeRef, type EmployeeSource, type RoomSnapshot, type Viewer } from './room.js';
 
 roomHooks.linkMayBeOnline = (employeeId) => linkMayBeOnline(employeeId, workersState.now());
@@ -133,6 +138,7 @@ export function bindRoomBrain(brain: RoomBrain | null, lookups: RoomLookups | nu
 
 export function bindRoomStore(db: Queryable | null): void {
   roomStore = db;
+  bindDocumentStore(db);
 }
 
 export function reloadRoom(saved: RoomSnapshot): void {
@@ -204,7 +210,12 @@ interface MessageBody {
   body?: string;
   clientMessageId?: string;
   followupTo?: string | null;
+  /** Ids of room documents this person uploaded and sends with the message (POST /documents first). */
+  attachments?: unknown;
 }
+
+/** At most this many files in one message. */
+export const MAX_ATTACHMENTS = 10;
 
 const STATUS: Record<string, number> = {
   task_not_found: 404,
@@ -239,11 +250,36 @@ interface RoomMessageReply { code(status: number): { send(payload: unknown): unk
 /** POST /room/messages: a person's message, read by Super Agent (and the model, when it is bound). */
 export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMessageReply) {
   const body = (req.body ?? {}) as MessageBody;
-  if (!body.roomId || !body.body || !body.clientMessageId) return reply.code(400).send({ error: 'missing_fields' });
+  const fileIds = Array.isArray(body.attachments) ? [...new Set(body.attachments.filter((id): id is string => typeof id === 'string'))] : [];
+  if (Array.isArray(body.attachments) && fileIds.length > MAX_ATTACHMENTS) return reply.code(400).send({ error: 'too_many_attachments' });
+  if (typeof body.body !== 'string') body.body = '';
+  if (!body.roomId || (!body.body.trim() && fileIds.length === 0) || !body.clientMessageId) return reply.code(400).send({ error: 'missing_fields' });
   const viewer = viewerFrom(req.headers, req.user);
   // The company is the signed-in user's (or the current context's), never one named in the request body.
   const tenantId = req.user?.tenantId ?? currentTenant();
   const room = roomState.current;
+  // Files this person uploaded to this room and has not sent yet. A resend of the same message keeps its files.
+  let attachments: MessageAttachment[] = [];
+  if (fileIds.length && !room.hasClientMessage(body.roomId, body.clientMessageId)) {
+    if (!room.canSee(body.roomId, viewer)) return reply.code(404).send({ error: 'room_not_found' });
+    for (const id of fileIds) {
+      const doc = await documentStore().get(tenantId, id).catch(() => null);
+      if (!doc || doc.roomId !== body.roomId || doc.uploaderKind !== 'user' || doc.uploadedBy !== viewer.userId || doc.messageId !== null) {
+        return reply.code(400).send({ error: 'bad_attachment' });
+      }
+      attachments.push(attachmentOf(doc));
+    }
+  }
+  // Only files: shared in the conversation, nothing for Super Agent to read or answer.
+  if (!body.body.trim()) {
+    const posted = room.post({
+      roomId: body.roomId, tenantId, authorUserId: viewer.userId, authorRoles: viewer.roles, authorProjectScopes: viewer.projectScopes,
+      body: '', clientMessageId: body.clientMessageId, attachments,
+    });
+    if (!posted.duplicate) await documentStore().attach(tenantId, attachments.map((file) => file.id), posted.message.id);
+    await flushRoom();
+    return posted;
+  }
   // A question about a numbered task is answered from the task, not read by the model.
   let aboutTask = !body.followupTo && !room.namesEmployee(body.body) ? room.answerAboutTask(body.body, viewer, body.roomId) : null;
   // "重试 T-5", "全部重试": a person tells Super Agent to start tasks over; it does, and says what happened.
@@ -284,10 +320,12 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     body: body.body,
     clientMessageId: body.clientMessageId,
     followupTo: typeof body.followupTo === 'string' && body.followupTo ? body.followupTo : null,
+    attachments,
     // Super Agent may take a while (a model call, perhaps a lookup): the message is stored and confirmed now.
     defer: think,
     ...(aboutTask ? { understood: { answer: aboutTask } } : {}),
   });
+  if (!posted.duplicate && attachments.length) await documentStore().attach(tenantId, attachments.map((file) => file.id), posted.message.id);
   if (!think || posted.duplicate) {
     await dispatch(posted.task);
     return posted;
@@ -361,6 +399,8 @@ export const roomModule: FastifyPluginAsync = async (app) => {
   });
 
   app.post('/messages', async (req, reply) => receiveRoomMessage(req, reply));
+
+  registerDocumentRoutes(app);
 
   /** Who is looking, and which digital employees they may name. Read from the employee module on every call. */
   app.get('/roster', async (req) => {
@@ -563,3 +603,117 @@ export const roomModule: FastifyPluginAsync = async (app) => {
     }
   });
 };
+
+/** What the page shows for one document. The bytes come from /documents/:id/content. */
+export function documentView(doc: RoomDocument) {
+  return {
+    id: doc.id, roomId: doc.roomId, name: doc.name, mimeType: doc.mimeType, size: doc.size, sha256: doc.sha256,
+    uploaderKind: doc.uploaderKind, uploadedBy: doc.uploadedBy, uploaderName: doc.uploaderName, taskId: doc.taskId,
+    messageId: doc.messageId, createdAt: doc.createdAt,
+  };
+}
+
+export function attachmentOf(doc: RoomDocument): MessageAttachment {
+  return { id: doc.id, name: doc.name, size: doc.size, mimeType: doc.mimeType };
+}
+
+/** A file an employee uploaded while working a task: it appears in the conversation as the employee's message. */
+export async function shareWorkerFile(task: import('./room.js').RoomTask, doc: RoomDocument): Promise<void> {
+  const message = roomState.current.fileFromWorker(task, attachmentOf(doc), `worker-file:${doc.id}`);
+  await documentStore().attach(doc.tenantId, [doc.id], message.id);
+  doc.messageId = message.id;
+  await flushRoom();
+}
+
+function documentRefusal(error: unknown): { code: number; body: { error: string } } {
+  if (error instanceof DocumentError) return { code: error.status, body: { error: error.code } };
+  throw error;
+}
+
+/** Room documents for people: list, upload, read as text, download, delete. Only people who can see the room. */
+function registerDocumentRoutes(app: import('fastify').FastifyInstance): void {
+  const tenantOf = (req: import('fastify').FastifyRequest) => req.user?.tenantId ?? currentTenant();
+  const roomOf = (value: unknown) => (typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : 'room-1');
+
+  app.get('/documents', async (req, reply) => {
+    const roomId = roomOf((req.query as { roomId?: string }).roomId);
+    if (!roomState.current.canSee(roomId, viewerFrom(req.headers, req.user))) return reply.code(404).send({ error: 'room_not_found' });
+    // The room's files are the ones shared in the conversation; an upload not sent yet is only in its author's composer.
+    const files = (await documentStore().list(tenantOf(req), roomId)).filter((doc) => doc.messageId !== null);
+    return { documents: files.map(documentView), maxBytes: MAX_DOCUMENT_BYTES };
+  });
+
+  app.post('/documents', { bodyLimit: Math.ceil(MAX_DOCUMENT_BYTES / 3) * 4 + 64 * 1024 }, async (req, reply) => {
+    const body = (req.body ?? {}) as { roomId?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown };
+    const roomId = roomOf(body.roomId);
+    const viewer = viewerFrom(req.headers, req.user);
+    if (!roomState.current.canSee(roomId, viewer)) return reply.code(404).send({ error: 'room_not_found' });
+    try {
+      const doc = await saveDocument({
+        tenantId: tenantOf(req), roomId, name: body.name, mimeType: body.mimeType, base64: body.base64,
+        uploaderKind: 'user', uploadedBy: viewer.userId, uploaderName: viewer.userId,
+      });
+      return reply.code(201).send({ document: documentView(doc) });
+    } catch (error) {
+      const refused = documentRefusal(error);
+      return reply.code(refused.code).send(refused.body);
+    }
+  });
+
+  /** The document if this person may see its room; otherwise it reads as missing. */
+  async function visible(req: import('fastify').FastifyRequest): Promise<RoomDocument> {
+    const doc = await findDocument(tenantOf(req), null, (req.params as { id?: string }).id);
+    if (!roomState.current.canSee(doc.roomId, viewerFrom(req.headers, req.user))) throw new DocumentError('document_not_found', 404);
+    return doc;
+  }
+
+  app.get('/documents/:id', async (req, reply) => {
+    try { return { document: documentView(await visible(req)) }; } catch (error) {
+      const refused = documentRefusal(error);
+      return reply.code(refused.code).send(refused.body);
+    }
+  });
+
+  app.get('/documents/:id/text', async (req, reply) => {
+    try {
+      const doc = await visible(req);
+      const offset = Number((req.query as { offset?: string }).offset ?? 0);
+      return { document: documentView(doc), ...readPage(doc, await documentBytes(doc), Number.isFinite(offset) ? offset : 0) };
+    } catch (error) {
+      const refused = documentRefusal(error);
+      return reply.code(refused.code).send(refused.body);
+    }
+  });
+
+  app.get('/documents/:id/content', async (req, reply) => {
+    try {
+      const doc = await visible(req);
+      const bytes = await documentBytes(doc);
+      const inline = (req.query as { inline?: string }).inline === '1' && /^(image\/(png|jpeg|gif|webp)|application\/pdf)$/.test(doc.mimeType);
+      return reply
+        .header('content-type', doc.mimeType)
+        .header('content-disposition', attachmentHeader(doc.name, inline))
+        .header('x-content-type-options', 'nosniff')
+        .header('cache-control', 'private, no-store')
+        .send(bytes);
+    } catch (error) {
+      const refused = documentRefusal(error);
+      return reply.code(refused.code).send(refused.body);
+    }
+  });
+
+  /** The person who uploaded it, or an owner. A document an employee shared is removed by an owner. */
+  app.delete('/documents/:id', async (req, reply) => {
+    try {
+      const doc = await visible(req);
+      const viewer = viewerFrom(req.headers, req.user);
+      const owner = viewer.roles.includes('owner') || viewer.roles.includes('admin');
+      if (!owner && !(doc.uploaderKind === 'user' && doc.uploadedBy === viewer.userId)) return reply.code(403).send({ error: 'forbidden' });
+      await documentStore().remove(doc.tenantId, doc.id);
+      return { removed: doc.id };
+    } catch (error) {
+      const refused = documentRefusal(error);
+      return reply.code(refused.code).send(refused.body);
+    }
+  });
+}

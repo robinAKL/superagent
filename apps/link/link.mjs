@@ -71,6 +71,8 @@ export const POLL_TIMEOUT_MS = POLL_WAIT_MS + 15_000;
 /** Saying a task was received, its progress or its result: a slow server must not make Link give up early. */
 export const TASK_UPDATE_TIMEOUT_MS = 30_000;
 const MAX_POLL_RETRY_MS = 5_000;
+/** A 20 MB document as base64 plus the JSON around it. */
+const ROOM_DOC_BODY_LIMIT = 28 * 1024 * 1024;
 const STATE_TEMP_SUFFIX = '.tmp';
 const STATE_RENAME_RETRY_MS = [0, 15, 30, 60, 120, 240];
 
@@ -149,7 +151,10 @@ export class WorkerLink {
         method: 'POST', body: JSON.stringify(body), signal, redirect: 'error',
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
       });
-      if (!response.ok) throw Object.assign(new Error('Worker API returned HTTP ' + response.status), { status: response.status });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw Object.assign(new Error('Worker API returned HTTP ' + response.status), { status: response.status, body: data });
+      }
       return response.json();
     };
   }
@@ -303,6 +308,46 @@ export class WorkerLink {
     };
   }
 
+  /**
+   * The loopback endpoint the room-documents tool (room-docs-mcp.mjs) calls for this task: list, read, download and
+   * upload the command room's shared documents. Each call goes to Super Agent as this task; only its secret is accepted.
+   */
+  async #roomDocsBridge(job) {
+    const secret = randomBytes(32).toString('hex');
+    const expected = Buffer.from('Bearer ' + secret);
+    const server = createServer(async (req, res) => {
+      const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+      const op = /^\/room-docs\/(list|read|download|upload)$/.exec(req.url ?? '')?.[1];
+      const given = Buffer.from(String(req.headers.authorization ?? ''));
+      if (req.method !== 'POST' || !op) return reply(404, {});
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, {});
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > ROOM_DOC_BODY_LIMIT) return reply(413, { error: 'too_large' });
+        chunks.push(chunk);
+      }
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return reply(400, {}); }
+      const forwarded = {
+        ...(typeof body?.documentId === 'string' ? { documentId: body.documentId } : {}),
+        ...(typeof body?.offset === 'number' ? { offset: body.offset } : {}),
+        ...(typeof body?.name === 'string' ? { name: body.name } : {}),
+        ...(typeof body?.base64 === 'string' ? { base64: body.base64 } : {}),
+        roomTaskId: job.id,
+      };
+      try {
+        reply(200, await this.#api('/room-documents/' + op, forwarded, AbortSignal.timeout(120_000)));
+      } catch (error) {
+        reply(error.status ?? 502, { error: typeof error.body?.error === 'string' ? error.body.error : 'unavailable' });
+      }
+    });
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+    const { port } = server.address();
+    return { url: `http://127.0.0.1:${port}/room-docs`, secret, close: () => { server.close(); server.closeAllConnections(); } };
+  }
+
   #wake(event) {
     const { roomTaskId, projectId, prompt } = event.payload ?? {};
     const attempt = Number.isSafeInteger(event.payload?.attempt) && event.payload.attempt > 0 ? event.payload.attempt : 0;
@@ -420,6 +465,7 @@ export class WorkerLink {
       }
       if (job.status === 'cancelled' || signal?.aborted) return;
       let approver = null;
+      let roomDocs = null;
       let approvals = null;
       let updates = () => Promise.resolve();
       try {
@@ -464,10 +510,16 @@ export class WorkerLink {
         const visible = this.#browserMode === 'visible' && desktop !== 'locked' && desktop !== 'disconnected';
         if (screen) say(screen.progress);
         const prompt = screen ? `${screen.hint}\n\n${job.prompt}` : job.prompt;
-        const process = project.agent === 'codex' && project.approvals === 'room'
+        // Claude Code and Codex get the room's shared documents as a tool (agent.mjs adds it to their MCP servers).
+        const appServer = project.agent === 'codex' && project.approvals === 'room';
+        if (!appServer && (project.agent === 'claude-code' || project.agent === 'codex') && globalThis.process.env.SUPERAGENT_ROOM_DOCS_DISABLED !== '1') {
+          roomDocs = await this.#roomDocsBridge(job).catch(() => null);
+        }
+        const room = roomDocs ? { roomDocs: { url: roomDocs.url, secret: roomDocs.secret } } : {};
+        const process = appServer
           ? this.#launchWithApprovals(project, prompt, job.session, notify, (request, signal) => this.#approve(job, request, signal))
-          : mode ? this.#launch(project, prompt, job.session, notify, null, { mode, visible })
-            : this.#launch(project, prompt, job.session, notify, approver, { visible });
+          : mode ? this.#launch(project, prompt, job.session, notify, null, { mode, visible, ...room })
+            : this.#launch(project, prompt, job.session, notify, approver, { visible, ...room });
         this.#active = { job, process };
         this.#onTask(true);
         void this.#api('/heartbeat', { busy: true, waitingAuthReason: null }, AbortSignal.timeout(10_000)).catch(() => {});
@@ -480,6 +532,7 @@ export class WorkerLink {
       } finally {
         approvals?.abort();
         approver?.close();
+        roomDocs?.close();
         if (this.#active) this.#onTask(false);
         this.#active = null;
       }

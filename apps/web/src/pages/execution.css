@@ -295,6 +295,52 @@
 .room-sheet .command-workflows > summary::-webkit-details-marker { display: none; }
 .room-sheet-close { position: absolute; top: var(--space-md); right: var(--space-md); }
 @media (max-width: 800px) { .room-sheet { padding: var(--space-md); } }
+/* Files in the conversation (Agent Room style): cards under a message, files waiting in the composer, the room's
+   file list beside the conversation, a drop overlay, and a preview dialog. */
+.room-files { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin-top: var(--space-xs); }
+.room-file-card { display: flex; align-items: center; gap: 2px; max-width: 320px; min-width: 200px; border: 1px solid var(--color-rule);
+  border-radius: var(--radius-sm); background: var(--color-paper); padding: 2px 4px 2px 2px; }
+.room-file-card:hover { border-color: var(--color-subtle); }
+.room-file-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-xs) var(--space-sm);
+  background: transparent; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.room-file-text { display: grid; min-width: 0; }
+.room-file-text strong { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-file-text small { color: var(--color-muted); font-size: var(--text-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-file-tag { flex: none; min-width: 36px; height: 36px; padding: 0 4px; display: grid; place-items: center; border-radius: var(--radius-sm);
+  background: var(--color-well); color: var(--color-accent); font-size: 10px; font-weight: 700; letter-spacing: .02em; }
+.room-file-tag[data-kind='image'] { color: var(--color-ink); }
+.room-pending-files { display: flex; flex-wrap: wrap; gap: var(--space-xs); padding: var(--space-xs) var(--space-xs) 0; }
+.room-pending-file { display: inline-flex; align-items: center; gap: 6px; max-width: 260px; border: 1px solid var(--color-rule); border-radius: 999px;
+  background: var(--color-well); padding: 2px 4px 2px 10px; font-size: var(--text-caption); }
+.room-pending-file[data-state='uploading'] { opacity: .75; }
+.room-pending-file[data-state='failed'] { border-color: var(--color-danger-edge); color: var(--color-danger-ink); }
+.room-pending-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.room-pending-file small { color: var(--color-muted); white-space: nowrap; }
+.room-pending-file button { display: grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.room-pending-file button:hover { background: var(--color-paper-3); }
+.room .room-side-tabs { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: flex-end; justify-content: flex-start; gap: var(--space-sm); }
+.room-side-tabs > button { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--color-muted); padding: 0 var(--space-xs) 4px; cursor: pointer; font: inherit; }
+.room-side-tabs > button h2 { margin: 0; color: inherit; }
+.room-side-tabs > button[aria-selected='true'] { color: var(--color-ink); border-bottom-color: var(--color-accent); }
+.room-file-list { list-style: none; margin: 0; padding: 0; display: grid; align-content: start; gap: 2px; }
+.room-file-list li { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-sm); }
+.room-file-list li:hover { background: var(--color-well); }
+.room-file-actions { display: flex; gap: 0; }
+.room-dropzone { position: fixed; inset: var(--header) 0 0 0; z-index: 60; pointer-events: none; display: grid; place-items: center;
+  background: var(--color-backdrop); outline: 2px dashed var(--color-accent); outline-offset: -12px; }
+.room-dropzone > div { display: grid; justify-items: center; gap: var(--space-xs); padding: var(--space-lg) 32px; text-align: center;
+  border-radius: var(--radius-sm); background: var(--color-paper-2); border: 1px solid var(--color-rule); color: var(--color-ink); }
+.room-dropzone small { color: var(--color-muted); }
+.room-preview-backdrop { justify-content: center; align-items: center; z-index: 50; }
+.room-file-preview { width: min(860px, 94vw); max-height: 86vh; display: flex; flex-direction: column; background: var(--color-paper-2);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-sm); box-shadow: 0 12px 32px var(--color-shadow); }
+.room-file-preview header { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border-bottom: 1px solid var(--color-rule); }
+.room-file-preview header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-file-preview header small { color: var(--color-muted); }
+.room-file-preview-body { overflow: auto; padding: var(--space-md); }
+.room-file-preview pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: var(--text-caption); }
+.room-file-preview img { max-width: 100%; display: block; margin: 0 auto; }
+.room-file-preview iframe { width: 100%; height: 70vh; border: 0; background: #fff; }
 /* The mention list opens upward and may reach above a short conversation pane; the pane has no frame, so let it show. */
 .room .exec-pane.room-chat { overflow: visible; }
 /* Pending agent confirmations sit at the top of the task column, compact. */
@@ -541,3 +587,4 @@
 /* Scrolling areas contain what is positioned inside them: a screen-reader-only label (absolute) in a long task list
    otherwise escapes the list's clipping and stretches the whole page. */
 .room .exec-scroll, .room .room-task-list, .room .exec-drawer, .room .room-agents, .room .outcome-message-card { position: relative; }
+.room .room-chip-action[data-attach] { display: inline-flex; align-items: center; gap: 4px; }
