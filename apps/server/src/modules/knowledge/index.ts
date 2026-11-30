@@ -95,6 +95,20 @@ export const knowledgeModule: FastifyPluginAsync<{ deps?: KnowledgeDeps }> = asy
   app.post('/organization/confirm', req => service!.confirmOrganization(req.user!));
   app.post('/organization/employees', { bodyLimit: 16 * 1024 }, (req, reply) => { reply.code(201); return service!.createEmployee(req.user!, body(req)); });
   app.post<{ Params: { id: string } }>('/organization/roles/:id/publish', req => service!.publishRole(req.user!, req.params.id));
+  /** A manager hands a digital employee to a member of the company (its 负责人); its unfinished tasks go with it. */
+  app.put<{ Params: { employeeId: string } }>('/organization/employees/:employeeId/owner', { bodyLimit: 4 * 1024 }, async (req, reply) => {
+    const { ownerUserId } = body(req) as { ownerUserId?: unknown };
+    const { tenancyState } = await import('../tenancy/index.js');
+    if (tenancyState.service && typeof ownerUserId === 'string') {
+      const members = await tenancyState.service.members(req.user!);
+      if (!members.some(member => member.userId === ownerUserId)) return reply.code(400).send({ error: 'not_a_member', message: '负责人必须是公司里的成员。' });
+    }
+    const result = await service!.setEmployeeOwner(req.user!, req.params.employeeId, ownerUserId);
+    const { roomState, flushRoom } = await import('../room/index.js');
+    const moved = roomState.current.handOver(result.employeeId, result.owner);
+    if (moved) await flushRoom();
+    return { ...result, movedTasks: moved };
+  });
   app.post('/organization/resize', { bodyLimit: 4 * 1024 }, req => service!.resizeTeam(req.user!, body(req)));
   app.post('/organization/plan', { bodyLimit: 4 * 1024 }, req => service!.planTeam(req.user!, body(req)));
   app.post('/organization/plan/adopt', req => service!.adoptTeamPlan(req.user!, body(req)));

@@ -317,6 +317,21 @@ export class CommandRoom {
     return this.tasks.some(task => task.employeeId === employeeId && OPEN.has(task.status));
   }
 
+  /**
+   * The employee now answers to another member: its unfinished tasks (open, or reported and waiting for review) go
+   * with it, so the new owner sees them and can report on them. Finished history stays with whoever had it.
+   */
+  handOver(employeeId: string, ownerUserId: string): number {
+    let moved = 0;
+    for (const task of this.tasks) {
+      if (task.employeeId !== employeeId || task.assigneeUserId === ownerUserId) continue;
+      if (!OPEN.has(task.status) && task.status !== 'reported') continue;
+      task.assigneeUserId = ownerUserId;
+      moved++;
+    }
+    return moved;
+  }
+
   /** Tasks for this employee that a computer could still pick up: not started, not held, no approval pending. */
   dispatchableTasks(tenantId: string, employeeId: string): RoomTask[] {
     return this.tasks.filter(task => task.tenantId === tenantId && task.employeeId === employeeId

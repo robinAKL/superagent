@@ -47,7 +47,8 @@ export interface Recommendation {
 /** What "Confirm organization" created, keyed by recommendation id so a repeat confirmation creates nothing new. */
 export interface OrganizationRecord {
   confirmedAt: string; confirmedBy: string; revision: number;
-  employees: Record<string, { employeeId: string; name: string; duty: string; prompt: string }>;
+  /** owner: the member who answers for the employee, when a manager chose one (else whoever confirmed it). */
+  employees: Record<string, { employeeId: string; name: string; duty: string; prompt: string; owner?: string }>;
   /** Every employee this tenant's confirmations created, so cleanup only ever touches this tenant's employees. */
   created?: Record<string, string>;
   tools: Record<string, { toolId: string; name: string; match: 'existing' | 'placeholder'; purpose?: string; consumers?: string[] }>;

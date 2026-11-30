@@ -6,6 +6,7 @@ import { agentLabel, getEmployeeLink, LINK_INSTALLER_URL, useLinkDevices } from 
 import { PermissionMode, ToolRules } from './PermissionMode';
 import { AccountConnections, employeeAccountsTitle } from './AccountConnections';
 import { EmployeeSchedule } from './CalendarPage';
+import { EmployeeOwner } from './EmployeeOwner';
 
 interface CatalogTool {
   toolId: string;
@@ -105,7 +106,8 @@ export function EmployeeManage({ employee, lang, onClose, onChanged }: {
     {notice ? <p role="status">{notice}</p> : null}
     <dl className="emp-drawer-facts">
       <div><dt>{t('duty')}</dt><dd>{employee.duty}</dd></div>
-      <div><dt>{t('owner')}</dt><dd>{ownerLabel}</dd></div>
+      <div><dt>{t('owner')}</dt><dd>
+        <EmployeeOwner employeeId={employee.id} owner={employee.owner ?? null} ownerLabel={ownerLabel} lang={lang} onChanged={onChanged} /></dd></div>
       <div><dt>{t('computer')}</dt><dd>{devices === null ? '…' : link && link.status !== 'unbound' && link.status !== 'ambiguous'
         ? <>{link.device?.name}{link.project ? `，${link.project.name}（${agentLabel(link.project.agent)}）` : ''} <a href={bindHref}>{t('manageComputer')}</a></>
         : <>{t('computerNone')} <a href={bindHref}>{t('bindComputer')}</a> <a href={LINK_INSTALLER_URL}>{t('downloadLink')}</a></>}</dd></div>
