@@ -47,7 +47,8 @@ export function asksBoard(body: string): boolean {
 export function asksRetry(body: string): number[] | 'all' | null {
   const text = body.trim();
   if (text.length > 80 || !/(重试|再试|重新(派|派发|执行|做|跑)|retry)/iu.test(text)) return null;
-  const numbers = [...text.matchAll(/(?:^|[^A-Za-z0-9])[Tt]-?\s*(\d{1,6})(?!\d)/gu)].map((match) => Number(match[1]));
+  // "重试 T-296", "重试 t296", "重试任务 296" and plain "重试 296": a number that is not a task is skipped by the caller.
+  const numbers = [...text.matchAll(/(?:^|[^A-Za-z0-9])(?:[Tt]-?\s*|任务\s*)?(\d{1,6})(?!\d)(?!\s*[次个遍])/gu)].map((match) => Number(match[1]));
   if (numbers.length) return [...new Set(numbers)];
   return /(全部|所有|都|这些|这几个|卡住的|没完成的|未完成的|all)/iu.test(text) ? 'all' : null;
 }

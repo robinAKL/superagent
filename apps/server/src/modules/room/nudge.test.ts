@@ -79,3 +79,12 @@ it('sends a task to the bound computer that is connected, not to an old pairing 
   expect(await resolveRoomDispatch({ ...task, projectId: null }, null)).toBeUndefined();
   expect(await resolveRoomDispatch({ ...task, projectId: 'p-old' }, null)).toEqual({ workerId: old.worker.id, projectId: 'p-old' });
 });
+
+it('takes "重试 296" without the T as a retry of T-296', async () => {
+  const { asksRetry } = await import('./intent.js');
+  expect(asksRetry('重试 296')).toEqual([296]);
+  expect(asksRetry('重试 T-296 和 t12')).toEqual([296, 12]);
+  expect(asksRetry('重试任务 296')).toEqual([296]);
+  expect(asksRetry('全部重试')).toBe('all');
+  expect(asksRetry('重试 3 次也没用')).toBeNull();
+});
