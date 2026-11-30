@@ -141,22 +141,35 @@ const approvalDeps: ApprovalDeps = {
   stepMs: () => (workSignal.listening ? workersState.notifiedScanMs : workersState.pollStepMs),
 };
 
-/** A room message can use a single unambiguous, administrator-granted binding. */
+/**
+ * Where a room task goes: one administrator-granted binding of its employee. The task's own project comes first, but
+ * a computer that is connected now beats one that is not: an employee bound on an old pairing (offline for days) and
+ * on the computer that is running Link must not have its work sent to the old one again and again. With several
+ * bindings and none of them clearly the one, nothing is chosen (the room says to fix the binding).
+ */
 export async function resolveRoomDispatch(task: RoomTask, projectScopes: readonly string[] | null) {
   if (task.approval !== 'none' || !['assigned', 'waiting'].includes(task.status) || task.hold) return;
   const workerList = await workersState.registry.list(task.tenantId);
+  const now = workersState.now();
   const targets = workerList.flatMap(worker => {
     if (worker.revokedAt !== null) return [];
     const projects = new Set(worker.capabilities.roomAssignments?.filter(assignment =>
       assignment.employeeId === task.employeeId &&
-      (!task.projectId || assignment.projectId === task.projectId) &&
       (!worker.capabilities.projects || worker.capabilities.projects.some(project => project.id === assignment.projectId)) &&
       (!projectScopes || projectScopes.includes(assignment.projectId)) &&
       workerMayRun(worker, assignment),
     ).map(assignment => assignment.projectId));
-    return [...projects].map(projectId => ({ workerId: worker.id, projectId }));
+    const online = workerStatus(worker, now) !== 'offline';
+    return [...projects].map(projectId => ({ workerId: worker.id, projectId, online }));
   });
-  if (targets.length === 1) return targets[0];
+  const pick = (list: typeof targets) => (list.length === 1 ? { workerId: list[0]!.workerId, projectId: list[0]!.projectId } : undefined);
+  const own = task.projectId ? targets.filter(target => target.projectId === task.projectId) : targets;
+  const live = targets.filter(target => target.online);
+  return pick(own.filter(target => target.online))
+    // The task's project is on a computer that is not connected: the employee's one connected binding takes it.
+    ?? (own.length <= 1 ? pick(live) : undefined)
+    ?? pick(own)
+    ?? (task.projectId ? undefined : pick(targets));
 }
 
 /**

@@ -782,7 +782,7 @@ export class CommandRoom {
         remind(10, `${code}「${shortTitle(task.title)}」在等模型恢复。请到「管理设置」检查模型连接和额度。`);
       } else if (task.status === 'assigned' && online) {
         if (age >= 10 && watch.attempts < MAX_ATTEMPTS) again(`${code}「${shortTitle(task.title)}」派出 ${age} 分钟还没被 @${name} 的电脑领取，我已重新派发。`);
-        else if (watch.attempts >= MAX_ATTEMPTS) remind(10, `${code}「${shortTitle(task.title)}」重新派发 ${watch.attempts} 次仍没被领取。请检查 @${name} 那台电脑的 Link 是否在运行、项目是否已绑定。`);
+        else if (watch.attempts >= MAX_ATTEMPTS) remind(10, `${code}「${shortTitle(task.title)}」重新派发 ${watch.attempts} 次仍没被领取。@${name} 可能绑在一台没有运行 Link 的电脑上（比如重新配对之前的旧记录）。请到「管理设置 → 已连接的电脑」看它绑在哪台电脑：改绑到正在运行 Link 的那台，或移除旧电脑。改好后说“重试 ${code}”。`);
       } else if (task.status === 'running') {
         remind(30, `${code}「${shortTitle(task.title)}」@${name} 已经 ${age} 分钟没有新进展，我在盯着。如果卡住了，可以在任务上取消，或告诉我重试。`);
       }
@@ -1163,7 +1163,13 @@ export class CommandRoom {
   answerAboutTask(body: string, viewer: Viewer, roomId: string): string | null {
     const number = askedTaskNumber(body);
     if (number === null) return null;
-    const task = this.listTasks(viewer, roomId).find((item) => item.id === `task_${number}`);
+    return this.answerTask(`task_${number}`, viewer, roomId);
+  }
+
+  /** A task's title, state, who has it, what happens next and its latest report: Super Agent's answer about it. */
+  answerTask(taskId: string, viewer: Viewer, roomId: string): string {
+    const task = this.listTasks(viewer, roomId).find((item) => item.id === taskId);
+    const number = /(\d+)$/.exec(taskId)?.[1] ?? taskId;
     if (!task) return `我看不到 T-${number} 这个任务：它不在这个房间，或不在你能看到的范围里。`;
     const employee = this.employees().find((item) => item.id === task.employeeId)?.name ?? '数字员工';
     const state = stateText(task);
