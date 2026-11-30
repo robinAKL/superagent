@@ -93,19 +93,45 @@ export const BROWSER_HINT = '（SuperAgent Link：要打开网页、查资料或
   + '如果网站要求登录，不要尝试输入账号密码，直接回报：“没有做成：<网站> 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，登录一次后告诉我重试。”）';
 
 /** Codex takes MCP servers as -c overrides; JSON strings are valid TOML basic strings. */
-export function codexBrowserArgs(server) {
+export function codexMcpArgs(name, server) {
   if (!server) return [];
   const env = Object.entries(server.env).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(', ');
   return [
-    '-c', `mcp_servers.superagent_browser.command=${JSON.stringify(server.command)}`,
-    '-c', `mcp_servers.superagent_browser.args=[${server.args.map((arg) => JSON.stringify(arg)).join(', ')}]`,
-    '-c', `mcp_servers.superagent_browser.env={ ${env} }`,
+    '-c', `mcp_servers.${name}.command=${JSON.stringify(server.command)}`,
+    '-c', `mcp_servers.${name}.args=[${server.args.map((arg) => JSON.stringify(arg)).join(', ')}]`,
+    '-c', `mcp_servers.${name}.env={ ${env} }`,
   ];
 }
 
-/** Claude Code's MCP servers for one run: the background browser, and the permission tool when the room approves. */
-function mcpArgs(approver, browser) {
+export function codexBrowserArgs(server) {
+  return codexMcpArgs('superagent_browser', server);
+}
+
+const ROOM_TOOL = join(dirname(fileURLToPath(import.meta.url)), 'room-docs-mcp.mjs');
+
+/** Said before the task, so the client knows the room's shared documents are there for it. */
+export const ROOM_DOCS_HINT = '（SuperAgent Link：指挥室里共享的文档可以用 superagent_room 工具访问：room_documents_list 列出文档，room_document_read 读取文本内容，'
+  + 'room_document_download 下载到项目文件夹，room_document_upload 把项目文件夹里的文件上传到指挥室。任务提到附件、资料或文档时先列出并读取；'
+  + '任务里列出的附件就是交办人发来的文件。交付文件（报告、表格等）请上传到指挥室，它会出现在指挥室对话里，并在回报里写明文件名。）';
+
+/**
+ * The room-documents MCP server (room-docs-mcp.mjs) for one task, given the loopback bridge Link opened for it. The
+ * address and secret go in a private temporary file, not the command line; `cleanup` removes it.
+ */
+export function roomDocsServer(project, bridge) {
+  if (!bridge) return null;
+  const file = join(tmpdir(), `superagent-link-room-${randomUUID()}.json`);
+  writeFileSync(file, JSON.stringify({ url: bridge.url, secret: bridge.secret }), { mode: 0o600 });
+  return {
+    server: { command: process.execPath, args: [ROOM_TOOL], env: { SUPERAGENT_ROOM_DOCS_FILE: file, SUPERAGENT_ROOM_DOCS_DIR: project.directory } },
+    cleanup: () => { try { rmSync(file, { force: true }); } catch { /* temp file */ } },
+  };
+}
+
+/** Claude Code's MCP servers for one run: the background browser, the room's documents, and the permission tool when the room approves. */
+function mcpArgs(approver, browser, room = null) {
   const servers = {};
+  if (room) servers.superagent_room = room;
   if (approver) {
     servers.superagent_link = {
       command: process.execPath, args: [PERMISSION_TOOL],
@@ -126,25 +152,29 @@ function mcpArgs(approver, browser) {
  * One headless run of the project's client. Claude Code asks the room through `approver`; Codex and the other clients
  * (agents.mjs) get the employee's authorisation `mode` as their own sandbox or approval setting.
  */
-export function launchAgent(project, prompt, session, notify, approver = null, { mode = 'standard', visible = false, browser = browserServer(project, process.env, findBrowser, { visible }) } = {}) {
+export function launchAgent(project, prompt, session, notify, approver = null, { mode = 'standard', visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null } = {}) {
   const codex = project.agent === 'codex';
   const claude = project.agent === 'claude-code';
   // Claude Code and Codex get the background browser; the hint makes them use it instead of the screen.
   const withBrowser = Boolean(browser) && (codex || claude);
   if (withBrowser) prompt = `${BROWSER_HINT}\n\n${prompt}`;
-  const permissions = claude ? mcpArgs(approver, withBrowser ? browser : null) : { args: [], cleanup: () => {} };
+  // ... and the command room's shared documents, through Link's loopback bridge for this task.
+  const room = codex || claude ? roomDocsServer(project, roomDocs) : null;
+  if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
+  const permissions = claude ? mcpArgs(approver, withBrowser ? browser : null, room?.server ?? null) : { args: [], cleanup: () => {} };
   const spec = agentSpec(project.agent);
   // An employee's folder is often plain business files, not a git repository: Codex refuses to run there unless told
   // not to check ("Not inside a trusted directory and --skip-git-repo-check was not specified").
   const args = codex
     ? ['exec', '--json', '--skip-git-repo-check', ...approvalArgs('codex', mode), ...codexBrowserArgs(withBrowser ? browser : null),
-      ...(session ? ['resume', session] : []), '-']
+      ...codexMcpArgs('superagent_room', room?.server ?? null), ...(session ? ['resume', session] : []), '-']
     : claude
       ? ['--print', '--output-format', 'stream-json', '--verbose', ...permissions.args, ...(session ? ['--resume', session] : [])]
       : headlessArgs(project.agent, { session, mode, prompt });
-  if (!args) throw new Error('Unknown local agent.');
+  if (!args) { room?.cleanup(); throw new Error('Unknown local agent.'); }
   const promptOnStdin = !spec?.promptArg;
   const child = spawnAgent(project, args);
+  if (room) { child.once('close', room.cleanup); child.once('error', room.cleanup); }
   let result = '';
   let streamed = '';
   let plain = '';

@@ -30,6 +30,7 @@ else {
 
 // These tests are about Link, not the background browser: keep their command lines the same on every machine.
 process.env.SUPERAGENT_BROWSER_DISABLED = '1';
+process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1';
 
 async function fixture(t, agent = 'codex', options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'superagent-link-'));
@@ -64,6 +65,8 @@ async function fixture(t, agent = 'codex', options = {}) {
     if (path.endsWith('/approvals/approval-1/wait')) {
       return Response.json({ approval: { status: options.approvalStatus } });
     }
+    if (path.endsWith('/room-documents/list')) return Response.json({ documents: [{ id: 'doc_1', name: 'brief.md' }] });
+    if (path.endsWith('/room-documents/read')) return Response.json({ error: 'document_not_found' }, { status: 404 });
     if (control.refuseDispatch && path.endsWith('/progress')) return Response.json({}, { status: 404 });
     // A slow server for one update: what reaches it first is what lands first.
     if (control.slowBody && body.body === control.slowBody) await delay(80);
@@ -539,4 +542,40 @@ test('install, sign-in and connect steps asked from the web page reach the tray;
   const link = f.make();
   await link.poll(undefined, 0);
   assert.deepEqual(f.control.clientSetups, [['claude-code', 'install'], ['codex', 'connect']]);
+});
+
+test("the employee's client reaches the room documents of its own task through a loopback bridge with a task secret", async (t) => {
+  process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '';
+  t.after(() => { process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1'; });
+  const seen = {};
+  const f = await fixture(t, 'codex', {
+    launch: (project, prompt, session, notify, approver, options) => {
+      seen.options = options;
+      const completed = (async () => {
+        const { url, secret } = options.roomDocs;
+        const post = (op, auth, body = {}) => fetch(`${url}/${op}`, { method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        seen.wrongSecret = (await post('list', 'Bearer nope')).status;
+        seen.unknown = (await post('delete', 'Bearer ' + secret)).status;
+        seen.list = await (await post('list', 'Bearer ' + secret, { roomTaskId: 'someone-else' })).json();
+        const missing = await post('read', 'Bearer ' + secret, { documentId: 'doc_9' });
+        seen.missing = [missing.status, await missing.json()];
+        return { result: 'done' };
+      })();
+      return { completed, cancel: () => {} };
+    },
+  });
+  f.wake(1, 'Read the brief');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  assert.match(seen.options.roomDocs.url, /^http:\/\/127\.0\.0\.1:\d+\/room-docs$/);
+  assert.equal(seen.wrongSecret, 401);
+  assert.equal(seen.unknown, 404);
+  assert.deepEqual(seen.list, { documents: [{ id: 'doc_1', name: 'brief.md' }] });
+  assert.deepEqual(seen.missing, [404, { error: 'document_not_found' }]);
+  // Always as this task: the client cannot name another one.
+  const forwarded = f.requests.filter(({ path }) => path.includes('/room-documents/'));
+  assert.deepEqual(forwarded.map(({ body }) => body.roomTaskId), ['task1', 'task1']);
+  // The bridge is closed once the task is over.
+  await assert.rejects(fetch(`${seen.options.roomDocs.url}/list`, { method: 'POST' }));
 });
