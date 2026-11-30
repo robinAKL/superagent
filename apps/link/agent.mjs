@@ -11,6 +11,10 @@ import { browserProfile, findBrowser } from './browser-mcp.mjs';
 
 import { AUTH_ERROR, failureReason } from './agent-errors.mjs';
 const RESULT_LIMIT = 60_000;
+/** After the client exits, how long Link waits for its output pipes to close before it reports anyway. */
+export const EXIT_GRACE_MS = 5_000;
+/** After the client printed its final answer, how long it may take to exit before Link stops it. */
+export const AFTER_ANSWER_MS = Number(process.env.SUPERAGENT_AFTER_ANSWER_MS) > 0 ? Number(process.env.SUPERAGENT_AFTER_ANSWER_MS) : 60_000;
 
 export function projectDirectory(projects, projectId) {
   const project = projects.get(projectId);
@@ -216,25 +220,58 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
     if (item.type === 'error' || item.type === 'turn.failed') {
       errorText = String(item.message ?? item.error?.message ?? '').slice(0, 8_000);
     }
+    // The client's own "done" (Codex ends a turn, Claude Code / Gemini print the result): from here the run is over
+    // even if the process is slow to go away.
+    if (item.type === 'turn.completed' || item.type === 'turn.failed' || item.type === 'result') answered();
     if (item.type === 'item.started' || item.type === 'assistant') notify({ progress: 'Agent is processing the task.' });
   });
   child.stderr.on('data', (chunk) => { errorText = (errorText + String(chunk)).slice(-8_000); });
   child.stdin.on('error', () => {}); // Early CLI exit can close the pipe before the prompt is written.
   child.stdin.end(promptOnStdin ? prompt : '');
+  let settle = () => {};
   const completed = new Promise((resolve) => {
-    child.once('close', permissions.cleanup);
-    child.once('error', () => resolve({ failure: 'Agent CLI could not be started.' }));
-    child.once('close', (code) => {
+    let settled = false;
+    settle = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(lingering);
+      permissions.cleanup();
+      room?.cleanup();
       if (!result && code === 0) result = (streamed || plain.trim()).slice(0, RESULT_LIMIT);
       if (cancelled) resolve({ cancelled: true });
-      else if (code === 0 && result) resolve({ result });
+      // Stopped by Link after its final answer (see answered()): the answer stands.
+      else if ((code === 0 || stoppedAfterAnswer) && result) resolve({ result });
       else if (AUTH_ERROR.test(errorText)) resolve({ authentication: project.agent + ' requires sign-in.' });
       else {
         const reason = failureReason(errorText);
         resolve({ failure: 'Agent CLI did not return a completed result.' + (reason ? ' ' + reason : '') });
       }
+    };
+    child.once('error', () => { if (!settled) { settled = true; clearTimeout(lingering); permissions.cleanup(); resolve({ failure: 'Agent CLI could not be started.' }); } });
+    child.once('close', (code) => settle(code));
+    // 'close' waits until every process holding the client's output has let go. A helper it started (an MCP server,
+    // a browser kept open) can hold it long after the client itself ended: the run ends when the client does.
+    child.once('exit', (code) => {
+      const grace = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        settle(code);
+      }, EXIT_GRACE_MS);
+      grace.unref?.();
     });
   });
+  // The client printed its final answer but does not exit: after a while Link stops it and reports the answer.
+  let lingering;
+  let stoppedAfterAnswer = false;
+  function answered() {
+    if (lingering || cancelled) return;
+    lingering = setTimeout(() => {
+      if (child.exitCode !== null || cancelled) return;
+      stoppedAfterAnswer = true;
+      terminateAgent(child);
+    }, AFTER_ANSWER_MS);
+    lingering.unref?.();
+  }
   function cancel() {
     if (cancelled || !child.pid || child.exitCode !== null) return;
     cancelled = true;
