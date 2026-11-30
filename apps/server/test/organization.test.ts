@@ -139,6 +139,25 @@ describe('organization draft → confirmed team (PRD §3.3)', () => {
     expect(after.employees.find(e => e.key === 'order-reviewer')!.tools).toEqual(['kb-qa']);
   });
 
+  it('a manager hands an employee to a member; the owner survives a restart and a later confirmation', async () => {
+    const f = await fixture();
+    const first = await f.service.confirmOrganization(owner);
+    const reviewer = first.employees.find(e => e.name === '订单审核员')!;
+    expect(await f.service.setEmployeeOwner(owner, reviewer.employeeId, 'robin')).toEqual({ employeeId: reviewer.employeeId, owner: 'robin' });
+    expect(f.employees().get(reviewer.employeeId).owner).toBe('robin');
+    // Only managers, only a known employee, and a real choice.
+    await expect(f.service.setEmployeeOwner({ ...owner, userId: 'robin', roles: ['employee'] }, reviewer.employeeId, 'robin')).rejects.toBeTruthy();
+    await expect(f.service.setEmployeeOwner(owner, 'emp-org-nope', 'robin')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(f.service.setEmployeeOwner(owner, reviewer.employeeId, '')).rejects.toMatchObject({ code: 'invalid_input' });
+    // Confirming again keeps it; so does a restart.
+    await f.service.confirmOrganization(owner);
+    expect(f.employees().get(reviewer.employeeId).owner).toBe('robin');
+    f.restart();
+    await f.service.organization(owner);
+    expect(f.employees().get(reviewer.employeeId).owner).toBe('robin');
+    expect(f.employees().get(first.employees.find(e => e.name === '信用分析员')!.employeeId).owner).toBe('alice');
+  });
+
   it('after a restart, reading the organization restores the same employees and placeholders without a new confirmation', async () => {
     const f = await fixture();
     const first = await f.service.confirmOrganization(owner);

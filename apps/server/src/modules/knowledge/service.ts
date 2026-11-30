@@ -572,7 +572,7 @@ export class KnowledgeService {
     let restored = 0;
     for (const [recId, e] of Object.entries(org.employees)) {
       if (sink.present('employee', e.employeeId)) continue;
-      sink.ensureEmployee({ recId, name: e.name, duty: e.duty, prompt: e.prompt, owner: org.confirmedBy, manual: false });
+      sink.ensureEmployee({ recId, name: e.name, duty: e.duty, prompt: e.prompt, owner: e.owner ?? org.confirmedBy, manual: false });
       restored++;
     }
     for (const [recId, t] of Object.entries(org.tools)) {
@@ -684,6 +684,23 @@ export class KnowledgeService {
       return this.publishRoles(s, ctx, [role.id]);
     });
   }
+  /**
+   * Puts a confirmed digital employee in a member's hands: that member then sees it in the command room, can assign
+   * it work and bind it to their own computer. Kept with the organization, so it survives a restart.
+   */
+  async setEmployeeOwner(ctx: UserContext, employeeId: string, ownerUserId: unknown) {
+    requireManager(ctx);
+    if (!this.deps.organization?.setOwner) throw new KnowledgeError('organization_unavailable', '数字员工服务暂不可用。', 503);
+    if (typeof ownerUserId !== 'string' || !ownerUserId.trim() || ownerUserId.length > 200) throw new KnowledgeError('invalid_input', '请选择负责人。');
+    const owner = ownerUserId.trim();
+    return this.deps.repo.transact(ctx, s => {
+      const entry = Object.values(s.organization?.employees ?? {}).find(e => e.employeeId === employeeId);
+      if (!entry) throw new KnowledgeError('not_found', '找不到这位数字员工。', 404);
+      entry.owner = owner;
+      this.deps.organization!.setOwner!(employeeId, owner);
+      return { employeeId, owner };
+    });
+  }
   /** Publishes one role of the draft (a recommended or hand-added employee) without confirming the rest. */
   async publishRole(ctx: UserContext, recId: string) {
     requireManager(ctx);
@@ -700,8 +717,8 @@ export class KnowledgeService {
     const published: { employeeId: string; name: string; created: boolean }[] = [];
     let createdTools = 0;
     for (const e of roles as typeof draft.employees) {
-      const result = sink.ensureEmployee({ recId: e.id, name: e.name, duty: e.duty, prompt: e.prompt, owner: ctx.userId, manual: e.origin === 'manual' });
-      org.employees[e.id] = { employeeId: result.employeeId, name: e.name, duty: e.duty, prompt: e.prompt };
+      const result = sink.ensureEmployee({ recId: e.id, name: e.name, duty: e.duty, prompt: e.prompt, owner: org.employees[e.id]?.owner ?? ctx.userId, manual: e.origin === 'manual' });
+      org.employees[e.id] = { employeeId: result.employeeId, name: e.name, duty: e.duty, prompt: e.prompt, ...(org.employees[e.id]?.owner ? { owner: org.employees[e.id]!.owner } : {}) };
       (org.created ??= {})[result.employeeId] = e.name;
       published.push({ employeeId: result.employeeId, name: e.name, created: result.created });
       for (const t of draft.tools.filter(tool => e.tools.includes(tool.key))) {
@@ -730,9 +747,9 @@ export class KnowledgeService {
     const org = s.organization ?? { confirmedAt: '', confirmedBy: '', revision: 0, employees: {}, tools: {} };
     let createdEmployees = 0, createdTools = 0;
     for (const e of draft.employees) {
-      const result = sink.ensureEmployee({ recId: e.id, name: e.name, duty: e.duty, prompt: e.prompt, owner: ctx.userId, manual: e.origin === 'manual' });
+      const result = sink.ensureEmployee({ recId: e.id, name: e.name, duty: e.duty, prompt: e.prompt, owner: org.employees[e.id]?.owner ?? ctx.userId, manual: e.origin === 'manual' });
       if (result.created && !org.employees[e.id]) createdEmployees++;
-      org.employees[e.id] = { employeeId: result.employeeId, name: e.name, duty: e.duty, prompt: e.prompt };
+      org.employees[e.id] = { employeeId: result.employeeId, name: e.name, duty: e.duty, prompt: e.prompt, ...(org.employees[e.id]?.owner ? { owner: org.employees[e.id]!.owner } : {}) };
       (org.created ??= {})[result.employeeId] = e.name;
     }
     // Roles that left the draft (merged, deleted, replaced by a team plan) leave the confirmed team too. That also

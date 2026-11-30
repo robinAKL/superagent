@@ -18,6 +18,8 @@ export interface OrganizationSink {
   retireEmployee?(employeeId: string): boolean;
   /** Evict stale local data after observing a retirement committed by another server. */
   forgetEmployee?(employeeId: string): void;
+  /** The member who answers for this employee from now on. */
+  setOwner?(employeeId: string, owner: string): void;
 }
 
 export const orgEmployeeId = (recId: string) => `emp-org-${recId}`;
@@ -53,6 +55,9 @@ export function createOrganizationSink(employees: () => EmployeeService, tools: 
       const svc = employees();
       if (!svc.has(employeeId)) return true;
       try { svc.remove(employeeId); return true; } catch { return false; }
+    },
+    setOwner(employeeId, owner) {
+      employees().setOwner(employeeId, owner);
     },
     forgetEmployee(employeeId) {
       if (hasOpenWork?.(employeeId)) return;

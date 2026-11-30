@@ -116,6 +116,11 @@ export class EmployeeService {
     this.get(id).status = 'paused';
   }
 
+  /** The member who answers for this employee (sees and assigns its work in the command room). */
+  setOwner(id: string, owner: string): void {
+    this.get(id).owner = owner;
+  }
+
   resume(id: string): void {
     const e = this.get(id);
     if (e.status !== 'paused') return;
