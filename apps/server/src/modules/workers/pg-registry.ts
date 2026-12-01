@@ -1,4 +1,5 @@
 import type { Queryable } from '../runtime/pg-queue.js';
+import { RUN_EVENTS_KEEP, type RunEvent, type RunEventRecord, type RunEventStore } from './run-events.js';
 import { cleanCapabilities, nextRoomAssignments, type HeartbeatInput, type RoomBindingChange, type RoomBindingOutcome, type WorkerCapabilities, type WorkerEvent, type WorkerEventKind, type WorkerKind, type WorkerRecord, type WorkerRegistry } from './registry.js';
 
 /** A query runner that can also run several statements on one connection inside BEGIN/COMMIT. */
@@ -252,5 +253,50 @@ export class PgWorkerRegistry implements WorkerRegistry {
   async eventsAfter(workerId: string, since: number, limit: number): Promise<WorkerEvent[]> {
     const { rows } = await this.db.query<EventRow>(EVENTS_AFTER_SQL, [workerId, since, limit]);
     return rows.map(fromEventRow);
+  }
+}
+
+/** A computer's run events (run-events.ts), in the order Link sent them. */
+export const INSERT_RUN_EVENTS_SQL = `
+INSERT INTO worker_run_events (worker_id, tenant_id, received_at, event)
+SELECT $2::uuid, $1::uuid, to_timestamp($3::double precision / 1000), e.value
+FROM jsonb_array_elements($4::jsonb) WITH ORDINALITY AS e(value, n)
+ORDER BY e.n;
+`.trim();
+
+/** Only the newest RUN_EVENTS_KEEP of each computer are kept. */
+export const PRUNE_RUN_EVENTS_SQL = `
+DELETE FROM worker_run_events
+WHERE worker_id = $1::uuid
+  AND id < coalesce((SELECT min(id) FROM (SELECT id FROM worker_run_events WHERE worker_id = $1::uuid ORDER BY id DESC LIMIT $2) newest), 0);
+`.trim();
+
+export const RECENT_RUN_EVENTS_SQL = `
+SELECT id, worker_id, received_at, event
+FROM worker_run_events
+WHERE tenant_id = $1::uuid AND worker_id = $2::uuid
+ORDER BY id DESC
+LIMIT $3;
+`.trim();
+
+interface RunEventRow {
+  id: string | number;
+  worker_id: string;
+  received_at: Date | string;
+  event: RunEvent;
+}
+
+export class PgRunEventStore implements RunEventStore {
+  constructor(private readonly db: Queryable) {}
+
+  async add(tenantId: string, workerId: string, events: RunEvent[], at: number): Promise<void> {
+    if (!events.length) return;
+    await this.db.query(INSERT_RUN_EVENTS_SQL, [tenantId, workerId, at, JSON.stringify(events)]);
+    await this.db.query(PRUNE_RUN_EVENTS_SQL, [workerId, RUN_EVENTS_KEEP]);
+  }
+
+  async recent(tenantId: string, workerId: string, limit: number): Promise<RunEventRecord[]> {
+    const { rows } = await this.db.query<RunEventRow>(RECENT_RUN_EVENTS_SQL, [tenantId, workerId, limit]);
+    return rows.map((row) => ({ id: Number(row.id), workerId: row.worker_id, receivedAt: ms(row.received_at)!, event: row.event }));
   }
 }

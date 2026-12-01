@@ -4,7 +4,7 @@ import { loadRoomRows, loadRoomTenants, saveRoomRows, type Queryable } from './p
 import { currentTenant, forEachTenant, tenantScoped } from '../../tenancy.js';
 import { employeesState } from '../employees/index.js';
 import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, workersState } from '../workers/index.js';
-import { linkMayBeOnline, linkOnline } from '../workers/presence.js';
+import { linkIdleSince, linkMayBeOnline, linkOnline } from '../workers/presence.js';
 import type { PlatformSource, RoomBrain, RoomBrainInput } from './brain.js';
 import { isGreeting, smallTalkReply, asksBoard, asksRetry, askedTaskNumber, complainsNotDone } from './intent.js';
 import {
@@ -15,6 +15,7 @@ import { type MessageAttachment } from './room.js';
 import { CommandRoom, roomHooks, stateText, taskCode, type EmployeeRef, type EmployeeSource, type RoomSnapshot, type Viewer } from './room.js';
 
 roomHooks.linkMayBeOnline = (employeeId) => linkMayBeOnline(employeeId, workersState.now());
+roomHooks.linkIdleSince = (employeeId) => linkIdleSince(employeeId);
 
 const ROLES = new Set<Viewer['roles'][number]>(['admin', 'owner', 'employee', 'reviewer']);
 

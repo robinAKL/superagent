@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { AGENTS } from './agents.mjs';
 import { desktopNotice, desktopState } from './desktop.mjs';
 import { openForSignIn } from './browser-mcp.mjs';
+import { OUTBOX_LIMIT, SEND_BATCH, addRejection, outcomeOf, rejectionOf, shortReason } from './run-log.mjs';
 
 /** The local clients Link can run work with (agents.mjs). */
 export const CLIENTS = AGENTS;
@@ -105,11 +106,18 @@ export class WorkerLink {
   #renameState;
   #stateWrite = Promise.resolve();
   #storageFailure;
+  /** Each run's end and each error of Link's own, for the local log (see run-log.mjs). */
+  #onRun;
+  /** The Link release, from the desktop tray (SUPERAGENT_LINK_VERSION); shown to the admins. */
+  #version;
+  #sendingRuns = null;
+  /** The last error told to the admins, so a call that keeps failing the same way is told once. */
+  #lastError = null;
 
   constructor(config, token, {
     fetcher = fetch, launch = launchAgent, launchWithApprovals = launchCodexWithApprovals,
     sleep = delay, onStatus = () => {}, onTask = () => {}, onAuth = () => {}, onMcpLogin = () => {}, onClientSetup = () => {}, discover = discoverClients, renameState = rename, desktop = desktopState,
-    openBrowser = openForSignIn, onBrowserSignIn = () => {},
+    openBrowser = openForSignIn, onBrowserSignIn = () => {}, onRun = () => {}, version = process.env.SUPERAGENT_LINK_VERSION,
   } = {}) {
     const endpoint = new URL(config.endpoint);
     if ((endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(endpoint.hostname)))
@@ -135,6 +143,8 @@ export class WorkerLink {
     this.#discoverClients = discover;
     this.#desktop = desktop;
     this.#renameState = renameState;
+    this.#onRun = onRun;
+    this.#version = typeof version === 'string' && /^\d+\.\d+\.\d+[\w.+-]{0,16}$/.test(version) ? version : null;
     try { this.#state = JSON.parse(readFileSync(config.stateFile, 'utf8')); }
     catch (error) {
       if (error.code !== 'ENOENT') throw error;
@@ -143,6 +153,7 @@ export class WorkerLink {
     const identity = createHash('sha256').update(endpoint.origin).update('\0').update(token).digest('hex');
     if (this.#state.identity && this.#state.identity !== identity) this.#state = { cursor: 0, jobs: [] };
     this.#state.identity = identity;
+    if (!Array.isArray(this.#state.runEvents)) this.#state.runEvents = [];
     for (const job of this.#state.jobs) {
       if (job.status === 'waiting_auth') job.status = 'queued';
     }
@@ -195,7 +206,10 @@ export class WorkerLink {
     const mcpServers = withMcpTools(this.#mcpServers, this.#state.mcpTools);
     // Each client with where it stands and whether a project folder here uses it (several can be connected).
     const clients = this.#clients?.map((client) => ({ ...client, connected: projects.some((project) => project.agent === client.agent) }));
-    return { projects, agents: [...new Set(projects.map(project => project.agent))], ...(mcpServers ? { mcpServers } : {}), ...(clients ? { clients } : {}) };
+    return {
+      projects, agents: [...new Set(projects.map(project => project.agent))], ...(mcpServers ? { mcpServers } : {}), ...(clients ? { clients } : {}),
+      ...(this.#version ? { linkVersion: this.#version } : {}),
+    };
   }
 
   #save() {
@@ -224,8 +238,83 @@ export class WorkerLink {
     return this.#stateWrite;
   }
 
-  #update(job, kind, body) {
-    return this.#api('/room-tasks/' + encodeURIComponent(job.id) + '/' + kind, { body }, AbortSignal.timeout(TASK_UPDATE_TIMEOUT_MS));
+  /**
+   * Tells the room about a task. A call Super Agent turns down (or cannot be reached for) is noted on the run, so the
+   * run's log line and the admins say which update was lost and why, even where Link carries on without it.
+   */
+  async #update(job, kind, body) {
+    try {
+      return await this.#api('/room-tasks/' + encodeURIComponent(job.id) + '/' + kind, { body }, AbortSignal.timeout(TASK_UPDATE_TIMEOUT_MS));
+    } catch (error) {
+      const run = job.run ??= { startedAt: Date.now() };
+      run.rejected = addRejection(run.rejected ?? [], rejectionOf(kind, error));
+      error.runId = job.id;
+      throw error;
+    }
+  }
+
+  /** One event for the local log and the admins; kept on this computer until Super Agent has it. */
+  #record(event) {
+    try { this.#onRun(event); } catch { /* the log line is best effort */ }
+    this.#state.runEvents.push(event);
+    if (this.#state.runEvents.length > OUTBOX_LIMIT) this.#state.runEvents.splice(0, this.#state.runEvents.length - OUTBOX_LIMIT);
+  }
+
+  /** A run has ended (or Super Agent turned it down): its one line, with what happened to its updates. */
+  #recordRun(job, { refused = false, reported = null } = {}) {
+    const run = job.run ?? {};
+    const project = this.#projects.get(job.projectId);
+    const { outcome, reason } = refused ? { outcome: 'refused', reason: null } : outcomeOf(job.outcome);
+    this.#record({
+      kind: 'run', runId: job.id, projectId: job.projectId, agent: project?.agent ?? null,
+      startedAt: run.startedAt ?? null, endedAt: Date.now(), outcome, reason,
+      exitCode: Number.isInteger(job.outcome?.exitCode) ? job.outcome.exitCode : null,
+      ...(job.outcome?.stoppedAfterAnswer ? { stoppedAfterAnswer: true } : {}),
+      reported, rejected: run.rejected ?? [], ...(this.#version ? { linkVersion: this.#version } : {}),
+    });
+    delete job.run;
+  }
+
+  /** An error of Link's own while handling a task (Super Agent unreachable, a server error): told once per kind. */
+  #recordError(error) {
+    const event = {
+      kind: 'error', at: Date.now(), runId: typeof error?.runId === 'string' ? error.runId : null,
+      status: Number.isInteger(error?.status) ? error.status : 0,
+      code: typeof error?.body?.error === 'string' && /^[a-z0-9_]{1,64}$/i.test(error.body.error) ? error.body.error : null,
+      reason: shortReason(error?.message) ?? 'unknown',
+      ...(this.#version ? { linkVersion: this.#version } : {}),
+    };
+    const key = JSON.stringify([event.runId, event.status, event.code, event.reason]);
+    if (this.#lastError?.key === key && event.at - this.#lastError.at < 10 * 60_000) return;
+    this.#lastError = { key, at: event.at };
+    this.#record(event);
+    void this.#save().catch(() => {});
+    void this.flushRunEvents();
+  }
+
+  /**
+   * Sends the events waiting on this computer to Super Agent, oldest first. They stay here while it cannot be reached;
+   * a server without the endpoint (older than this Link) or one that refuses them is not asked again for those.
+   */
+  flushRunEvents() {
+    this.#sendingRuns ??= (async () => {
+      try {
+        while (this.#state.runEvents.length) {
+          const batch = this.#state.runEvents.slice(0, SEND_BATCH);
+          try {
+            await this.#api('/run-events', { events: batch }, AbortSignal.timeout(10_000));
+          } catch (error) {
+            if (error.status !== 404 && error.status !== 400) return;
+          }
+          // By identity: events recorded meanwhile may have pushed old ones out of the outbox.
+          this.#state.runEvents = this.#state.runEvents.filter((event) => !batch.includes(event));
+          await this.#save();
+        }
+      } catch { /* the next poll tries again */ } finally {
+        this.#sendingRuns = null;
+      }
+    })();
+    return this.#sendingRuns;
   }
 
   /** A Codex App Server request ({ kind }) or a Claude Code tool call ({ tool, input, summary }) for the room to decide. */
@@ -430,9 +519,8 @@ export class WorkerLink {
     }
   }
 
-  async #finish(job) {
+  async #finish(job, outcome = job.outcome) {
     if (job.status === 'cancelled') return;
-    const outcome = job.outcome;
     if (outcome.result) await this.#update(job, 'report', outcome.result);
     else if (outcome.authentication) {
       // Tell the tray first: it opens the CLI's own sign-in and restarts Link, which re-queues this task.
@@ -444,8 +532,11 @@ export class WorkerLink {
     if (job.status !== 'cancelled') {
       job.status = outcome.authentication ? 'waiting_auth' : 'done';
       if (job.status === 'done') delete job.prompt;
+      job.outcome = outcome;
+      this.#recordRun(job, { reported: true });
       delete job.outcome;
       await this.#save();
+      void this.flushRunEvents();
     }
   }
 
@@ -454,13 +545,17 @@ export class WorkerLink {
     const job = this.#state.jobs.find((item) => item.status === 'queued' || item.status === 'reporting');
     if (!job) return;
     if (job.status === 'queued') {
+      job.run = { startedAt: Date.now() };
       try {
         await this.#update(job, 'progress', 'Link received the task.');
       } catch (error) {
         if (error.status !== 404 && error.status !== 409) throw error;
+        // Super Agent no longer has this run for this computer: not retried, but said in the log and to the admins.
         job.status = 'done';
         delete job.prompt;
+        this.#recordRun(job, { refused: true, reported: false });
         await this.#save();
+        void this.flushRunEvents();
         return;
       }
       if (job.status === 'cancelled' || signal?.aborted) return;
@@ -537,6 +632,11 @@ export class WorkerLink {
         this.#active = null;
       }
       if (job.status === 'cancelled' || job.outcome.cancelled) {
+        job.outcome = { ...job.outcome, cancelled: true };
+        this.#recordRun(job);
+        delete job.outcome;
+        await this.#save().catch(() => {});
+        void this.flushRunEvents();
         await this.#api('/heartbeat', { busy: false }, AbortSignal.timeout(10_000));
         return;
       }
@@ -544,14 +644,20 @@ export class WorkerLink {
       job.status = 'reporting';
       await this.#save();
     }
+    const outcome = job.outcome;
     try {
-      await this.#finish(job);
+      await this.#finish(job, outcome);
     } catch (error) {
       if (error.status !== 404 && error.status !== 409) throw error;
+      // Super Agent turned the result down (the run was replaced, or the task is no longer this computer's). It is
+      // not sent again, but the run's line says so, and so do the admins' page and the task in the room.
       job.status = 'done';
       delete job.prompt;
+      job.outcome = outcome;
+      this.#recordRun(job, { reported: false });
       delete job.outcome;
       await this.#save();
+      void this.flushRunEvents();
     }
     if (job.status === 'done') {
       await this.#api('/heartbeat', { busy: false }, AbortSignal.timeout(10_000));
@@ -583,7 +689,10 @@ export class WorkerLink {
     const schedule = () => {
       work ??= drain().catch((error) => {
         if (this.#storageFailure) shutdown.abort();
-        if (!signal.aborted) console.error(error.message);
+        if (!signal.aborted) {
+          console.error(error.message);
+          this.#recordError(error);
+        }
       }).finally(() => { work = null; });
     };
     try {
@@ -596,6 +705,8 @@ export class WorkerLink {
           }
           await this.poll(AbortSignal.any([signal, AbortSignal.timeout(POLL_TIMEOUT_MS)]));
           markStatus('connected');
+          // Events kept while Super Agent could not be reached go out once it can.
+          if (this.#state.runEvents.length) void this.flushRunEvents();
           retryMs = FIRST_POLL_RETRY_MS;
           timedOut = false;
           schedule();

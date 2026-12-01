@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { WorkerLink, withMcpTools } from './link.mjs';
+import { logLine } from './run-log.mjs';
 
 const fakeAgent = `
 import { appendFileSync } from 'node:fs';
@@ -43,7 +44,7 @@ async function fixture(t, agent = 'codex', options = {}) {
   if (options.launchWithApprovals) config.projects.p1.approvals = 'room';
   const events = [];
   const requests = [];
-  const control = { refuseDispatch: false, pollFailures: 0, pollTimeouts: 0, browserOpened: [], browserSignIns: [], authAgents: [], mcpLogins: [], clientSetups: [] };
+  const control = { refuseDispatch: false, pollFailures: 0, pollTimeouts: 0, browserOpened: [], browserSignIns: [], authAgents: [], mcpLogins: [], clientSetups: [], runEvents: [], logged: [] };
   const fetcher = async (url, init) => {
     const path = url.pathname;
     const body = JSON.parse(init.body);
@@ -68,6 +69,12 @@ async function fixture(t, agent = 'codex', options = {}) {
     if (path.endsWith('/room-documents/list')) return Response.json({ documents: [{ id: 'doc_1', name: 'brief.md' }] });
     if (path.endsWith('/room-documents/read')) return Response.json({ error: 'document_not_found' }, { status: 404 });
     if (control.refuseDispatch && path.endsWith('/progress')) return Response.json({}, { status: 404 });
+    if (control.rejectReport && path.endsWith('/report')) return Response.json({ error: control.rejectReport.error }, { status: control.rejectReport.status });
+    if (path.endsWith('/run-events')) {
+      if (control.runEventsStatus) return Response.json({}, { status: control.runEventsStatus });
+      control.runEvents.push(...body.events);
+      return Response.json({ accepted: body.events.length });
+    }
     // A slow server for one update: what reaches it first is what lands first.
     if (control.slowBody && body.body === control.slowBody) await delay(80);
     if (path.includes('/room-tasks/')) control.landed?.push(body.body);
@@ -84,6 +91,8 @@ async function fixture(t, agent = 'codex', options = {}) {
       onMcpLogin: (server) => control.mcpLogins.push(server),
       onClientSetup: (agent, action) => control.clientSetups.push([agent, action]),
       ...(options.discover ? { discover: options.discover } : {}),
+      onRun: (event) => control.logged.push(event),
+      version: options.version,
     }),
     args: async () => (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse),
     state: async () => JSON.parse(await readFile(stateFile, 'utf8')),
@@ -578,4 +587,109 @@ test("the employee's client reaches the room documents of its own task through a
   assert.deepEqual(forwarded.map(({ body }) => body.roomTaskId), ['task1', 'task1']);
   // The bridge is closed once the task is over.
   await assert.rejects(fetch(`${seen.options.roomDocs.url}/list`, { method: 'POST' }));
+});
+
+test('each run ends with one log line and one event for the admins: ids, times, outcome and exit code, never the task', async (t) => {
+  const f = await fixture(t, 'codex', { version: '0.1.19' });
+  f.wake(1, 'Inspect the secret project plan');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  await link.flushRunEvents();
+  assert.equal(f.control.logged.length, 1);
+  const [event] = f.control.runEvents;
+  assert.deepEqual(event, f.control.logged[0]);
+  assert.equal(event.kind, 'run');
+  assert.equal(event.runId, 'task1');
+  assert.equal(event.projectId, 'p1');
+  assert.equal(event.agent, 'codex');
+  assert.equal(event.outcome, 'result');
+  assert.equal(event.exitCode, 0);
+  assert.equal(event.reported, true);
+  assert.deepEqual(event.rejected, []);
+  assert.equal(event.linkVersion, '0.1.19');
+  assert.ok(event.startedAt <= event.endedAt);
+  assert.ok(!JSON.stringify(event).includes('secret project'));
+  // Sent once: the outbox on this computer is empty afterwards.
+  assert.deepEqual((await f.state()).runEvents, []);
+  assert.match(logLine(event), /^LINK_RUN:\{"kind":"run","runId":"task1"/);
+});
+
+test('a report Super Agent turns down is not sent again, but the run says which call was refused and why', async (t) => {
+  const f = await fixture(t);
+  f.control.rejectReport = { status: 409, error: 'run_replaced' };
+  f.wake(1, 'Inspect the project');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  await link.flushRunEvents();
+  assert.equal(f.requests.filter(({ path }) => path.endsWith('/report')).length, 1);
+  assert.equal((await f.state()).jobs[0].status, 'done');
+  const [event] = f.control.runEvents;
+  assert.equal(event.outcome, 'result');
+  assert.equal(event.reported, false);
+  assert.deepEqual(event.rejected, [{ call: 'report', status: 409, code: 'run_replaced' }]);
+  // The computer still says it is free again.
+  assert.ok(f.requests.some(({ path, body }) => path.endsWith('/heartbeat') && body.busy === false));
+});
+
+test('a run Super Agent no longer has for this computer is not started, and that is logged', async (t) => {
+  const f = await fixture(t);
+  f.control.refuseDispatch = true;
+  f.wake(1, 'Run this');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  await link.flushRunEvents();
+  await assert.rejects(f.args(), { code: 'ENOENT' });
+  const [event] = f.control.runEvents;
+  assert.equal(event.outcome, 'refused');
+  assert.equal(event.reported, false);
+  assert.deepEqual(event.rejected, [{ call: 'progress', status: 404, code: 'http_404' }]);
+});
+
+test('a failed run says why in a short line, and a sign-in failure is told apart', async (t) => {
+  const f = await fixture(t);
+  f.wake(1, 'auth');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  await link.flushRunEvents();
+  const [event] = f.control.runEvents;
+  assert.equal(event.outcome, 'auth');
+  assert.equal(event.reason, 'codex requires sign-in.');
+  assert.equal(event.exitCode, 1);
+});
+
+test('events wait on this computer while Super Agent cannot take them, and an older server is not asked again', async (t) => {
+  const f = await fixture(t);
+  f.control.runEventsStatus = 503;
+  f.wake(1, 'Inspect the project');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  await link.flushRunEvents();
+  assert.equal((await f.state()).runEvents.length, 1);
+  f.control.runEventsStatus = 0;
+  await link.flushRunEvents();
+  assert.equal(f.control.runEvents.length, 1);
+  assert.deepEqual((await f.state()).runEvents, []);
+
+  const old = await fixture(t);
+  old.control.runEventsStatus = 404;
+  old.wake(1, 'Inspect the project');
+  const oldLink = old.make();
+  await oldLink.poll(undefined, 0);
+  await oldLink.runNext();
+  await oldLink.flushRunEvents();
+  assert.deepEqual((await old.state()).runEvents, []);
+});
+
+test('the heartbeat says which Link release runs here', async (t) => {
+  const f = await fixture(t, 'codex', { version: '0.1.19', discover: async () => [] });
+  const shutdown = new AbortController();
+  f.control.stopAfterPoll = async () => { shutdown.abort(); return true; };
+  await f.make().start(shutdown.signal);
+  const heartbeat = f.requests.find(({ path, body }) => path.endsWith('/heartbeat') && body.capabilities);
+  assert.equal(heartbeat.body.capabilities.linkVersion, '0.1.19');
 });

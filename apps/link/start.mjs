@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { loadToken, clearToken } from './pair-store.mjs';
 import { connectUrl, pollUntilToken, startPairing } from './pair-flow.mjs';
 import { WorkerLink } from './link.mjs';
+import { logLine } from './run-log.mjs';
 
 function originUrl(origin, path) {
   return `${origin.replace(/\/$/, '')}${path}`;
@@ -95,6 +96,8 @@ async function main() {
         // The tray opens its local clients window at that step (install, sign in, connect a folder).
         onClientSetup: (agent, action) => console.log(`LINK_CLIENT_SETUP:${agent}:${action}`),
         onBrowserSignIn: (result) => console.log(`LINK_BROWSER_SIGN_IN:${result}`),
+        // One line per run (and per error of Link's own) in the tray's link.log: ids, codes and times only.
+        onRun: (event) => console.log(logLine(event)),
       }).start(shutdown.signal);
     } catch (error) {
       if (error.status !== 401) throw error;

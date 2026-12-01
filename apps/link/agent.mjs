@@ -238,13 +238,15 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
       permissions.cleanup();
       room?.cleanup();
       if (!result && code === 0) result = (streamed || plain.trim()).slice(0, RESULT_LIMIT);
-      if (cancelled) resolve({ cancelled: true });
+      // The CLI's exit code goes into Link's run log (null when it was stopped by a signal).
+      const exitCode = Number.isInteger(code) ? code : null;
+      if (cancelled) resolve({ cancelled: true, exitCode });
       // Stopped by Link after its final answer (see answered()): the answer stands.
-      else if ((code === 0 || stoppedAfterAnswer) && result) resolve({ result });
-      else if (AUTH_ERROR.test(errorText)) resolve({ authentication: project.agent + ' requires sign-in.' });
+      else if ((code === 0 || stoppedAfterAnswer) && result) resolve({ result, exitCode, ...(stoppedAfterAnswer ? { stoppedAfterAnswer: true } : {}) });
+      else if (AUTH_ERROR.test(errorText)) resolve({ authentication: project.agent + ' requires sign-in.', exitCode });
       else {
         const reason = failureReason(errorText);
-        resolve({ failure: 'Agent CLI did not return a completed result.' + (reason ? ' ' + reason : '') });
+        resolve({ failure: 'Agent CLI did not return a completed result.' + (reason ? ' ' + reason : ''), exitCode });
       }
     };
     child.once('error', () => { if (!settled) { settled = true; clearTimeout(lingering); permissions.cleanup(); resolve({ failure: 'Agent CLI could not be started.' }); } });

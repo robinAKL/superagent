@@ -420,6 +420,8 @@ namespace SuperAgentLinkTray
             };
             psi.EnvironmentVariables["SUPERAGENT_ORIGIN"] = _serverUrl;
             psi.EnvironmentVariables["SUPERAGENT_LINK_DATA_DIR"] = _dataDir;
+            // Link reports its release with its heartbeat, so admins see which version each computer runs.
+            psi.EnvironmentVariables["SUPERAGENT_LINK_VERSION"] = AppVersion;
 
             var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
             proc.OutputDataReceived += (s, e) =>

@@ -93,6 +93,8 @@ export interface WorkerCapabilities {
    * in the background only. Set from the tray or the web page; Link reads it with the permissions for every task.
    */
   browser?: BrowserMode;
+  /** The Link release on this computer, reported by Link 0.1.19 and later (from the desktop tray's version). */
+  linkVersion?: string;
 }
 
 export const BROWSER_MODES = ['visible', 'background'] as const;
@@ -268,6 +270,7 @@ export function cleanCapabilities(value: unknown): WorkerCapabilities {
   if (allowEmployees) out.allowEmployees = allowEmployees;
   if (allowProjects) out.allowProjects = allowProjects;
   if (BROWSER_MODES.includes(raw.browser as BrowserMode)) out.browser = raw.browser as BrowserMode;
+  if (typeof raw.linkVersion === 'string' && /^\d+\.\d+\.\d+[\w.+-]{0,16}$/.test(raw.linkVersion)) out.linkVersion = raw.linkVersion;
   return out;
 }
 

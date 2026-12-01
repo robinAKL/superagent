@@ -146,6 +146,6 @@ describe('launchAgent with the new clients', () => {
       process.stderr.write('Please set an Auth method in your settings.json\\n');
       process.exit(41);`);
     const outcome = await launchAgent({ ...client, agent: 'gemini' }, 'Hi', null, () => {}, null, {}).completed;
-    assert.deepEqual(outcome, { authentication: 'gemini requires sign-in.' });
+    assert.deepEqual(outcome, { authentication: 'gemini requires sign-in.', exitCode: 41 });
   });
 });

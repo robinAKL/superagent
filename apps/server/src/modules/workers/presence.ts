@@ -28,5 +28,26 @@ export function linkMayBeOnline(employeeId: string, now: number): boolean {
 
 export function resetLinkPresence(now: number): void {
   lastSeen.clear();
+  idleSince.clear();
   startedAt = now;
+}
+
+/**
+ * Since when each employee's bound computer has said it is not running anything (Link's busy flag, from every
+ * heartbeat). Super Agent uses it to notice a task still "running" on a computer that has long been idle: the run
+ * ended there but its result never reached the room. Process-local like lastSeen; after a restart the clock starts at
+ * the first heartbeat that says so.
+ */
+const idleSince = new Map<string, number>();
+
+export function markLinkBusy(employeeIds: Iterable<string>, busy: boolean, at: number): void {
+  for (const id of employeeIds) {
+    if (busy) idleSince.delete(id);
+    else if (!idleSince.has(id)) idleSince.set(id, at);
+  }
+}
+
+/** When the employee's computer last went idle, or null while it is running something (or has not said). */
+export function linkIdleSince(employeeId: string): number | null {
+  return idleSince.get(employeeId) ?? null;
 }
