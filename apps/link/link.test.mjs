@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { WorkerLink, withMcpTools } from './link.mjs';
@@ -692,4 +692,18 @@ test('the heartbeat says which Link release runs here', async (t) => {
   await f.make().start(shutdown.signal);
   const heartbeat = f.requests.find(({ path, body }) => path.endsWith('/heartbeat') && body.capabilities);
   assert.equal(heartbeat.body.capabilities.linkVersion, '0.1.19');
+});
+
+test('the heartbeat gives each project folder by its full path, so the workspace shows where an employee works', async (t) => {
+  const f = await fixture(t, 'codex', { discover: async () => [] });
+  const shutdown = new AbortController();
+  f.control.stopAfterPoll = async () => { shutdown.abort(); return true; };
+  await f.make().start(shutdown.signal);
+  const heartbeat = f.requests.find(({ path, body }) => path.endsWith('/heartbeat') && body.capabilities);
+  const [project] = heartbeat.body.capabilities.projects;
+  assert.equal(project.id, 'p1');
+  assert.equal(project.agent, 'codex');
+  assert.ok(isAbsolute(project.directory), project.directory);
+  assert.ok(project.directory.startsWith(tmpdir()), project.directory);
+  assert.equal(project.name, basename(project.directory));
 });

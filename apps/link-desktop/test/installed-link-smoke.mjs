@@ -173,7 +173,8 @@ try {
   process.kill(latestWorker);
 
   await waitFor('the installed worker to advertise the configured project', () => projects?.length === 1);
-  assert.deepEqual(projects, [{ id: 'windows-ci', name: 'CI project', agent: 'codex' }]);
+  // The folder is chosen on the computer; its full path is reported so the workspace shows where tasks run.
+  assert.deepEqual(projects, [{ id: 'windows-ci', name: 'CI project', agent: 'codex', directory: projectDir }]);
   await waitFor('the installed worker to start its assigned CLI', async () =>
     progress.includes('Agent started.') && (await readLog()).includes('LINK_TASK:start'));
   await waitFor('Windows to show the tray sleep request during the task', trayRequestsSystemAwake);

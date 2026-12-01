@@ -117,3 +117,6 @@
 .members-invite { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-sm); }
 .members-invite .field:first-child { flex: 1 1 240px; }
 .members-invite input { width: 100%; }
+
+/* A folder path from Link can be long (C:\Users\...\project): wrap it instead of widening the card. */
+.link-folder-path { overflow-wrap: anywhere; font-family: var(--font-mono, ui-monospace, monospace); font-weight: 500; }

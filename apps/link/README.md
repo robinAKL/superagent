@@ -21,8 +21,16 @@ The npm installs get Node.js LTS from winget first when npm is missing. Gemini C
 sign-in status command; Link reads their own credential files (`~/.gemini/oauth_creds.json`, `~/.qwen/oauth_creds.json`,
 `~/.copilot/config.json`) or a token in the environment. For Cursor, Copilot, Gemini and Qwen the employee's
 authorisation mode (strict / standard / full) becomes the client's own approval setting; their requests are not
-forwarded to the command room one by one. The folder path and executable stay on the computer. Link reports the project
-label and agent type to the workspace.
+forwarded to the command room one by one. The executable stays on the computer. Link reports each project's folder
+(its full path, from 0.1.21) and agent type to the workspace.
+
+**The folder is chosen only on the computer.** In **Local clients / 本地客户端** each connected folder is listed with its
+full path and two buttons: **更换** picks a new folder for that same project, so the employee bound to it keeps its
+binding and works in the new folder from the next task; **移除** takes the folder off this computer (its files stay, and an
+employee bound to it shows "Project unavailable" until bound again). **添加另一个文件夹** adds a separate project for another
+employee. The web shows the full path read-only; its folder button only opens this window on the computer. Picking the
+user folder itself (for example `C:\Users\name`) asks first: under the standard authorisation Codex's sandbox cannot
+read that folder and tasks fail with "Access denied", so a dedicated folder is the recommended choice.
 
 In **Admin settings → Linked computers**, bind the project to a digital employee. If there is one available
 employee and one project, both are selected automatically. In the Command room, mention that employee to assign

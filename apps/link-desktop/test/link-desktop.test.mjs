@@ -40,6 +40,14 @@ describe('link-desktop Windows installer & tray', () => {
     assert.match(cs, /Local clients \/ 本地客户端/);
     assert.match(cs, /"安装并登录"/);
     assert.match(cs, /"选择项目文件夹"/);
+    // Each connected folder shows its full path with Change (same project id, so the bound employee follows) and
+    // Remove; the web's folder button opens this window and never adds a second folder by itself.
+    assert.match(cs, /change.Text = "更换"/);
+    assert.match(cs, /remove.Text = "移除"/);
+    assert.match(cs, /ConnectFolder\(choice, replaceProjectId\)/);
+    assert.match(cs, /projectId = replaceProjectId;/);
+    assert.match(cs, /IsUserProfileRoot\(folder\.SelectedPath\)/);
+    assert.doesNotMatch(cs, /"再连接一个文件夹"/);
     assert.match(cs, /LINK_CLIENT_SETUP:/);
     assert.match(cs, /MaybeGuideClients\(\)/);
     // Every client Link supports has a name and its own sign-in in the tray (apps/link/agents.mjs).
