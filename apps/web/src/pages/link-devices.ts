@@ -9,6 +9,13 @@ export interface LinkProject {
   id: string;
   name: string;
   agent: LinkAgent;
+  /** Full folder path on the computer (Link 0.1.21+). Chosen in Link's tray; the web only shows it. */
+  directory?: string;
+}
+
+/** Where a project works: the full path when Link reports it, otherwise the folder name older Links send. */
+export function projectFolder(project: Pick<LinkProject, 'name' | 'directory'>): string {
+  return project.directory ?? project.name;
 }
 
 export interface LinkBinding {

@@ -3,7 +3,7 @@ import { LocalClients, type ClientUsers } from './LocalClients';
 import { LinkRunLog } from './LinkRunLog';
 import { api } from '../api';
 import { useT, type Dict } from '../i18n';
-import { agentLabel, allowsBinding, LINK_INSTALLER_URL, useLinkDevices, type LinkBinding, type LinkDevice } from './link-devices';
+import { agentLabel, allowsBinding, LINK_INSTALLER_URL, projectFolder, useLinkDevices, type LinkBinding, type LinkDevice } from './link-devices';
 
 const TEXT = {
   en: {
@@ -23,7 +23,7 @@ const TEXT = {
     loading: 'Checking connected computers…', noProjects: 'On this computer, open the Link tray and choose Set up local agent. Pick any supported client (Claude Code, Codex, Cursor CLI, GitHub Copilot CLI, Gemini CLI, Qwen Code); if it is missing, Link installs it and opens sign-in.',
     project: 'Local project', employee: 'Digital employee', choose: 'Select…', bind: 'Bind employee', unbind: 'Remove binding',
     bound: 'Bound', unbound: 'No employee bound',
-    usingTitle: 'Who works on this computer', inUse: 'In use', runsWith: 'Runs tasks with {agent} in the {folder} folder', advanced: 'Device permissions', projectUnavailable: 'Project unavailable',
+    usingTitle: 'Who works on this computer', inUse: 'In use', runsWith: 'Runs tasks with {agent} in {folder}', folderHint: 'Folders are chosen and changed in Link on that computer (tray → Local clients). The path shown here cannot be edited from the web.', advanced: 'Device permissions', projectUnavailable: 'Project unavailable',
     employeeUnavailable: 'Employee removed', alreadyBound: 'This employee already has a binding. Remove it before choosing another project.',
     bindingError: 'Could not save the binding. Check project availability and device permissions.',
     bindSaved: 'Employee bound.',
@@ -50,7 +50,7 @@ const TEXT = {
     loading: '正在检查已连接的电脑…', noProjects: '在这台电脑上打开 Link 托盘，选择「配置本地 Agent」。可以选任一支持的客户端（Claude Code、Codex、Cursor CLI、GitHub Copilot CLI、Gemini CLI、Qwen Code）；没装的话 Link 会自动安装并打开登录。',
     project: '本地项目', employee: '数字员工', choose: '请选择…', bind: '绑定员工', unbind: '移除绑定',
     bound: '已绑定', unbound: '未绑定员工',
-    usingTitle: '谁在这台电脑上干活', inUse: '使用中', runsWith: '用 {agent} 在 {folder} 文件夹里执行任务', advanced: '设备权限', projectUnavailable: '项目不可用',
+    usingTitle: '谁在这台电脑上干活', inUse: '使用中', runsWith: '用 {agent} 在 {folder} 里执行任务', folderHint: '文件夹在那台电脑的 Link 里选择和更换（托盘 → 本地客户端）。这里显示的路径不能在网页上修改。', advanced: '设备权限', projectUnavailable: '项目不可用',
     employeeUnavailable: '员工已移除', alreadyBound: '这名员工已有绑定。请先移除旧绑定，再选择其他项目。',
     bindingError: '保存绑定失败，请检查项目是否可用及设备权限。',
     bindSaved: '已绑定员工。', bindRemoved: '已移除绑定。',
@@ -204,10 +204,11 @@ function DeviceBindings({ worker, employees, employeesLoaded, boundEmployees, de
       return <li key={JSON.stringify([binding.employeeId, binding.projectId])}>
         <div><strong>{employee?.name ?? (employeesLoaded ? t('employeeUnavailable') : t('loadingName'))}</strong>
           {project ? <> <span className="tag is-good">{t('inUse')}</span></> : null}
-          <small>{project ? fill(t('runsWith'), { agent: <b>{agentLabel(project.agent)}</b>, folder: <b>{project.name}</b> }) : t('projectUnavailable')}</small></div>
+          <small>{project ? fill(t('runsWith'), { agent: <b>{agentLabel(project.agent)}</b>, folder: <b className="link-folder-path">{projectFolder(project)}</b> }) : t('projectUnavailable')}</small></div>
         <button className="btn" type="button" disabled={busy} onClick={() => void onSave(worker.id, binding, true)}>{t('unbind')}</button>
       </li>;
     })}</ul> : <p className="helper">{t('unbound')}</p>}
+    {projects.length ? <p className="helper link-folder-hint">{t('folderHint')}</p> : null}
     {/* A computer already working is told how to add another employee; an idle one, why it has nobody. */}
     {projects.length && employeesLoaded && choices.length === 0 ? <p className="helper">{t(roomAssignments.length ? 'allBoundMore' : 'allBound')}</p> : null}
     {projects.length && !(employeesLoaded && choices.length === 0) ? <form className="link-device-form" onSubmit={event => {
@@ -216,7 +217,7 @@ function DeviceBindings({ worker, employees, employeesLoaded, boundEmployees, de
     }}>
       <label className="field"><span>{t('project')}</span><select value={projectId} onChange={e => setProject(e.target.value)} disabled={busy}>
         <option value="">{t('choose')}</option>
-        {projects.map(project => <option key={project.id} value={project.id}>{project.name} · {agentLabel(project.agent)}</option>)}
+        {projects.map(project => <option key={project.id} value={project.id}>{projectFolder(project)} · {agentLabel(project.agent)}</option>)}
       </select></label>
       <label className="field"><span>{t('employee')}</span><select value={employeeId} onChange={e => setEmployee(e.target.value)} disabled={busy}>
         <option value="">{t('choose')}</option>
@@ -235,7 +236,7 @@ export function clientUsers(worker: LinkDevice, employees: EmployeeChoice[]): Cl
     const project = projects.find(item => item.id === binding.projectId);
     if (!project) continue;
     const employee = employees.find(item => item.id === binding.employeeId)?.name ?? binding.employeeId;
-    (users[project.agent] ??= []).push({ employee, folder: project.name });
+    (users[project.agent] ??= []).push({ employee, folder: projectFolder(project) });
   }
   return users;
 }

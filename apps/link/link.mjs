@@ -75,6 +75,8 @@ const MAX_POLL_RETRY_MS = 5_000;
 /** A 20 MB document as base64 plus the JSON around it. */
 const ROOM_DOC_BODY_LIMIT = 28 * 1024 * 1024;
 const STATE_TEMP_SUFFIX = '.tmp';
+/** The longest project folder path reported to Super Agent (Windows long paths are rare; the server keeps 512). */
+const MAX_REPORTED_DIRECTORY = 512;
 const STATE_RENAME_RETRY_MS = [0, 15, 30, 60, 120, 240];
 
 export class WorkerLink {
@@ -196,7 +198,12 @@ export class WorkerLink {
       try {
         const directory = projectDirectory(this.#projects, id).directory;
         if (!statSync(project.executable).isFile()) continue;
-        projects.push({ id, name: (basename(directory) || id).slice(0, 128), agent: project.agent });
+        // The folder is chosen on this computer only (the tray's local clients window). Its full path is reported so
+        // admins see exactly where an employee works; the web shows it and cannot change it.
+        projects.push({
+          id, name: (basename(directory) || id).slice(0, 128), agent: project.agent,
+          ...(directory.length <= MAX_REPORTED_DIRECTORY ? { directory } : {}),
+        });
       } catch {
         // A moved folder or executable cannot receive new work until it is available again.
       }

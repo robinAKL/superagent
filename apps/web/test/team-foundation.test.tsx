@@ -43,7 +43,18 @@ describe('linked computers', () => {
     expect(html).not.toContain('配置本地 Agent');
     expect(html).toContain('谁在这台电脑上干活');
     expect(html).toContain('使用中');
-    expect(html).toContain('用 <b>Claude Code</b> 在 <b>super agent</b> 文件夹里执行任务');
+    expect(html).toContain('用 <b>Claude Code</b> 在 <b class="link-folder-path">super agent</b> 里执行任务');
+    // The folder is chosen in Link on that computer: the page says so and offers nothing to edit it.
+    expect(html).toContain('文件夹在那台电脑的 Link 里选择和更换');
+    expect(html).not.toMatch(/<input[^>]*folder|directory/);
+  });
+
+  it('shows the full folder path a newer Link reports', async () => {
+    const { DeviceBindingsForTest } = await import('../src/pages/WorkerConnectPanel');
+    const html = renderToStaticMarkup(<LangProvider initial="zh"><DeviceBindingsForTest
+      worker={{ id: 'w1', name: 'PC', kind: 'link', status: 'registered', capabilities: { projects: [{ id: 'p1', name: '销售获客', agent: 'codex', directory: 'C:\\Users\\pc-hp-01\\销售获客' }], roomAssignments: [{ employeeId: 'e1', projectId: 'p1' }] } }}
+      employees={[{ id: 'e1', name: '销售获客' }]} employeesLoaded boundEmployees={new Set(['e1'])} defaultEmployee="" busy={false} onSave={async () => undefined} /></LangProvider>);
+    expect(html).toContain('用 <b>Codex</b> 在 <b class="link-folder-path">C:\\Users\\pc-hp-01\\销售获客</b> 里执行任务');
   });
 
   it('marks the client a bound employee uses, and a connected client nobody uses', async () => {

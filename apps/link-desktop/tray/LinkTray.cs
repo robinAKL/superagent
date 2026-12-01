@@ -1129,10 +1129,10 @@ namespace SuperAgentLinkTray
             var ignored = ShowClients(null, null);
         }
 
-        /** Each client that has project folders on this computer, with those folders. */
-        private Dictionary<string, List<string>> ConfiguredAgents()
+        /** Each client that has project folders on this computer, with those folders (project id and full path). */
+        private Dictionary<string, List<KeyValuePair<string, string>>> ConfiguredAgents()
         {
-            var result = new Dictionary<string, List<string>>();
+            var result = new Dictionary<string, List<KeyValuePair<string, string>>>();
             try
             {
                 var configPath = Path.Combine(_dataDir, "link-runtime.json");
@@ -1141,15 +1141,15 @@ namespace SuperAgentLinkTray
                 object raw;
                 var projects = config != null && config.TryGetValue("projects", out raw) ? raw as Dictionary<string, object> : null;
                 if (projects == null) return result;
-                foreach (var entry in projects.Values)
+                foreach (var entry in projects)
                 {
-                    var project = entry as Dictionary<string, object>;
+                    var project = entry.Value as Dictionary<string, object>;
                     object agent, directory;
                     if (project == null || !project.TryGetValue("agent", out agent) || !project.TryGetValue("directory", out directory)) continue;
                     var key = agent as string;
                     if (key == null) continue;
-                    if (!result.ContainsKey(key)) result[key] = new List<string>();
-                    result[key].Add(Path.GetFileName((directory as string ?? "").TrimEnd('\\', '/')));
+                    if (!result.ContainsKey(key)) result[key] = new List<KeyValuePair<string, string>>();
+                    result[key].Add(new KeyValuePair<string, string>(entry.Key, directory as string ?? ""));
                 }
             }
             catch (Exception ex) { Log("Could not read link-runtime.json: " + ex.Message); }
@@ -1197,9 +1197,10 @@ namespace SuperAgentLinkTray
                     form.AcceptButton = close;
                     form.CancelButton = close;
 
+                    var tips = new ToolTip();
                     Dictionary<string, object>[] choices = null;
                     Func<Task> render = null;
-                    Func<Dictionary<string, object>, Task> act = async (choice) =>
+                    Func<Dictionary<string, object>, string, Task> act = async (choice, replaceProjectId) =>
                     {
                         foreach (Control control in rows.Controls) control.Enabled = false;
                         close.Enabled = false;
@@ -1214,7 +1215,11 @@ namespace SuperAgentLinkTray
                                 object executable;
                                 if (signedIn != null && signedIn.TryGetValue("executable", out executable) && executable is string) choice["executable"] = executable;
                             }
-                            if (ConnectFolder(choice)) { changed = true; status.Text = AgentLabel(id) + " 已连接。可以继续连接其他客户端，或点「完成」。"; }
+                            if (ConnectFolder(choice, replaceProjectId))
+                            {
+                                changed = true;
+                                status.Text = AgentLabel(id) + (replaceProjectId != null ? " 的文件夹已更换，绑定的员工跟着换过去了。" : " 已连接。可以继续连接其他客户端，或点「完成」。");
+                            }
                         }
                         catch (Exception ex)
                         {
@@ -1235,23 +1240,56 @@ namespace SuperAgentLinkTray
                         {
                             var id = choice["agent"] as string;
                             var state = choice["state"] as string;
-                            List<string> folders;
+                            List<KeyValuePair<string, string>> folders;
                             var connected = configured.TryGetValue(id, out folders) && folders.Count > 0;
                             var line = new Label();
                             line.AutoSize = false;
                             line.SetBounds(0, top + 6, 316, 40);
                             line.Text = AgentLabel(id) + "\r\n" + ("missing".Equals(state) ? "未安装"
                                 : "signed-out".Equals(state) ? "已安装，还没登录"
-                                : connected ? "已连接 · 项目：" + string.Join("、", folders.ToArray())
+                                : connected ? "已连接 " + folders.Count + " 个项目文件夹："
                                 : "已登录，还没连接项目文件夹");
                             var button = new Button();
                             button.SetBounds(322, top + 8, 152, 32);
-                            button.Text = "missing".Equals(state) ? "安装并登录" : "signed-out".Equals(state) ? "登录" : connected ? "再连接一个文件夹" : "选择项目文件夹";
+                            button.Text = "missing".Equals(state) ? "安装并登录" : "signed-out".Equals(state) ? "登录" : connected ? "添加另一个文件夹" : "选择项目文件夹";
                             var selected = choice;
-                            button.Click += async (s2, ev2) => await act(selected);
+                            button.Click += async (s2, ev2) => await act(selected, null);
                             rows.Controls.Add(line);
                             rows.Controls.Add(button);
                             top += 52;
+                            if (!connected) continue;
+                            // Each folder with its full path. Change keeps the folder's project id, so the employee bound
+                            // to it in the workspace moves with it; Remove takes it off this computer.
+                            foreach (var folder in folders)
+                            {
+                                var path = new Label();
+                                path.AutoSize = false;
+                                path.AutoEllipsis = true;
+                                path.SetBounds(12, top + 6, 296, 22);
+                                path.Text = folder.Value;
+                                tips.SetToolTip(path, folder.Value);
+                                var change = new Button();
+                                change.SetBounds(312, top + 2, 76, 28);
+                                change.Text = "更换";
+                                var remove = new Button();
+                                remove.SetBounds(392, top + 2, 82, 28);
+                                remove.Text = "移除";
+                                var projectId = folder.Key;
+                                var folderPath = folder.Value;
+                                change.Click += async (s2, ev2) => await act(selected, projectId);
+                                remove.Click += async (s2, ev2) =>
+                                {
+                                    if (MessageBox.Show("从这台电脑移除项目文件夹？\r\n" + folderPath + "\r\n\r\n绑定在这个文件夹上的员工会显示「项目不可用」，需要在网页上重新绑定。文件夹里的文件不会被删除。",
+                                        "SuperAgent Link", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                                    if (RemoveFolder(projectId)) { changed = true; status.Text = "已移除 " + folderPath + "。"; }
+                                    await render();
+                                };
+                                rows.Controls.Add(path);
+                                rows.Controls.Add(change);
+                                rows.Controls.Add(remove);
+                                top += 34;
+                            }
+                            top += 6;
                         }
                         if (status.Text == "正在检查这台电脑上的客户端…") status.Text = "";
                     };
@@ -1261,8 +1299,17 @@ namespace SuperAgentLinkTray
                         {
                             await render();
                             if (autoAgent == null) return;
+                            // Opened from the web: a client with no folder yet goes straight to choosing one. One that
+                            // already has folders just shows them, so the person picks Change or Add here instead of
+                            // silently getting a second folder (the old "connect another folder" mix-up).
+                            var already = ConfiguredAgents();
                             foreach (var choice in choices)
-                                if (autoAgent.Equals(choice["agent"])) { await act(choice); break; }
+                                if (autoAgent.Equals(choice["agent"]))
+                                {
+                                    if (!already.ContainsKey(autoAgent)) await act(choice, null);
+                                    else status.Text = AgentLabel(autoAgent) + "：要换文件夹点该文件夹旁的「更换」，要再加一个点「添加另一个文件夹」。";
+                                    break;
+                                }
                         }
                         catch (Exception ex)
                         {
@@ -1289,9 +1336,10 @@ namespace SuperAgentLinkTray
 
         /**
          * Choose the project folder a client works in and save it. One entry per folder and client, so the same folder
-         * can be worked on by Claude Code and by Codex.
+         * can be worked on by Claude Code and by Codex. With replaceProjectId, that entry's folder is changed in place:
+         * it keeps its project id, so the employee bound to it in the workspace keeps working, now in the new folder.
          */
-        private bool ConnectFolder(Dictionary<string, object> client)
+        private bool ConnectFolder(Dictionary<string, object> client, string replaceProjectId = null)
         {
             var serializer = new JavaScriptSerializer();
             var configPath = Path.Combine(_dataDir, "link-runtime.json");
@@ -1303,17 +1351,54 @@ namespace SuperAgentLinkTray
                 ? (Dictionary<string, object>)rawProjects : new Dictionary<string, object>();
             using (var folder = new FolderBrowserDialog())
             {
-                folder.Description = "Choose the folder " + AgentLabel(client["agent"] as string) + " can work in / 选择它可以使用的项目文件夹";
-                folder.ShowNewFolderButton = false;
+                Dictionary<string, object> replaced = null;
+                if (replaceProjectId != null)
+                {
+                    object current;
+                    replaced = projects.TryGetValue(replaceProjectId, out current) ? current as Dictionary<string, object> : null;
+                    object currentDirectory;
+                    if (replaced != null && replaced.TryGetValue("directory", out currentDirectory) && Directory.Exists(currentDirectory as string))
+                        folder.SelectedPath = (string)currentDirectory;
+                }
+                folder.Description = replaced != null
+                    ? "Choose the new folder / 选择新的项目文件夹（绑定的员工会跟过去）"
+                    : "Choose the folder " + AgentLabel(client["agent"] as string) + " can work in / 选择它可以使用的项目文件夹";
+                // A dedicated folder is what we recommend, so the person can make one right here.
+                folder.ShowNewFolderButton = true;
                 if (folder.ShowDialog() != DialogResult.OK) return false;
                 if (string.Equals(Path.GetPathRoot(folder.SelectedPath), folder.SelectedPath, StringComparison.OrdinalIgnoreCase))
                 {
                     MessageBox.Show("Choose a project folder inside the drive. / 请选择磁盘下的项目文件夹。", "SuperAgent Link");
                     return false;
                 }
+                if (IsUserProfileRoot(folder.SelectedPath) && MessageBox.Show(
+                    "你选的是整个用户文件夹：\r\n" + folder.SelectedPath + "\r\n\r\n在「标准」授权下，Codex 的沙盒读不了这个文件夹本身，任务会因 Access denied 失败；而且它包含 AppData 和各种登录信息。建议新建一个专用文件夹。\r\n\r\n仍然使用这个文件夹吗？",
+                    "SuperAgent Link", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    return false;
                 string projectId = null;
                 Dictionary<string, object> project = null;
-                foreach (var entry in projects)
+                if (replaced != null)
+                {
+                    projectId = replaceProjectId;
+                    project = replaced;
+                    // The same client already has the new folder as another entry: that duplicate goes, the bound one stays.
+                    string duplicate = null;
+                    foreach (var entry in projects)
+                    {
+                        if (entry.Key == replaceProjectId) continue;
+                        var saved = entry.Value as Dictionary<string, object>;
+                        object directory, agent;
+                        if (saved != null && saved.TryGetValue("directory", out directory) && saved.TryGetValue("agent", out agent)
+                            && string.Equals(directory as string, folder.SelectedPath, StringComparison.OrdinalIgnoreCase)
+                            && Equals(agent, client["agent"]))
+                        {
+                            duplicate = entry.Key;
+                            break;
+                        }
+                    }
+                    if (duplicate != null) projects.Remove(duplicate);
+                }
+                else foreach (var entry in projects)
                 {
                     var saved = entry.Value as Dictionary<string, object>;
                     object directory, agent;
@@ -1337,6 +1422,38 @@ namespace SuperAgentLinkTray
                 if (File.Exists(configPath)) File.Replace(temporary, configPath, null);
                 else File.Move(temporary, configPath);
                 return true;
+            }
+        }
+
+        private static bool IsUserProfileRoot(string path)
+        {
+            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return !string.IsNullOrEmpty(profile) && string.Equals(
+                path.TrimEnd('\\', '/'), profile.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /** Takes one project folder off this computer (its files stay). */
+        private bool RemoveFolder(string projectId)
+        {
+            try
+            {
+                var serializer = new JavaScriptSerializer();
+                var configPath = Path.Combine(_dataDir, "link-runtime.json");
+                if (!File.Exists(configPath)) return false;
+                var config = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(configPath));
+                object rawProjects;
+                var projects = config != null && config.TryGetValue("projects", out rawProjects) ? rawProjects as Dictionary<string, object> : null;
+                if (projects == null || !projects.Remove(projectId)) return false;
+                var temporary = configPath + ".tmp";
+                File.WriteAllText(temporary, serializer.Serialize(config), new UTF8Encoding(false));
+                File.Replace(temporary, configPath, null);
+                Log("Removed project folder " + projectId);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("Could not remove project folder: " + ex.Message);
+                return false;
             }
         }
 

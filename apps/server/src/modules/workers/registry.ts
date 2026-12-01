@@ -30,6 +30,16 @@ export interface LinkProject {
   id: string;
   name: string;
   agent: LinkAgent;
+  /** The folder's full path on that computer, as Link reports it (Link 0.1.21+). Chosen there; never set from the web. */
+  directory?: string;
+}
+
+/** A reported folder path: printable, at most 512 characters. Anything else is dropped (the name still shows). */
+function cleanDirectory(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const path = value.trim();
+  // eslint-disable-next-line no-control-regex
+  return path && path.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(path) ? path : undefined;
 }
 
 /** How freely an employee's local agent may act on this computer (see apps/link/policy.mjs). */
@@ -226,10 +236,11 @@ export function cleanCapabilities(value: unknown): WorkerCapabilities {
     const projects = new Map<string, LinkProject>();
     for (const entry of raw.projects.slice(0, 32)) {
       if (!entry || typeof entry !== 'object') continue;
-      const { id, name, agent } = entry as Partial<LinkProject>;
+      const { id, name, agent, directory: rawDirectory } = entry as Partial<LinkProject>;
       if (typeof id !== 'string' || !id || id.length > 128 || typeof name !== 'string' || !name
         || name.length > 128 || !isLinkAgent(agent)) continue;
-      projects.set(id, { id, name, agent });
+      const directory = cleanDirectory(rawDirectory);
+      projects.set(id, { id, name, agent, ...(directory ? { directory } : {}) });
     }
     out.projects = [...projects.values()];
   }
