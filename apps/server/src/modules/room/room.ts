@@ -756,7 +756,10 @@ export class CommandRoom {
       if (!OPEN.has(task.status)) continue;
       const state = `${task.status}:${task.waitingReason ?? ''}`;
       if (!task.watch || task.watch.state !== state) {
-        task.watch = { state, since: at, attempts: task.watch?.attempts ?? 0, nudges: 0, lastNudgeAt: null };
+        // A new state restarts the clock and the reminders, never the send count: dropping it made the next re-send
+        // reuse a run id Link had already run (T-296: ~r7 and then ~r2 again and again), which Link rightly skips.
+        const sends = task.watch?.sends;
+        task.watch = { state, since: at, attempts: task.watch?.attempts ?? 0, ...(sends === undefined ? {} : { sends }), nudges: 0, lastNudgeAt: null };
       }
       const watch = task.watch;
       const employee = employees.find((item) => item.id === task.employeeId);

@@ -205,3 +205,42 @@ it('when the model would make a new task to "do T-n", Super Agent retries T-n it
   expect(wakes).toEqual([made.id, `${made.id}~r1`]);
   bindRoomBrain(null);
 });
+
+it('a re-send after the task changed state gets a new run id, never one Link already ran (T-296)', async () => {
+  resetWorkers();
+  bindRoomStore(null);
+  bindRoomBrain(null);
+  const employee: EmployeeRef = { id: employeeId, name: 'Analyst', ownerUserId: 'analyst-user', status: 'active' };
+  roomState.current = createCommandRoom(() => [employee]);
+  const { token } = await registerWorker(workersState.registry, {
+    tenantId, name: 'Link', kind: 'link', createdBy: 'owner', capabilities: { roomAssignments: [{ projectId, employeeId }] },
+  }, Date.now());
+  const app = Fastify();
+  app.addHook('preHandler', async (request) => { request.user = { tenantId, userId: 'owner', roles: ['owner'], projectScopes: [] }; });
+  await app.register(roomModule, { prefix: '/room' });
+  await app.register(workerLinkModule, { prefix: '/link' });
+  const auth = { authorization: 'Bearer ' + token };
+  let cursor = 0;
+  const runIds = async () => {
+    const events = (await app.inject({ method: 'POST', url: '/link/poll', headers: auth, payload: { since: cursor, waitMs: 0 } })).json().events as { seq: number; payload: { roomTaskId: string } }[];
+    cursor = events.at(-1)?.seq ?? cursor;
+    return events.map((event) => event.payload.roomTaskId);
+  };
+  const send = (body: string, id: string) => app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } });
+  const made = (await send('@Analyst 列下你文件夹的文件', 'c1')).json().task;
+  const code = made.id.replace('task_', 'T-');
+  expect(await runIds()).toEqual([made.id]);
+
+  const seen = new Set<string>([made.id]);
+  for (let round = 1; round <= 3; round++) {
+    const answer = (await send(`重试 ${code}`, `retry-${round}`)).json();
+    expect(answer.reply.body).toContain("已重新派给 @Analyst");
+    const [runId] = await runIds();
+    expect(runId).toBe(`${made.id}~r${round}`);
+    expect(seen.has(runId!)).toBe(false);
+    seen.add(runId!);
+    // Link takes the run (the task becomes running), and Super Agent's pass sees the new state before the next retry.
+    expect((await app.inject({ method: 'POST', url: `/link/room-tasks/${encodeURIComponent(runId!)}/progress`, headers: auth, payload: { body: 'Link received the task.' } })).statusCode).toBe(200);
+    await superviseRoom();
+  }
+});

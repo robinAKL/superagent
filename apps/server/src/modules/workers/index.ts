@@ -237,9 +237,12 @@ export async function queueRoomDispatch(task: RoomTask, target: { workerId: stri
  * bound computer can take it (it then stays assigned, and the heartbeat re-dispatch picks it up later).
  */
 export async function retryRoomDispatch(task: RoomTask): Promise<boolean> {
+  // A person may retry a task that still shows "running" (its computer went quiet, T-296): it is sent like any
+  // assigned task. Its old run's late updates are then refused as run_replaced.
+  const sendable: RoomTask = task.status === 'running' ? { ...task, status: 'assigned' } : task;
   // A task made under a binding that has since been replaced still names the old project: the employee's one
   // current binding is where it works now.
-  const target = await resolveRoomDispatch(task, null) ?? (task.projectId ? await resolveRoomDispatch({ ...task, projectId: null }, null) : undefined);
+  const target = await resolveRoomDispatch(sendable, null) ?? (task.projectId ? await resolveRoomDispatch({ ...sendable, projectId: null }, null) : undefined);
   if (!target) return false;
   task.projectId = target.projectId;
   await workersState.registry.releaseRoomDispatch(task.tenantId, task.id);
