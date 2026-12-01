@@ -34,11 +34,12 @@ async function run(project) {
 test('stops a client that printed its final answer but does not exit, and reports the answer', async () => {
   const project = fakeCodex(`setInterval(() => {}, 1000);`);
   const { outcome, ms } = await run(project);
-  assert.deepEqual(outcome, { result: 'Files: a.txt, b.txt' });
+  assert.equal(outcome.result, 'Files: a.txt, b.txt');
+  assert.equal(outcome.stoppedAfterAnswer, true);
   assert.ok(ms < 15_000, `took ${ms} ms`);
 });
 
 test('a client that ends normally is reported as before', async () => {
   const { outcome } = await run(fakeCodex(''));
-  assert.deepEqual(outcome, { result: 'Files: a.txt, b.txt' });
+  assert.deepEqual(outcome, { result: 'Files: a.txt, b.txt', exitCode: 0 });
 });

@@ -16,6 +16,7 @@ function setup() {
   return {
     room, employee, post,
     later: (minutes: number) => { now += minutes * MIN; },
+    at: () => now,
     /** One supervisor pass, with every re-send reaching the computer (as the HTTP layer reports it). */
     say: () => {
       const pass = room.supervise();
@@ -26,7 +27,7 @@ function setup() {
   };
 }
 
-afterEach(() => { roomHooks.linkMayBeOnline = () => false; });
+afterEach(() => { roomHooks.linkMayBeOnline = () => false; roomHooks.linkIdleSince = () => null; });
 
 it('a task waiting for its computer resumes by itself once the computer is back: same task, sent again', () => {
   const s = setup();
@@ -150,4 +151,64 @@ it('"重试" from a person resets the count and sends the open tasks again', () 
   assert.match(s.room.retried(retry[0]!, true)!.body, /已重新派给 @运营员工/);
   assert.equal(s.task(made.id).watch?.attempts, 1);
   assert.equal(s.room.retryRequested(owner, 'room-1', 'all').retry.length, 1);
+});
+
+it("a re-sent task keeps its send number when it starts running, so the new run's result still counts", () => {
+  const s = setup();
+  const made = s.post('@运营员工 列出项目文件', 'c1').task!;
+  s.say();
+  s.later(10);
+  assert.deepEqual(s.say().retry.map((task) => task.id), [made.id]); // not picked up: sent again (send 1)
+  // A person asks to retry: the automatic count starts over, the send number goes on (send 2).
+  s.room.retryRequested(owner, 'room-1', 'all').retry.forEach((request) => s.room.retried(request, true));
+  assert.equal(s.task(made.id).watch!.sends, 2);
+  s.room.updateFromWorker(made.id, 't', 'Link received the task.', 'p1', false, () => true);
+  s.say(); // running now: Super Agent's notes start over, the send number must not
+  assert.equal(s.task(made.id).watch!.sends, 2);
+  assert.equal(s.task(made.id).watch!.attempts, 1);
+});
+
+it('a running task is sent again only when its computer went idle after the task was last heard from', () => {
+  const s = setup();
+  const made = s.post('@运营员工 列出项目文件', 'c1').task!;
+  // The computer has been idle since before this task started (its "busy" never arrived): it may still be working.
+  const idleBefore = s.at() - 30 * MIN;
+  roomHooks.linkIdleSince = () => idleBefore;
+  s.room.updateFromWorker(made.id, 't', 'Link received the task.', 'p1', false, () => true);
+  s.say();
+  s.later(20);
+  assert.deepEqual(s.say().retry, []);
+
+  // Heard again, then the computer went idle: ten minutes later the run is taken as lost and sent again, once.
+  s.room.updateFromWorker(made.id, 't', 'Agent started.', 'p2', false, () => true);
+  s.later(1);
+  const idle = s.at();
+  roomHooks.linkIdleSince = () => idle;
+  s.later(9);
+  assert.deepEqual(s.say().retry, []);
+  s.later(1);
+  const pass = s.say();
+  assert.deepEqual(pass.retry.map((task) => task.id), [made.id]);
+  assert.match(pass.messages[0]!.body, /已经空闲 10 分钟，但这次执行的结果没有回到指挥室/);
+  assert.equal(s.task(made.id).watch!.stallResent, true);
+  s.room.updateFromWorker(made.id, 't', 'Link received the task.', 'p3', false, () => true);
+  s.later(30);
+  const idleAgain = s.at();
+  roomHooks.linkIdleSince = () => idleAgain;
+  s.later(15);
+  assert.deepEqual(s.say().retry, []); // only once; a person's "重试" starts over
+  s.room.retryRequested(owner, 'room-1', [Number(made.id.replace('task_', ''))]);
+  assert.equal(s.task(made.id).watch!.stallResent, undefined);
+});
+
+it('a refused result is shown on the open task until the computer is heard again', () => {
+  const s = setup();
+  const made = s.post('@运营员工 列出项目文件', 'c1').task!;
+  s.room.updateFromWorker(made.id, 't', 'Link received the task.', 'p1', false, () => true);
+  const refused = { runId: made.id, call: 'report' as const, status: 409, code: 'run_replaced', at: new Date(s.at()).toISOString() };
+  assert.equal(s.room.noteRefusedUpdate(made.id, 't', refused), true);
+  assert.deepEqual(s.task(made.id).watch!.rejected, refused);
+  s.room.updateFromWorker(made.id, 't', 'Agent started.', 'p2', false, () => true);
+  assert.equal(s.task(made.id).watch!.rejected, undefined);
+  assert.equal(s.room.noteRefusedUpdate('task_999', 't', refused), false);
 });

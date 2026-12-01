@@ -66,6 +66,20 @@
 .link-device-form .field { min-width: 0; }
 .link-device-form select { width: 100%; }
 .link-device-permissions { color: var(--color-muted); font-size: 13px; }
+/* What Link reported about each run on the computer: a result Super Agent turned down stands out. */
+.link-device-runlog { display: grid; gap: var(--space-xs); }
+.link-device-meta { margin: 0; }
+.link-device-meta .warn-inline { color: var(--color-warning); }
+.link-device-runs { font-size: 13px; }
+.link-device-runs summary { cursor: pointer; color: var(--color-muted); }
+.link-device-runs ol { list-style: none; margin: var(--space-xs) 0 0; padding: 0; display: grid; gap: 2px; }
+.link-device-runs li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 4px 8px; border-left: 3px solid var(--color-rule); overflow-wrap: anywhere; }
+.link-device-runs li small { flex-basis: 100%; color: var(--color-muted); }
+.link-device-runs li.is-failed { border-left-color: var(--color-warning); }
+.link-device-runs li.is-error { border-left-color: var(--color-error); }
+.link-device-runs li.is-refused { border-left-color: var(--color-danger); background: var(--color-danger-fill); }
+.link-device-runs li.is-refused .link-run-rejected { color: var(--color-danger-ink); }
+.link-run-time { color: var(--color-muted); font-variant-numeric: tabular-nums; }
 .link-device-permissions summary { cursor: pointer; }
 .link-device-permissions[open] summary { margin-bottom: var(--space-sm); }
 @media (max-width: 680px) {

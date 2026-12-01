@@ -493,6 +493,7 @@
 .room-task-code { font-size: 12px; color: var(--color-subtle); }
 .room-task-state { font-size: 12px; }
 .room-task-state.is-waiting { color: var(--color-warning); }
+.room-task-state.is-refused { display: block; color: var(--color-error); }
 .room-task-group.is-done { border: 0; padding: 0; background: transparent; }
 .room-task-group.is-done ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .room-task-group.is-done .outcome-message-card { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: 0; background: transparent;

@@ -7,8 +7,9 @@ import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT
 import type { RoomTask } from '../room/room.js';
 import { runtimeState } from '../runtime/index.js';
 import { claimTask, deadLetterTask, heartbeatTask, releaseTask, succeedTask, type Queryable } from '../runtime/pg-queue.js';
-import { PgWorkerRegistry, type WorkersDb } from './pg-registry.js';
-import { markLinkPresence, resetLinkPresence } from './presence.js';
+import { PgRunEventStore, PgWorkerRegistry, type WorkersDb } from './pg-registry.js';
+import { markLinkBusy, markLinkPresence, resetLinkPresence } from './presence.js';
+import { cleanRunEvent, MemoryRunEventStore, refusalOf, RUN_EVENTS_BATCH, RUN_EVENTS_SHOWN, type RunEvent, type RunEventStore } from './run-events.js';
 import { tenantKey, workerKey, workSignal } from './signal.js';
 import { roomRunId, roomTaskOfRun } from './room-run.js';
 import { MemoryApprovalStore, PgApprovalStore, registerApprovalAdminRoutes, registerApprovalLinkRoutes, type ApprovalDeps, type ApprovalStore } from './approvals.js';
@@ -63,6 +64,8 @@ const NOTIFIED_SCAN_MS = 5_000;
 
 export const workersState: {
   registry: WorkerRegistry;
+  /** What Link tells admins about each run and each error on a computer (run-events.ts). */
+  runEvents: RunEventStore;
   approvals: ApprovalStore;
   pairs: PairStore;
   db: Queryable | null;
@@ -72,6 +75,7 @@ export const workersState: {
   notifiedScanMs: number;
 } = {
   registry: memoryRegistry(),
+  runEvents: new MemoryRunEventStore(),
   approvals: new MemoryApprovalStore(),
   pairs: new MemoryPairStore(),
   db: null,
@@ -89,12 +93,14 @@ function memoryRegistry(): MemoryWorkerRegistry {
 export function bindWorkersDb(db: WorkersDb | null): void {
   workersState.db = db;
   workersState.registry = db ? new PgWorkerRegistry(db) : memoryRegistry();
+  workersState.runEvents = db ? new PgRunEventStore(db) : new MemoryRunEventStore();
   workersState.approvals = db ? new PgApprovalStore(db) : new MemoryApprovalStore();
   workersState.pairs = db ? new PgPairStore(db) : new MemoryPairStore();
 }
 
 export function resetWorkers(): void {
   workersState.registry = memoryRegistry();
+  workersState.runEvents = new MemoryRunEventStore();
   workersState.approvals = new MemoryApprovalStore();
   workersState.pairs = new MemoryPairStore();
   workersState.db = null;
@@ -323,6 +329,21 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     const now = workersState.now();
     const workers = (await workersState.registry.list(user.tenantId)).filter(worker => mayManage(user, worker));
     return { workers: workers.map((w) => toView(w, now)) };
+  });
+
+  /**
+   * The last runs and errors Link reported from this computer, newest first, for the admin page. Members see those of
+   * the computers they paired.
+   */
+  app.get('/:id/run-events', SELF, async (req, reply) => {
+    const user = req.user;
+    if (!user?.tenantId) return reply.code(401).send({ error: 'unauthenticated' });
+    const { id } = req.params as { id: string };
+    if (workersState.db && !UUID_RE.test(id)) return reply.code(404).send({ error: 'not_found' });
+    const device = await workersState.registry.get(user.tenantId, id);
+    if (!device || !mayManage(user, device)) return reply.code(404).send({ error: 'not_found' });
+    const events = await workersState.runEvents.recent(user.tenantId, id, RUN_EVENTS_SHOWN);
+    return { events: events.map(({ id: eventId, receivedAt, event }) => ({ id: eventId, receivedAt, ...event })) };
   });
 
   /**
@@ -660,15 +681,17 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     };
     const worker = req.worker!;
     if (body.capabilities && typeof body.capabilities === 'object') {
-      const { agents, projects, mcpServers, clients } = cleanCapabilities(body.capabilities);
+      const { agents, projects, mcpServers, clients, linkVersion } = cleanCapabilities(body.capabilities);
       if (mcpServers && worker.kind === 'link') {
         await announceMcpChanges(worker, worker.capabilities.mcpServers, mcpServers, now).catch((error: unknown) => console.warn(`mcp announce failed: ${error instanceof Error ? error.message : String(error)}`));
       }
-      if (agents || (projects && worker.kind === 'link') || (mcpServers && worker.kind === 'link') || (clients && worker.kind === 'link')) {
+      const versionChanged = worker.kind === 'link' && linkVersion && linkVersion !== worker.capabilities.linkVersion;
+      if (agents || (projects && worker.kind === 'link') || (mcpServers && worker.kind === 'link') || (clients && worker.kind === 'link') || versionChanged) {
         await workersState.registry.patchCapabilities(worker.tenantId, worker.id, {
           ...(agents ? { agents } : {}), ...(worker.kind === 'link' && projects ? { projects } : {}),
           ...(worker.kind === 'link' && mcpServers ? { mcpServers } : {}),
           ...(worker.kind === 'link' && clients ? { clients } : {}),
+          ...(versionChanged ? { linkVersion } : {}),
         });
       }
     }
@@ -678,6 +701,8 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     if (fresh && fresh.revokedAt === null) {
       const employeeIds = [...new Set((fresh.capabilities.roomAssignments ?? []).map(binding => binding.employeeId))];
       markLinkPresence(employeeIds, now);
+      // Whether the computer is running something, and since when it has not been (see supervise() in the room).
+      if (fresh.kind === 'link') markLinkBusy(employeeIds, fresh.busy, now);
       // Tasks that waited for this employee's computer (made while it was offline, or sent to one revoked since)
       // go out now. At most once a minute per employee; a task already with this computer is not sent twice.
       for (const employeeId of employeeIds) {
@@ -688,6 +713,34 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
       }
     }
     return { status: fresh ? workerStatus(fresh, now) : 'revoked', at: now, capabilities: fresh?.capabilities ?? worker.capabilities };
+  });
+
+  /**
+   * Link's account of each run on this computer and each error of its own (apps/link/run-log.mjs), kept for the
+   * admins: ids, codes, times and short reasons only (run-events.ts drops anything else). A run whose result or
+   * progress Super Agent turned down is also noted on its task in the room, so the person who asked sees it and
+   * Super Agent can send the task again.
+   */
+  app.post('/run-events', async (req, reply) => {
+    const worker = req.worker!;
+    const raw = (req.body as { events?: unknown } | undefined)?.events;
+    if (!Array.isArray(raw) || raw.length > RUN_EVENTS_BATCH) return reply.code(400).send({ error: 'invalid_events' });
+    const events = raw.map(cleanRunEvent).filter((event): event is RunEvent => event !== null);
+    const now = workersState.now();
+    if (!(await stillValid(worker, now))) return reply.code(401).send({ error: 'bad_worker_token' });
+    await workersState.runEvents.add(worker.tenantId, worker.id, events, now);
+    let noted = false;
+    for (const event of events) {
+      const refusal = refusalOf(event);
+      if (!refusal || event.kind !== 'run') continue;
+      const task = roomState.current.listTasks({ userId: 'system', roles: ['owner'], projectScopes: [] })
+        .find((item) => item.id === roomTaskOfRun(event.runId) && item.tenantId === worker.tenantId);
+      // Only for a task of an employee bound to this computer.
+      if (!task || !worker.capabilities.roomAssignments?.some((binding) => binding.employeeId === task.employeeId)) continue;
+      noted = roomState.current.noteRefusedUpdate(task.id, worker.tenantId, { ...refusal, runId: event.runId, at: new Date(now).toISOString() }) || noted;
+    }
+    if (noted) await flushRoom();
+    return { accepted: events.length };
   });
 
   /**

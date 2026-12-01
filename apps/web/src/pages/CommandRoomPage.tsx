@@ -112,6 +112,19 @@ export interface ApiTask {
   hold?: { reason: string; responsible: string } | null;
   contract?: { criteria: string; version: number; revisedByUserId: string; at: string } | null;
   runId?: string | null;
+  /** Super Agent's notes on the open task; `rejected` is the computer's update it turned down (Link reports it). */
+  watch?: { rejected?: { runId: string; call: 'progress' | 'report'; status: number; code: string; at: string } | null } | null;
+}
+
+/**
+ * The computer had a result (or an update) for this task that Super Agent did not take, e.g. "run_replaced": said on
+ * the task until the computer is heard again. Null when there is none.
+ */
+export function refusedLine(task: Pick<ApiTask, 'watch'>, lang: Lang = 'zh'): string | null {
+  const refused = task.watch?.rejected;
+  if (!refused) return null;
+  if (lang === 'en') return `${refused.call === 'report' ? 'The result' : 'An update'} from the computer was not accepted (${refused.code}).`;
+  return `电脑上的${refused.call === 'report' ? '结果' : '进度'}没有被接收（${refused.code}）`;
 }
 
 /** The linked run as the server reports it: its approvals and the external attempts the gateway recorded. */
@@ -1256,6 +1269,7 @@ export function CommandRoomPage() {
                       <span className="room-task-code">{taskCode(task.id)} · @{employeeName(employees, task.employeeId, lang)}</span>
                       <strong>{task.title}</strong>
                       <span className={`room-task-state${task.status === 'waiting' ? ' is-waiting' : ''}`}>{taskLine(task, employees, lang)}</span>
+                      {refusedLine(task, lang) ? <span className="room-task-state is-refused" data-refused>{refusedLine(task, lang)}</span> : null}
                     </button>
                   ))}
                 </section>
@@ -1383,6 +1397,7 @@ export function CommandRoomPage() {
                   {openTask.verification === 'failed' ? <p>{t('证据核验未通过，不能算完成。')}</p> : null}
                   {unsentDraftBoundary(openTask) ? <p data-boundary>{t(unsentDraftBoundary(openTask) ?? '')}</p> : null}
                   {openTask.hold ? <p data-blocker>{t('负责人：')}{t(openTask.hold.responsible)}</p> : null}
+                  {refusedLine(openTask, lang) ? <p className="warn" data-refused>{refusedLine(openTask, lang)}</p> : null}
                 </dd>
               </div>
             </dl>

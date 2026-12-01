@@ -100,7 +100,22 @@ export interface RoomTask {
 
 /** Super Agent's notes on an open task: since when it has been in its current state, retries and reminders. */
 /** A task Super Agent wants sent to its computer again, with what it will tell the room once it was sent. */
-export interface RetryRequest { task: RoomTask; body: string }
+export interface RetryRequest {
+  task: RoomTask;
+  body: string;
+  /** Sent because the computer went idle without its result reaching the room: done once per task (see supervise()). */
+  stall?: boolean;
+}
+
+/** A task update from the computer that Super Agent turned down (Link reports these, see workers/run-events). */
+export interface RefusedUpdate {
+  runId: string;
+  call: 'progress' | 'report';
+  status: number;
+  /** The server's error code, e.g. "run_replaced" or "task_not_found". */
+  code: string;
+  at: string;
+}
 
 export interface TaskWatch {
   /** status + waiting reason it was last seen in; a change restarts the clock. */
@@ -114,6 +129,13 @@ export interface TaskWatch {
   /** Reminders posted in the current state. */
   nudges: number;
   lastNudgeAt: string | null;
+  /**
+   * The computer's last result or progress for this task that was not taken (shown on the task). Cleared when an
+   * update from the computer is taken again.
+   */
+  rejected?: RefusedUpdate | null;
+  /** Super Agent already sent this task again because its computer went idle without a result (only once). */
+  stallResent?: boolean;
 }
 
 export interface RoomSnapshot {
@@ -162,7 +184,18 @@ const WAITING_NOT_DONE = '没有做成';
 const ACTIVE = (employee: EmployeeRef | undefined) => employee?.status === 'active';
 
 /** Set by the running app: a bound Link computer may still be working for this employee (see workers/presence). */
-export const roomHooks: { linkMayBeOnline: (employeeId: string) => boolean } = { linkMayBeOnline: () => false };
+export const roomHooks: {
+  linkMayBeOnline: (employeeId: string) => boolean;
+  /** Since when (ms) the employee's bound Link computer has said it runs nothing; null while busy or unknown. */
+  linkIdleSince: (employeeId: string) => number | null;
+} = { linkMayBeOnline: () => false, linkIdleSince: () => null };
+
+/** A task still "running" on a computer idle this long has lost its result: Super Agent sends it again (once). */
+export const STALL_IDLE_MS = 10 * 60_000;
+/** After the computer's result was turned down, how long the computer must stay idle before the task is sent again. */
+export const STALL_REFUSED_IDLE_MS = 2 * 60_000;
+/** Link goes idle right after its last update; the supervisor's clock for the task may start up to a pass later. */
+const STALL_SLACK_MS = 2 * 60_000;
 
 /**
  * Link reports a task that stopped without a result with fixed texts (apps/link). They move the task out of
@@ -511,8 +544,8 @@ export class CommandRoom {
     if (!OPEN.has(task.status)) throw new Error('task_closed');
     // The computer is working on it (again): in progress. Its fixed failure texts say it stopped.
     const state = workerUpdateState(body);
-    // Progress from the computer restarts Super Agent's clock on this task.
-    if (task.watch) { task.watch.since = this.now().toISOString(); task.watch.nudges = 0; }
+    // Progress from the computer restarts Super Agent's clock on this task, and it is heard again.
+    if (task.watch) { task.watch.since = this.now().toISOString(); task.watch.nudges = 0; delete task.watch.rejected; }
     task.status = state === 'progress' ? 'running' : 'waiting';
     task.waitingReason = state === 'progress' ? null : state === 'failed' ? WAITING_FAILED : WAITING_SIGN_IN;
     return this.push({
@@ -537,6 +570,7 @@ export class CommandRoom {
     const text = body.trim();
     if (!text) throw new Error('empty_report');
     task.waitingReason = null;
+    if (task.watch) delete task.watch.rejected;
     task.evidence = evidenceFromReport(text);
     task.verification = verificationOf(task.evidence, { contract: task.contract?.criteria ?? null });
     // Product decision (T-86): an employee report completes the task directly unless evidence verification fails,
@@ -758,8 +792,12 @@ export class CommandRoom {
       if (!task.watch || task.watch.state !== state) {
         // A new state restarts the clock and the reminders, never the send count: dropping it made the next re-send
         // reuse a run id Link had already run (T-296: ~r7 and then ~r2 again and again), which Link rightly skips.
-        const sends = task.watch?.sends;
-        task.watch = { state, since: at, attempts: task.watch?.attempts ?? 0, ...(sends === undefined ? {} : { sends }), nudges: 0, lastNudgeAt: null };
+        // The note of a refused update and the one automatic re-send of a stalled run carry over too.
+        const { sends, rejected, stallResent } = task.watch ?? {};
+        task.watch = {
+          state, since: at, attempts: task.watch?.attempts ?? 0, ...(sends === undefined ? {} : { sends }), nudges: 0, lastNudgeAt: null,
+          ...(rejected ? { rejected } : {}), ...(stallResent ? { stallResent } : {}),
+        };
       }
       const watch = task.watch;
       const employee = employees.find((item) => item.id === task.employeeId);
@@ -774,7 +812,7 @@ export class CommandRoom {
         }));
       };
       // Said and counted only once a computer has the task again: see retried().
-      const again = (body: string) => { retry.push({ task, body }); };
+      const again = (body: string, stall = false) => { retry.push({ task, body, ...(stall ? { stall: true } : {}) }); };
       const remind = (firstAfter: number, body: string) => {
         if (age < firstAfter || watch.nudges >= MAX_NUDGES) return;
         if (watch.lastNudgeAt && now.getTime() - new Date(watch.lastNudgeAt).getTime() < NUDGE_EVERY) return;
@@ -802,10 +840,41 @@ export class CommandRoom {
         if (age >= 10 && watch.attempts < MAX_ATTEMPTS) again(`${code}「${shortTitle(task.title)}」派出 ${age} 分钟还没被 @${name} 的电脑领取，我已重新派发。`);
         else if (watch.attempts >= MAX_ATTEMPTS) remind(10, `${code}「${shortTitle(task.title)}」重新派发 ${watch.attempts} 次仍没被领取。@${name} 可能绑在一台没有运行 Link 的电脑上（比如重新配对之前的旧记录）。请到「管理设置 → 已连接的电脑」看它绑在哪台电脑：改绑到正在运行 Link 的那台，或移除旧电脑。改好后说“重试 ${code}”。`);
       } else if (task.status === 'running') {
-        remind(30, `${code}「${shortTitle(task.title)}」@${name} 已经 ${age} 分钟没有新进展，我在盯着。如果卡住了，可以在任务上取消，或告诉我重试。`);
+        const stall = online && !watch.stallResent ? this.stalled(task, watch, now) : null;
+        if (stall) again(`${code}「${shortTitle(task.title)}」@${name} 的电脑${stall}我已把它重新派给这台电脑（同一个任务，没有新建）。`, true);
+        else remind(30, `${code}「${shortTitle(task.title)}」@${name} 已经 ${age} 分钟没有新进展，我在盯着。如果卡住了，可以在任务上取消，或告诉我重试。`);
       }
     }
     return { messages, retry };
+  }
+
+  /**
+   * Why a running task has lost its run, said after "的电脑", or null while it may still be working: its computer has
+   * been idle since after the task's last progress, for STALL_IDLE_MS, or for STALL_REFUSED_IDLE_MS once the
+   * computer's result was turned down.
+   */
+  private stalled(task: RoomTask, watch: TaskWatch, now: Date): string | null {
+    const idle = task.employeeId ? roomHooks.linkIdleSince(task.employeeId) : null;
+    if (idle === null || idle < new Date(watch.since).getTime() - STALL_SLACK_MS) return null;
+    const idleFor = now.getTime() - idle;
+    if (watch.rejected && idleFor >= STALL_REFUSED_IDLE_MS) {
+      return `上的${watch.rejected.call === 'report' ? '结果' : '进度'}没有被接收（${watch.rejected.code}），电脑已经空闲。`;
+    }
+    if (idleFor >= STALL_IDLE_MS) return `已经空闲 ${Math.floor(idleFor / MINUTE)} 分钟，但这次执行的结果没有回到指挥室。`;
+    return null;
+  }
+
+  /**
+   * Link says Super Agent turned down an update the computer had for this task (its result, or its progress). The
+   * task shows it until the computer is heard again, and supervise() uses it to send the task again. False when the
+   * task is not open.
+   */
+  noteRefusedUpdate(taskId: string, tenantId: string, refused: RefusedUpdate): boolean {
+    const task = this.tasks.find((item) => item.id === taskId && item.tenantId === tenantId);
+    if (!task || !OPEN.has(task.status)) return false;
+    task.watch ??= { state: `${task.status}:${task.waitingReason ?? ''}`, since: this.now().toISOString(), attempts: 0, nudges: 0, lastNudgeAt: null };
+    task.watch.rejected = { ...refused };
+    return true;
   }
 
   /**
@@ -848,6 +917,7 @@ export class CommandRoom {
       watch.since = at;
       watch.nudges = 0;
       watch.lastNudgeAt = null;
+      if (request.stall) watch.stallResent = true;
       return post(body, 'resume');
     }
     if (!asked) {
@@ -873,7 +943,7 @@ export class CommandRoom {
     for (const task of wanted) {
       if (!OPEN.has(task.status) || task.approval !== 'none' || task.hold) continue;
       if (!isOwner(viewer) && task.createdByUserId !== viewer.userId) continue;
-      if (task.watch) task.watch.attempts = 0;
+      if (task.watch) { task.watch.attempts = 0; delete task.watch.stallResent; }
       retry.push({ task, body: `${taskCode(task)}「${shortTitle(task.title)}」已重新派给 @${this.employees().find((item) => item.id === task.employeeId)?.name ?? '数字员工'}（同一个任务，没有新建）。` });
     }
     return { retry, skipped };

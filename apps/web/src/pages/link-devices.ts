@@ -21,6 +21,9 @@ export interface LinkDevice {
   name: string;
   kind: string;
   status: 'registered' | 'live' | 'waiting_auth' | 'offline' | 'revoked';
+  lastHeartbeatAt?: number | null;
+  /** Why the computer waits for a person to sign in (status waiting_auth). */
+  waitingAuthReason?: string | null;
   capabilities: {
     agents?: string[];
     allowEmployees?: string[];
@@ -35,6 +38,8 @@ export interface LinkDevice {
     clients?: { agent: LinkAgent; state: 'missing' | 'signed-out' | 'ready'; connected: boolean }[];
     /** How the employees' browser runs there: a window to watch (default) or the background only. */
     browser?: 'visible' | 'background';
+    /** The Link release on the computer, from Link 0.1.19. */
+    linkVersion?: string;
   };
 }
 
