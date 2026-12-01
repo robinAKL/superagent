@@ -70,8 +70,19 @@ export function asksAvailability(body: string): boolean {
   return AVAILABILITY.test(body);
 }
 
+/**
+ * An outward verb that the same clause rules out: "不进行私信或下单动作", "不要发送", "无需付款", "禁止转账".
+ * Not a negation: "别忘了付款", "不要漏掉开票" (forget / miss), "不仅要下单" (not only), "不停地发送".
+ */
+const NEGATED_EXTERNAL = new RegExp(
+  '(?:不(?![仅但只光单停断忘漏])|别(?!忘|漏)|勿|禁止|严禁|无需|无须|避免|没有)'
+  + '(?:(?!忘|漏|仅|但|并且|而且|然后|再)[^。；;，,！!？?\\n]){0,14}?'
+  + EXTERNAL.source,
+  'gu',
+);
+
 export function isExternalAction(body: string): boolean {
-  return EXTERNAL.test(body);
+  return EXTERNAL.test(body.replace(NEGATED_EXTERNAL, ' '));
 }
 
 /** The message with its @mentions removed: what is left is the work being asked for. */

@@ -822,6 +822,9 @@ export class CommandRoom {
       };
       if (task.approval !== 'none' || task.hold) {
         if (task.hold) remind(30, `${code}「${shortTitle(task.title)}」在等企业负责人授权工具 ${task.hold.toolId}，授权后我会让 @${name} 继续。`);
+        // An outward action is never sent to a computer from the room. Say so instead of leaving it "in progress"
+        // with nothing happening (T-450 sat there silently, its employee shown as queued).
+        else if (task.status === 'assigned') remind(10, `${code}「${shortTitle(task.title)}」被判定为对外动作（发送、付款、下单等），按规则不会派给 @${name} 的电脑执行，所以一直没有开始。如果它其实不需要对外动作，请在任务上取消，再重新交办，说明里不要包含发送、付款、下单等要求。`);
         continue;
       }
       if (task.status === 'waiting' && task.waitingReason === WAITING_CONNECTION) {

@@ -289,3 +289,15 @@ it('refuses hold and ask-input on reported tasks so a reported task is not overw
   expect(() => service.holdForPermission(task.id, sales, 'crm.contact.read')).toThrow(/task_reported/);
   expect(service.task(task.id, sales).status).toBe('completed');
 });
+
+it('does not take a ruled-out outward action for one (T-450), but keeps every real one', () => {
+  // T-450: Super Agent's own safety line "不进行私信或下单动作" made a public-research task an "order" that never ran.
+  const t450 = '帮我在 Facebook 上查找新西兰本地的公司、个体商户或独立个体，并至少提供一个联系方式（邮箱或手机号）。把结果整理为列表回报会话。只做公开信息采集，不进行私信或下单动作。';
+  expect(isExternalAction(t450)).toBe(false);
+  for (const ruledOut of ['不要发送，只起草邮件', '无需付款，先核对金额', '禁止转账', '整理报价，别发给客户', '避免下单，只比价', '查订单，不退款'])
+    expect(isExternalAction(ruledOut), ruledOut).toBe(false);
+  // Still outward: forgetting, "not only", a later clause that does act, and plain requests.
+  for (const real of ['别忘了付款', '不要忘记发送邮件给客户', '不要漏掉开票', '不仅要下单还要付款', '不用改格式，直接发送给客户', '核对后不改金额，然后转账',
+    '请发送邮件给客户', '下单 3 件', '给供应商付款'])
+    expect(isExternalAction(real), real).toBe(true);
+});

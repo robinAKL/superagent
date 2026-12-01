@@ -212,3 +212,19 @@ it('a refused result is shown on the open task until the computer is heard again
   assert.equal(s.task(made.id).watch!.rejected, undefined);
   assert.equal(s.room.noteRefusedUpdate('task_999', 't', refused), false);
 });
+
+it('an outward-action task that will not be sent says so after ten minutes instead of sitting "in progress" (T-450)', () => {
+  const s = setup();
+  const made = s.post('@运营员工 请发送报价 Q-1001 给 buyer@synthetic.invalid', 'c1').task!;
+  assert.equal(made.approval, 'required');
+  assert.equal(made.status, 'assigned');
+  assert.deepEqual(s.say().messages, []); // just made: nothing to say yet
+  s.later(11);
+  const pass = s.say();
+  assert.deepEqual(pass.retry, []); // never sent to the computer
+  assert.equal(pass.messages.length, 1);
+  assert.match(pass.messages[0]!.body, /被判定为对外动作.*不会派给 @运营员工 的电脑执行/);
+  assert.equal(pass.messages[0]!.kind, 'nudge');
+  s.later(5);
+  assert.deepEqual(s.say().messages, []); // reminders stay spaced out
+});
