@@ -3,7 +3,7 @@ import { runAsTenant } from '../../tenancy.js';
 import type { FastifyPluginAsync } from 'fastify';
 import type { UserContext } from '@superagent/shared';
 import { flushRoom, receiveRoomMessage, roomState } from '../room/index.js';
-import { DEFAULT_ROOM_ID } from '../room/room.js';
+import { DEFAULT_ROOM_ID, taskCode } from '../room/room.js';
 import { queueRoomDispatch, resolveRoomDispatch } from '../workers/index.js';
 import { AccountError, type AccountConnection, type AccountService, type Actor, type MailState } from './accounts.js';
 import { graphMail, SUPER_AGENT_FOLDER, type MailClient, type MailMessage } from './graph.js';
@@ -139,7 +139,7 @@ async function draftReplies(row: AccountConnection, state: MailState, token: str
     const report = room.eventsAfter(MAIL_ROOM_ID, 0, SYSTEM).filter((message) => message.kind === 'report' && message.taskIds.includes(taskId)).at(-1)?.body.trim() ?? '';
     const say = (body: string) => room.announce({ roomId: MAIL_ROOM_ID, tenantId: row.tenantId, body, clientMessageId: `mail-reply:${row.id}:${taskId}`, taskIds: [taskId] });
     if (!report || /^无需回复[。.!！]?$/.test(report)) continue;
-    if (row.sendRule === 'deny') { say(`${row.address} 设为「不允许发邮件」，T-${taskId.replace('task_', '')} 的回复没有发出。`); continue; }
+    if (row.sendRule === 'deny') { say(`${row.address} 设为「不允许发邮件」，${taskCode(task)} 的回复没有发出。`); continue; }
     const draft: MailDraft = {
       id: randomUUID(), tenantId: row.tenantId, accountId: row.id, address: row.address, employeeId: row.owner.id, taskId, messageId: source.messageId,
       to: source.from, subject: source.subject.startsWith('Re:') ? source.subject : `Re: ${source.subject}`, body: report.slice(0, 20_000),

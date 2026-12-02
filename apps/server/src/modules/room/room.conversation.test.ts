@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { asksAvailability, isExternalAction, isGreeting, needsParameters, workText } from './intent.js';
-import { CommandRoom, type EmployeeRef, type Viewer } from './room.js';
+import { CommandRoom, taskCode, type EmployeeRef, type Viewer } from './room.js';
 
 const employees: EmployeeRef[] = [
   { id: 'emp-sales', name: '销售员工', ownerUserId: 'user-sales', status: 'active', promptVersion: 3, modelTier: 'default' },
@@ -61,9 +61,9 @@ it('asking after an employee by name gets its state from Super Agent, never a ta
   const task = say(service, owner, '@销售员工 整理询价草稿').task!;
   service.updateFromWorker(task.id, 't', 'Agent started.', 'w1', false, () => true);
   service.supervise();
-  expect(say(service, owner, '@销售员工 忙吗').reply?.body).toBe('@销售员工 在线，正在处理 T-' + task.id.split('_')[1] + '「整理询价草稿」。要派活请直接 @它 并说清楚要做的事。');
+  expect(say(service, owner, '@销售员工 忙吗').reply?.body).toBe('@销售员工 在线，正在处理 ' + taskCode(task) + '「整理询价草稿」。要派活请直接 @它 并说清楚要做的事。');
   now = new Date('2026-11-10T00:47:00.000Z');
-  const code = 'T-' + task.id.split('_')[1];
+  const code = taskCode(task);
   expect(say(service, owner, '@销售员工 你在线吗').reply?.body).toBe(`@销售员工 在线，正在处理 ${code}「整理询价草稿」（已 47 分钟没有新进展）。如果 ${code} 卡住了，可以在任务上取消，或告诉我“重试 ${code}”。`);
   expect(service.listTasks(owner)).toHaveLength(1);
   // Real work in the same breath is still a task.
@@ -73,7 +73,7 @@ it('asking after an employee by name gets its state from Super Agent, never a ta
 it('a report saying the work was not done is not a completion: Super Agent says why and what can be done', () => {
   const service = room();
   const task = say(service, owner, '@销售员工 用 Chrome 打开 https://www.google.com').task!;
-  const code = 'T-' + task.id.split('_')[1];
+  const code = taskCode(task);
   service.report(task.id, 'user-sales', `${code} 未完成：Chrome 控制被系统拒绝（Access is denied），无法打开 Google。请解锁桌面后重试。`, 'r1');
   expect(service.listTasks(owner)[0]).toMatchObject({ status: 'waiting', waitingReason: '没有做成' });
   const said = service.eventsAfter('room-1', 0, owner).at(-1)!;
@@ -92,7 +92,7 @@ it('a report saying the work was not done is not a completion: Super Agent says 
 
   // T-453: a line of context first, then the verdict Link asks for. Not a completion; the reason quotes the verdict.
   const login = say(service, owner, '@销售员工 打开 Facebook 查找潜在客户').task!;
-  const loginCode = 'T-' + login.id.split('_')[1];
+  const loginCode = taskCode(login);
   service.report(login.id, 'user-sales', [
     '已用员工浏览器重试，Facebook 仍显示登录页。',
     '没有做成：Facebook 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，登录一次后告诉我重试。',

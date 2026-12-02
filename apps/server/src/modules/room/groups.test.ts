@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import { beforeEach, expect, it } from 'vitest';
 import { bindRoomBrain, bindRoomStore, createCommandRoom, roomModule, roomState } from './index.js';
-import { CommandRoom, DEFAULT_ROOM_ID, type EmployeeRef, type Viewer } from './room.js';
+import { CommandRoom, DEFAULT_ROOM_ID, taskCode, type EmployeeRef, type Viewer } from './room.js';
 
 const employees: EmployeeRef[] = [
   { id: 'emp-sales', name: '销售员工', ownerUserId: 'user-sales', status: 'active' },
@@ -163,4 +163,23 @@ it('people in a group hand work to any of its digital employees; the company roo
   expect(post(room, DEFAULT_ROOM_ID, ops, '@开发员工 修一下首页', 'p2').task).toBeNull();
   // Someone outside the group names nobody there.
   expect(room.roster(stranger, group.id)).toEqual([]);
+});
+
+it('each group numbers its own tasks from T-1, and T-n means that group\'s task', () => {
+  const room = new CommandRoom(employees);
+  // Work in the company room first: the counters there must not carry into a new group.
+  post(room, DEFAULT_ROOM_ID, owner, '@销售员工 整理询价', 'c-1');
+  post(room, DEFAULT_ROOM_ID, owner, '@开发员工 修登录', 'c-2');
+  const { room: group } = room.createRoom(owner, { name: '获客', employeeIds: ['emp-sales'] }, 't');
+  const first = post(room, group.id, owner, '@销售员工 在 Facebook 上找客户', 'g-1').task!;
+  const second = post(room, group.id, owner, '@销售员工 整理名单', 'g-2').task!;
+  assert.equal(taskCode(first), 'T-1');
+  assert.equal(taskCode(second), 'T-2');
+  assert.deepEqual(room.listTasks(owner, DEFAULT_ROOM_ID).map(taskCode), ['T-1', 'T-2']);
+
+  // "T-1是什么任务" in the group is the group's T-1, not the company room's.
+  assert.match(room.answerAboutTask('T-1是什么任务', owner, group.id)!, /Facebook/);
+  assert.match(room.answerAboutTask('T-1是什么任务', owner, DEFAULT_ROOM_ID)!, /整理询价/);
+  assert.equal(room.taskByNumber(owner, group.id, 2)?.id, second.id);
+  assert.deepEqual(room.retryRequested(owner, group.id, [1]).retry.map((item) => item.task.id), [first.id]);
 });
