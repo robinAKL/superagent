@@ -90,6 +90,8 @@ test('members list Super Agent first, then each employee with what it is doing; 
   const busy = await employee(page, '运营员工', staff);
   const away = await employee(page, '财务员工', staff, false);
   await as(page, OWNER);
+  // Members are a tab beside the tasks (chat-app layout: the group list is the page's left column).
+  await page.locator('[data-side-tab="members"]').click();
   const agents = page.getByRole('complementary', { name: '成员' });
   await expect(agents.locator('[data-agent]').first()).toHaveAttribute('data-agent', 'super-agent');
   await expect(agents.locator('[data-agent="super-agent"]')).toHaveAttribute('data-state', 'idle');
@@ -364,7 +366,7 @@ test('an employee sees and assigns only their own digital employee; drafts stay 
   await expect(draft(page)).toHaveValue(''); // the owner's draft does not follow the identity
   await expect(page.locator('a[href="#brain"]')).toHaveCount(0); // no super-agent configuration for an employee
   await expect(page.locator('.topnav a')).toHaveCount(3); // 指挥室, 待我处理 and 日历 only
-  await expect(page.locator('.page-head h1')).toHaveText('指挥室');
+  await expect(page.locator('.room-list h1')).toHaveText('指挥室');
 
   // their own task is there; the other employee's work is nowhere on the page
   await expect(taskCards(page)).toHaveCount(1);
