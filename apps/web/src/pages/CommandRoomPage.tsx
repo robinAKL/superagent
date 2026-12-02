@@ -11,7 +11,7 @@ import { GettingStarted } from '../components/GettingStarted';
 import { McpSignIn } from './McpSignIn';
 import { RoomKnowledge } from './RoomKnowledge';
 import { RoomTimeline } from './RoomTimeline';
-import { chooseRoom, DEFAULT_ROOM_ID, rememberedRoom, rememberRoom, RoomGroupSheet, RoomSwitcher, type RoomGroup } from './RoomGroups';
+import { chooseRoom, DEFAULT_ROOM_ID, markSeen, rememberedRoom, rememberRoom, RoomGroupSheet, RoomList, roomLabel, type RoomGroup } from './RoomGroups';
 import { api } from '../api';
 import {
   carriesFiles, discardRoomFile, FilePreview, MAX_FILES_PER_MESSAGE, MessageFiles, PendingFiles, RoomFilesList, sizeLabel, uploadRoomFile,
@@ -494,20 +494,36 @@ export function CommandRoomPage() {
 
   useEffect(() => { void loadRooms(); }, [loadRooms]);
   useEffect(() => { if (rooms.length) rememberRoom(current); }, [current, rooms.length]);
+  // The list keeps up with the other groups' conversations (previews and unread dots), as a chat app does.
+  useEffect(() => {
+    const tick = window.setInterval(() => { void loadRooms(); }, 8_000);
+    return () => window.clearInterval(tick);
+  }, [loadRooms]);
 
   const room = rooms.find((item) => item.id === current) ?? null;
-  const switcher = (
-    <RoomSwitcher rooms={rooms} current={current} canCreate={canCreate} lang={lang}
-      onSelect={(roomId) => setCurrent(roomId)} onCreate={() => setSheet('create')} onSettings={() => setSheet('edit')} />
-  );
-  return <>
-    <RoomConversation key={current} roomId={current} switcher={rooms.length ? switcher : null} onViewer={setViewerId} />
+  // The open group's name on the conversation's title row, with its settings for whoever manages it.
+  const title = room ? (
+    <div className="room-title-row" data-room={room.id}>
+      <h2 className="room-title">
+        <span className="room-title-name">{roomLabel(room, lang)}</span>
+        {room.purpose ? <small className="room-title-purpose">{room.purpose}</small> : null}
+      </h2>
+      {room.canManage && !room.isDefault ? (
+        <button type="button" className="btn room-group-settings" onClick={() => setSheet('edit')} title={lang === 'en' ? 'Group settings' : '群设置'} aria-label={lang === 'en' ? 'Group settings' : '群设置'}>
+          <Icon name="settings" size={14} />
+        </button>
+      ) : null}
+    </div>
+  ) : null;
+  return <div className="room-shell">
+    <RoomList rooms={rooms} current={current} canCreate={canCreate} lang={lang} onSelect={(roomId) => setCurrent(roomId)} onCreate={() => setSheet('create')} />
+    <RoomConversation key={current} roomId={current} switcher={title} onViewer={setViewerId} />
     {sheet ? (
       <RoomGroupSheet room={sheet === 'edit' ? room : null} viewerId={viewerId} lang={lang} onClose={() => setSheet(null)}
         onSaved={(saved) => { setSheet(null); void loadRooms(saved.id); }}
         onArchived={() => { setSheet(null); void loadRooms(DEFAULT_ROOM_ID); }} />
     ) : null}
-  </>;
+  </div>;
 }
 
 function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; switcher: ReactNode; onViewer?: (userId: string | null) => void }) {
@@ -537,7 +553,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
   const [roomFiles, setRoomFiles] = useState<RoomFile[] | null>(null);
   const [maxFileBytes, setMaxFileBytes] = useState(DEFAULT_MAX_BYTES);
   const [previewFile, setPreviewFile] = useState<FileRef | null>(null);
-  const [sideTab, setSideTab] = useState<'tasks' | 'files' | 'knowledge' | 'timeline'>('tasks');
+  const [sideTab, setSideTab] = useState<'tasks' | 'members' | 'files' | 'knowledge' | 'timeline'>('tasks');
   const [dragging, setDragging] = useState(false);
   const filePicker = useRef<HTMLInputElement | null>(null);
   const lastSeq = useRef(0);
@@ -612,6 +628,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
       setOffline(false);
       setRoster(nextRoster);
       cursor.current = nextRoomCursor(incoming, cursor.current);
+      markSeen(roomId, cursor.current);
       setMessages((current) => mergeRoomMessages(current, incoming));
       setTasks((data.tasks ?? []).filter((task) => typeof task.id === 'string' && typeof task.title === 'string'));
       if (filesRes?.ok) {
@@ -1063,7 +1080,6 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
     <section className="exec-room room" aria-label={t('Agent Room 指挥室')} data-view={viewer ? (viewer.owner ? 'owner' : 'employee') : 'loading'}>
       {/* One line of header: the conversation gets the height. Workflows open as a sheet over the page. */}
       <div className="page-head room-head">
-        <h1>{t('指挥室')}</h1>
         {switcher}
         {/* The conversation's filters sit on the title row, so the conversation keeps that height. */}
         {messages.length > 0 ? (
@@ -1107,38 +1123,6 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
         ) : null}
       </> : null}
       <div className="exec-grid">
-        <aside id="room-agents" className="room-agents" aria-label={t('成员')}>
-          {floor ? (
-            <section className="room-floor" aria-label={t('正在处理')} data-floor={floor.id}>
-              <div className="room-floor-head"><span>{t('正在处理')}</span><span>{floor.since}</span></div>
-              <div className="room-floor-who">
-                <span className="room-agent-avatar is-working" aria-hidden="true">{floor.icon}</span>
-                <span><strong>{floor.name}</strong><small>{floor.what} <span className="room-dots" aria-hidden="true"><i /><i /><i /></span></small></span>
-              </div>
-            </section>
-          ) : null}
-          <h2 className="room-agents-title">{t('成员')} <span className="room-count">{employees.length + 1}</span></h2>
-          <ul>
-            <AgentRow id="super-agent" name={t('超级智能体')} role={t('派活、跟进、讲需求')} state={states.superAgent} tag={t('主持')}
-              speaking={speaking === 'super-agent'} icon={<Icon name="brain" size={18} />} />
-            {employees.map((employee) => {
-              const live = states.employees[employee.id] ?? { state: 'idle' as const, open: 0 };
-              const running = tasks.find((task) => task.employeeId === employee.id && task.status === 'running');
-              const detail = running ? [taskCode(running.id), elapsedLabel(running.promptSnapshot?.takenAt, now, lang)].filter(Boolean).join(' · ') : undefined;
-              return <AgentRow key={employee.id} id={employee.id} name={employee.name} role={employee.duty || t('数字员工')}
-                state={live.state} extra={live.open > 1 && !running ? ` ${live.open}` : undefined} detail={detail} speaking={speaking === employee.id}
-                icon={<span>{initials(employee.name)}</span>}
-                onPick={viewer ? () => startWith(`@${employee.name} `) : undefined} />;
-            })}
-          </ul>
-          {employees.length === 0 && roster ? <p className="exec-empty">{t('还没有可以指派的数字员工。')}</p> : null}
-          {viewer?.owner ? (
-            <nav className="room-agents-foot" aria-label={t('房间')}>
-              <a href="#settings?section=computers">{t('连接电脑（Link）')}</a>
-              <a href="#employees">{t('管理数字员工')}</a>
-            </nav>
-          ) : null}
-        </aside>
         <section className="panel exec-pane room-chat" aria-label={t('共享协作记录')}>
           <h2 className="sr-only">{t('共享协作记录')}</h2>
           <div
@@ -1287,6 +1271,9 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
             <button type="button" role="tab" aria-selected={sideTab === 'tasks'} data-side-tab="tasks" onClick={() => setSideTab('tasks')}>
               <h2>{t('任务')} <span className="room-count">{tasks.length}</span></h2>
             </button>
+            <button type="button" role="tab" aria-selected={sideTab === 'members'} data-side-tab="members" onClick={() => setSideTab('members')}>
+              <h2>{t('成员')} <span className="room-count">{employees.length + 1}</span></h2>
+            </button>
             <button type="button" role="tab" aria-selected={sideTab === 'files'} data-side-tab="files" onClick={() => setSideTab('files')}>
               <h2>{t('文件')} <span className="room-count">{roomFiles?.length ?? 0}</span></h2>
             </button>
@@ -1297,7 +1284,40 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
               <h2>{t('时间线')}</h2>
             </button>
           </div>
-          {sideTab === 'timeline' ? (
+          {sideTab === 'members' ? (
+        <aside id="room-agents" className="room-agents" aria-label={t('成员')}>
+              {floor ? (
+                <section className="room-floor" aria-label={t('正在处理')} data-floor={floor.id}>
+                  <div className="room-floor-head"><span>{t('正在处理')}</span><span>{floor.since}</span></div>
+                  <div className="room-floor-who">
+                    <span className="room-agent-avatar is-working" aria-hidden="true">{floor.icon}</span>
+                    <span><strong>{floor.name}</strong><small>{floor.what} <span className="room-dots" aria-hidden="true"><i /><i /><i /></span></small></span>
+                  </div>
+                </section>
+              ) : null}
+              <h2 className="room-agents-title">{t('成员')} <span className="room-count">{employees.length + 1}</span></h2>
+              <ul>
+                <AgentRow id="super-agent" name={t('超级智能体')} role={t('派活、跟进、讲需求')} state={states.superAgent} tag={t('主持')}
+                  speaking={speaking === 'super-agent'} icon={<Icon name="brain" size={18} />} />
+                {employees.map((employee) => {
+                  const live = states.employees[employee.id] ?? { state: 'idle' as const, open: 0 };
+                  const running = tasks.find((task) => task.employeeId === employee.id && task.status === 'running');
+                  const detail = running ? [taskCode(running.id), elapsedLabel(running.promptSnapshot?.takenAt, now, lang)].filter(Boolean).join(' · ') : undefined;
+                  return <AgentRow key={employee.id} id={employee.id} name={employee.name} role={employee.duty || t('数字员工')}
+                    state={live.state} extra={live.open > 1 && !running ? ` ${live.open}` : undefined} detail={detail} speaking={speaking === employee.id}
+                    icon={<span>{initials(employee.name)}</span>}
+                    onPick={viewer ? () => startWith(`@${employee.name} `) : undefined} />;
+                })}
+              </ul>
+              {employees.length === 0 && roster ? <p className="exec-empty">{t('还没有可以指派的数字员工。')}</p> : null}
+              {viewer?.owner ? (
+                <nav className="room-agents-foot" aria-label={t('房间')}>
+                  <a href="#settings?section=computers">{t('连接电脑（Link）')}</a>
+                  <a href="#employees">{t('管理数字员工')}</a>
+                </nav>
+              ) : null}
+            </aside>
+          ) : sideTab === 'timeline' ? (
             <RoomTimeline roomId={roomId} lang={lang} />
           ) : sideTab === 'knowledge' ? (
             <RoomKnowledge roomId={roomId} isCompanyRoom={roomId === DEFAULT_ROOM_ID} owner={!!viewer?.owner} viewerId={viewerId} lang={lang} />

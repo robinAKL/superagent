@@ -24,7 +24,8 @@ test('every page has the same head: title, subtitle under it (not the room), act
   test.skip(isMobile, 'desktop rule; phones stack the actions under the title');
   for (const hash of PAGES) {
     await page.goto(`/#${hash}`);
-    const head = page.locator('main .page-head').first();
+    // The command room is laid out like a chat app: its title heads the group list down the left.
+    const head = page.locator(hash === 'room' ? 'main .room-list-head' : 'main .page-head').first();
     await expect(head, `#${hash}`).toBeVisible();
     const h1 = await head.locator('h1').boundingBox();
     expect(h1, `#${hash}`).toBeTruthy();

@@ -150,3 +150,17 @@ it('groups over HTTP: create, list, post, refuse outsiders and archived groups',
   expect(refused.statusCode).toBe(409);
   await app.close();
 });
+
+it('people in a group hand work to any of its digital employees; the company room keeps each to their own', () => {
+  const room = new CommandRoom(employees);
+  const { room: group } = room.createRoom(owner, { name: '项目C', employeeIds: ['emp-dev', 'emp-ops'] }, 't');
+  // user-ops is in the group because they answer for 运营员工; they may ask 开发员工 too.
+  expect(room.roster(ops, group.id).map((employee) => employee.id).sort()).toEqual(['emp-dev', 'emp-ops']);
+  const task = post(room, group.id, ops, '@开发员工 修一下首页', 'p1').task!;
+  expect(task).toMatchObject({ employeeId: 'emp-dev', assigneeUserId: 'user-dev', createdByUserId: 'user-ops' });
+  // Not in the company room: there each person still names only their own.
+  expect(room.roster(ops, DEFAULT_ROOM_ID).map((employee) => employee.id)).toEqual(['emp-ops']);
+  expect(post(room, DEFAULT_ROOM_ID, ops, '@开发员工 修一下首页', 'p2').task).toBeNull();
+  // Someone outside the group names nobody there.
+  expect(room.roster(stranger, group.id)).toEqual([]);
+});

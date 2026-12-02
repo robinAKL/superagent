@@ -522,7 +522,9 @@ export class CommandRoom {
    */
   roster(viewer: Viewer, roomId?: string): EmployeeRef[] {
     const inRoom = roomId === undefined ? null : this.roomEmployeeIds(roomId);
-    return this.employees().filter((employee) => (isOwner(viewer) || employee.ownerUserId === viewer.userId)
+    // In a group (not the company room), its people hand work to any of its digital employees, not only their own.
+    const together = roomId !== undefined && this.sharesGroup(roomId, viewer);
+    return this.employees().filter((employee) => (isOwner(viewer) || together || employee.ownerUserId === viewer.userId)
       && (inRoom === null || inRoom.has(employee.id)));
   }
 
@@ -937,7 +939,9 @@ export class CommandRoom {
           : '这个群里还没有你可以派活的数字员工。请在群设置里把员工拉进群，再回来派活。');
     }
 
-    if (!isOwner(author) && employee.ownerUserId !== author.userId) {
+    // Their own employees anywhere; in a group, any of the group's employees (the task still goes to its owner).
+    const inThisGroup = this.sharesGroup(input.roomId, author) && this.roomEmployees(input.roomId).some((item) => item.id === employee.id);
+    if (!isOwner(author) && employee.ownerUserId !== author.userId && !inThisGroup) {
       return noTask(`@${employee.name} 不在当前身份可以指派的范围内，我不会创建这个任务。`);
     }
     // Naming an employee to greet it or ask after it ("在吗", "你在线吗", "忙吗") gets its state from Super Agent, who
@@ -1696,6 +1700,22 @@ export class CommandRoom {
     const online = this.roster(viewer, roomId).filter((employee) => employee.status === 'active');
     if (online.length === 0) return '当前没有在线的数字员工。';
     return `当前有 ${online.length} 名数字员工在线：${online.map((employee) => employee.name).join('、')}。`;
+  }
+
+  /**
+   * The newest message this person can see in a group, for the group list: where it stands (its seq, to sort by
+   * and to tell what is unread) and a one-line preview. Null when nothing is visible yet.
+   */
+  lastMessage(roomId: string, viewer: Viewer): { seq: number; author: string; preview: string } | null {
+    if (!this.canSeeRoom(roomId, viewer)) return null;
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const message = this.messages[i]!;
+      if (message.roomId !== roomId || !this.canSeeMessage(message, viewer)) continue;
+      const text = message.body.replace(/\s+/g, ' ').trim();
+      const files = message.attachments?.map((file) => file.name).join('、');
+      return { seq: message.seq, author: message.authorUserId, preview: (text || (files ? `[文件] ${files}` : '')).slice(0, 80) };
+    }
+    return null;
   }
 
   /** Whether this person may read the room (and its shared documents). */

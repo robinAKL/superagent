@@ -468,7 +468,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   const dispatch = async (task: import('./room.js').RoomTask | null) => {
     const scopes = viewer.roles.includes('owner') || viewer.roles.includes('admin') ? null : viewer.projectScopes;
     const target = req.user && task && task.tenantId === req.user.tenantId && task.createdByUserId === viewer.userId
-      && roomState.current.roster(viewer).some((employee) => employee.id === task.employeeId && employee.status !== 'paused')
+      && roomState.current.roster(viewer, task.roomId).some((employee) => employee.id === task.employeeId && employee.status !== 'paused')
       ? await resolveRoomDispatch(task, scopes)
       : undefined;
     if (task && target) task.projectId = target.projectId;
@@ -805,6 +805,8 @@ export function roomView(info: RoomInfo, viewer: Viewer) {
     // The group's folder name on its employees' computers (Link's groups\<folder>).
     folder: info.id === DEFAULT_ROOM_ID ? null : info.folder ?? info.id,
     canManage: room.canManageRoom(info.id, viewer),
+    // For the group list: the newest message this person can see (preview, and its seq for order and unread).
+    last: room.lastMessage(info.id, viewer),
   };
 }
 

@@ -10,7 +10,8 @@ test('command room defaults to English and switches system copy live', async ({ 
   expect(worker.ok()).toBe(true);
   await page.goto('/#room');
   const room = page.getByRole('region', { name: 'Command room', exact: true });
-  const interfaceCopy = room.locator('.page-head, .exec-grid, .exec-drawer');
+  // The page title and the groups sit in the group list down the left (chat-app layout); the rest is the open group.
+  const interfaceCopy = page.locator('.room-list-head, .room-list-search').or(room.locator('.page-head, .exec-grid, .exec-drawer'));
   // Agent confirmations (in the task column) carry user data written by other specs; they are not interface copy.
   const expectEnglishCopy = () => expect.poll(() => interfaceCopy.evaluateAll((sections) => sections.map((live) => {
     const section = live.cloneNode(true) as Element;
@@ -21,7 +22,7 @@ test('command room defaults to English and switches system copy live', async ({ 
     ...Array.from(section.querySelectorAll('[aria-label], [placeholder]'), (element) =>
       [element.getAttribute('aria-label'), element.getAttribute('placeholder')].join(' ')),
   ].join(' ')).join(' '))).not.toMatch(/\p{Script=Han}/u);
-  await expect(room.getByRole('heading', { name: 'Command room' })).toBeVisible();
+  await expect(page.locator('.room-list').getByRole('heading', { name: 'Command room', level: 1 })).toBeVisible();
   // Agent confirmations appear only while an agent is waiting (prototype); other specs may leave some behind.
   await expect(room.getByRole('heading', { name: 'Conversation' })).toBeVisible();
   await expect(room.getByRole('heading', { name: 'Tasks' })).toBeVisible();
