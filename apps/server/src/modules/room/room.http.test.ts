@@ -5,7 +5,7 @@ import Fastify from 'fastify';
 import { beforeEach, expect, it } from 'vitest';
 import { bindRoomBrain, bindRoomStore, createCommandRoom, hydrateRoom, loadRoom, reloadRoom, roomModule, roomState, saveRoom } from './index.js';
 import type { EmployeeRef } from './room.js';
-import { LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL, LOAD_MESSAGES_SQL, LOAD_TASKS_SQL, UPSERT_MEMBER_SQL, UPSERT_MESSAGE_SQL, UPSERT_TASK_SQL } from './sql.js';
+import { LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL, LOAD_MESSAGES_SQL, LOAD_ROOMS_SQL, LOAD_TASKS_SQL, UPSERT_MEMBER_SQL, UPSERT_ROOM_SQL, UPSERT_MESSAGE_SQL, UPSERT_TASK_SQL } from './sql.js';
 
 const EMPLOYEES: EmployeeRef[] = [
   { id: 'emp-sales', name: '销售员工', ownerUserId: 'user-sales', status: 'active' },
@@ -373,6 +373,7 @@ function memoryRoomDb() {
   const messages: StoredMessage[] = [];
   const tasks: StoredTask[] = [];
   const members: Array<{ tenant_id: string; room_id: string; user_id: string }> = [];
+  const rooms: Array<Record<string, unknown> & { tenant_id: string; id: string }> = [];
   return {
     async query<T>(sql: string, params: readonly unknown[]): Promise<{ rows: T[] }> {
       if (sql === UPSERT_MESSAGE_SQL) {
@@ -417,7 +418,20 @@ function memoryRoomDb() {
         if (!members.some((item) => item.tenant_id === tenantId && item.room_id === roomId && item.user_id === userId)) members.push({ tenant_id: tenantId, room_id: roomId, user_id: userId });
         return { rows: [] };
       }
-      if (sql === LOAD_ROOM_TENANTS_SQL) return { rows: [...new Set([...messages, ...tasks, ...members].map((row) => row.tenant_id))].map((tenant_id) => ({ tenant_id })) as T[] };
+      if (sql === UPSERT_ROOM_SQL) {
+        const row = {
+          tenant_id: String(params[0]), id: String(params[1]), name: String(params[2]), purpose: String(params[3]),
+          employee_ids: params[4] == null ? null : JSON.parse(String(params[4])) as string[],
+          member_user_ids: JSON.parse(String(params[5])) as string[],
+          created_by: String(params[6]), created_at: String(params[7]), archived_at: params[8] == null ? null : String(params[8]),
+        };
+        const existing = rooms.findIndex((item) => item.tenant_id === row.tenant_id && item.id === row.id);
+        if (existing >= 0) rooms[existing] = { ...row, created_by: rooms[existing]!.created_by, created_at: rooms[existing]!.created_at };
+        else rooms.push(row);
+        return { rows: [] };
+      }
+      if (sql === LOAD_ROOMS_SQL) return { rows: rooms.filter((row) => row.tenant_id === params[0]) as unknown as T[] };
+      if (sql === LOAD_ROOM_TENANTS_SQL) return { rows: [...new Set([...messages, ...tasks, ...members, ...rooms].map((row) => row.tenant_id))].map((tenant_id) => ({ tenant_id })) as T[] };
       if (sql === LOAD_MESSAGES_SQL) return { rows: messages.filter((row) => row.tenant_id === params[0]).sort((a, b) => a.seq - b.seq) as T[] };
       if (sql === LOAD_TASKS_SQL) return { rows: tasks.filter((row) => row.tenant_id === params[0]) as T[] };
       if (sql === LOAD_MEMBERS_SQL) return { rows: members.filter((row) => row.tenant_id === params[0]) as T[] };

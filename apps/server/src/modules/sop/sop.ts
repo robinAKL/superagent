@@ -1,5 +1,5 @@
 import { OutcomeUnknownError, ToolGateway, payloadHash } from '../gateway/gateway.js';
-import { CommandRoom } from '../room/room.js';
+import { CommandRoom, DEFAULT_ROOM_ID } from '../room/room.js';
 import { localStamp, zonedTimeToUtc, type LocalDateTime } from './zoned-time.js';
 
 export const PUBLISH_GATES = [
@@ -428,7 +428,7 @@ function runGates(definition: SopDefinition): GateReport {
     { id: 'emp', name: '销售员工', ownerUserId: 'u', status: 'offline' },
   ]);
   const offlineTask = offlineRoom.post({
-    roomId: 'r', tenantId: 't', authorUserId: 'owner', body: '@销售员工 整理询价草稿', clientMessageId: 'offline',
+    roomId: DEFAULT_ROOM_ID, tenantId: 't', authorUserId: 'owner', body: '@销售员工 整理询价草稿', clientMessageId: 'offline',
   }).task;
   gates.employee_offline = {
     ok: offlineTask?.status === 'waiting' && offlineTask.waitingReason === '等待连接',

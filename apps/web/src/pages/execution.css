@@ -589,3 +589,33 @@
    otherwise escapes the list's clipping and stretches the whole page. */
 .room .exec-scroll, .room .room-task-list, .room .exec-drawer, .room .room-agents, .room .outcome-message-card { position: relative; }
 .room .room-chip-action[data-attach] { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Groups: the open group sits beside the room title; the others open as a short list under it. */
+.room-groups { position: relative; display: inline-flex; align-items: center; gap: var(--space-2xs); flex: none; }
+.room-group-current { display: inline-flex; align-items: center; gap: 6px; min-height: var(--control); max-width: 260px; padding: 0 var(--space-sm);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-sm); background: var(--color-paper); color: var(--color-ink); font: inherit; font-weight: 600; cursor: pointer; }
+.room-group-current:hover, .room-group-current[aria-expanded="true"] { border-color: var(--color-accent); }
+.room-group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-group-hash { color: var(--color-accent); font-weight: 700; }
+.room-group-caret { color: var(--color-muted); font-size: 11px; }
+.room-group-settings { display: inline-grid; place-items: center; padding: 0; width: var(--control); }
+.room-group-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 45; width: 300px; max-height: 60vh; overflow-y: auto;
+  padding: var(--space-2xs); background: var(--color-paper-2); border: 1px solid var(--color-rule); border-radius: var(--radius); box-shadow: 0 12px 32px var(--color-shadow); }
+.room-group-menu ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.room-group-menu li button, .room-group-new { display: grid; grid-template-columns: auto 1fr; column-gap: 6px; width: 100%; padding: var(--space-xs) var(--space-sm);
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-ink); font: inherit; text-align: left; cursor: pointer; }
+.room-group-menu li button small { grid-column: 2; color: var(--color-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-group-menu li button:hover, .room-group-new:hover { background: var(--color-well); }
+.room-group-menu li[aria-selected="true"] button { background: var(--color-well); }
+.room-group-menu li[aria-selected="true"] .room-group-option-name { color: var(--color-accent); font-weight: 600; }
+.room-group-new { margin-top: var(--space-2xs); border-top: 1px solid var(--color-soft-rule); border-radius: 0 0 var(--radius-sm) var(--radius-sm); color: var(--color-accent); }
+.room-group-sheet h2 { margin: 0 0 var(--space-md); padding-right: 48px; }
+.room-group-sheet textarea { width: 100%; }
+.room-group-pick { display: grid; gap: var(--space-2xs); margin: 0; padding: var(--space-sm); border: 1px solid var(--color-soft-rule); border-radius: var(--radius-sm); }
+.room-group-pick legend { padding: 0 var(--space-2xs); font-size: 14px; color: var(--color-muted); }
+.room-group-check { display: flex; align-items: baseline; gap: var(--space-xs); padding: 4px 0; cursor: pointer; }
+.room-group-check input { min-height: 0; }
+.room-group-check small { color: var(--color-muted); font-size: 12px; }
+.room-group-check.is-locked { cursor: default; opacity: .75; }
+.room-group-actions { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
+@media (max-width: 800px) { .room-group-current { max-width: 160px; } .room-group-menu { width: min(300px, 90vw); } }

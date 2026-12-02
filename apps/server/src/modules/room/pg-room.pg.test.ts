@@ -45,6 +45,19 @@ CREATE TABLE "${SCHEMA}".room_members (
   user_id text NOT NULL,
   PRIMARY KEY (tenant_id, room_id, user_id)
 );
+ALTER TABLE "${SCHEMA}".room_messages ADD COLUMN attachments jsonb NOT NULL DEFAULT '[]'::jsonb;
+CREATE TABLE "${SCHEMA}".rooms (
+  tenant_id text NOT NULL,
+  id text NOT NULL,
+  name text NOT NULL,
+  purpose text NOT NULL DEFAULT '',
+  employee_ids jsonb,
+  member_user_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  archived_at timestamptz,
+  PRIMARY KEY (tenant_id, id)
+);
 `;
 
 const employees: EmployeeRef[] = [

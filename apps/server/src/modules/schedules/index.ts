@@ -2,12 +2,13 @@ import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import { runAsTenant } from '../../tenancy.js';
 import type { UserContext } from '@superagent/shared';
 import { flushRoom, roomState } from '../room/index.js';
+import { DEFAULT_ROOM_ID } from '../room/room.js';
 import { queueRoomDispatch, resolveRoomDispatch } from '../workers/index.js';
 import { describeRule, type Occurrence } from './rule.js';
 import { MemoryScheduleStore, ScheduleError, ScheduleService, isManager, type EmployeeInfo, type Schedule, type ScheduleStore, type SuggestedSchedule } from './schedules.js';
 
 /** The command room Super Agent posts scheduled starts in (the web app's single room). */
-export const SCHEDULE_ROOM_ID = 'room-1';
+export const SCHEDULE_ROOM_ID = DEFAULT_ROOM_ID;
 
 export const schedulesState = { current: new ScheduleService(new MemoryScheduleStore()) };
 export function bindScheduleStore(store: ScheduleStore, now?: () => number): void {

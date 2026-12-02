@@ -44,7 +44,7 @@ export async function readSetupState(): Promise<Record<StepId, boolean> | null> 
     json<{ items?: { confirmed: boolean }[]; analyses?: { status: string }[] }>('/api/v1/knowledge/overview'),
     json<{ confirmation?: unknown }>('/api/v1/knowledge/organization'),
     json<{ workers?: { revokedAt: number | null; capabilities?: { roomAssignments?: unknown[] } }[] }>('/api/v1/workers'),
-    json<{ tasks?: { status: string }[] }>('/api/v1/room/tasks?roomId=room-1'),
+    json<{ tasks?: { status: string }[] }>('/api/v1/room/tasks'),
   ]);
   if (!llm || !company || !overview || !organization || !workers || !tasks) return null;
   return {

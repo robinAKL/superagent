@@ -143,6 +143,56 @@ export interface RoomSnapshot {
   messages: RoomMessage[];
   tasks: RoomTask[];
   members: Array<{ roomId: string; userIds: string[] }>;
+  /** The company's groups (rooms). Snapshots from before groups have none: the company room is always there. */
+  rooms?: RoomInfo[];
+}
+
+/** The company room every company has: everyone and every digital employee is in it. */
+export const DEFAULT_ROOM_ID = 'room-1';
+export const DEFAULT_ROOM_NAME = '公司总群';
+const MAX_ROOM_NAME = 40;
+const MAX_ROOM_PURPOSE = 500;
+const MAX_ROOM_PEOPLE = 200;
+
+/**
+ * A group: a conversation for one project or one line of work, with its own digital employees and people, and its
+ * own Super Agent (the same brain, reading only this group's board). The company room lists no employees: all of
+ * them are in it.
+ */
+export interface RoomInfo {
+  id: string;
+  name: string;
+  purpose: string;
+  /** The digital employees in this group. Null: every employee (the company room). */
+  employeeIds: string[] | null;
+  createdByUserId: string;
+  createdAt: string;
+  archivedAt: string | null;
+}
+
+/** What a person sends to start or change a group. Every field is checked by CommandRoom. */
+export interface RoomInput {
+  name?: unknown;
+  purpose?: unknown;
+  employeeIds?: unknown;
+  memberUserIds?: unknown;
+}
+
+function defaultRoom(at: string): RoomInfo {
+  return { id: DEFAULT_ROOM_ID, name: DEFAULT_ROOM_NAME, purpose: '', employeeIds: null, createdByUserId: 'super-agent', createdAt: at, archivedAt: null };
+}
+
+function copyRoom(room: RoomInfo): RoomInfo {
+  return { ...room, employeeIds: room.employeeIds ? [...room.employeeIds] : null };
+}
+
+/** A list of ids from a request; undefined when the field was left out. */
+function idList(value: unknown, max: number): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) throw new Error('invalid_room');
+  const ids = [...new Set((value as string[]).map((item) => item.trim()).filter(Boolean))];
+  if (ids.length > max || ids.some((id) => id.length > 128)) throw new Error('invalid_room');
+  return ids;
 }
 
 export interface PostInput {
@@ -294,12 +344,14 @@ export class CommandRoom {
   /** Messages Super Agent is still reading, with what they were posted with. Process-local: a restart drops them. */
   private readonly deferred = new Map<string, PostInput>();
   private readonly members = new Map<string, Set<string>>();
+  private readonly rooms = new Map<string, RoomInfo>();
   private readonly source: EmployeeSource;
   private readonly now: () => Date;
 
   constructor(employees: EmployeeSource, now: () => Date = () => new Date()) {
     this.source = employees;
     this.now = now;
+    this.rooms.set(DEFAULT_ROOM_ID, defaultRoom(new Date(0).toISOString()));
   }
 
   private employees(): EmployeeRef[] {
@@ -316,6 +368,7 @@ export class CommandRoom {
       })),
       tasks: this.tasks.map((task) => withDefaults(task)),
       members: [...this.members.entries()].map(([roomId, userIds]) => ({ roomId, userIds: [...userIds] })),
+      rooms: [...this.rooms.values()].map(copyRoom),
     };
   }
 
@@ -332,6 +385,18 @@ export class CommandRoom {
     }
     for (const task of saved.tasks) room.tasks.push(withDefaults(task));
     for (const member of saved.members) room.members.set(member.roomId, new Set(member.userIds));
+    for (const info of saved.rooms ?? []) {
+      room.rooms.set(info.id, {
+        id: info.id,
+        name: info.name,
+        purpose: info.purpose ?? '',
+        // The company room always has every employee, whatever an old row says.
+        employeeIds: info.id === DEFAULT_ROOM_ID ? null : [...(info.employeeIds ?? [])],
+        createdByUserId: info.createdByUserId ?? '',
+        createdAt: info.createdAt ?? new Date(0).toISOString(),
+        archivedAt: info.id === DEFAULT_ROOM_ID ? null : info.archivedAt ?? null,
+      });
+    }
     return room;
   }
 
@@ -341,9 +406,150 @@ export class CommandRoom {
     this.members.set(roomId, set);
   }
 
-  /** The digital employees this person may name: an owner sees all, anyone else only the ones they answer for. */
-  roster(viewer: Viewer): EmployeeRef[] {
-    return this.employees().filter((employee) => isOwner(viewer) || employee.ownerUserId === viewer.userId);
+  /**
+   * The digital employees this person may name: an owner sees all, anyone else only the ones they answer for. With a
+   * room, only the employees in that group.
+   */
+  roster(viewer: Viewer, roomId?: string): EmployeeRef[] {
+    const inRoom = roomId === undefined ? null : this.roomEmployeeIds(roomId);
+    return this.employees().filter((employee) => (isOwner(viewer) || employee.ownerUserId === viewer.userId)
+      && (inRoom === null || inRoom.has(employee.id)));
+  }
+
+  /** The employee ids in a group; null means every employee (the company room). An unknown room has none. */
+  private roomEmployeeIds(roomId: string): Set<string> | null {
+    const room = this.rooms.get(roomId);
+    if (!room) return new Set();
+    return room.employeeIds === null ? null : new Set(room.employeeIds);
+  }
+
+  /** The digital employees in a group, whoever is looking (for its Super Agent and its member list). */
+  roomEmployees(roomId: string): EmployeeRef[] {
+    const inRoom = this.roomEmployeeIds(roomId);
+    return this.employees().filter((employee) => inRoom === null || inRoom.has(employee.id));
+  }
+
+  /** One group as it is stored, or null when there is no such group. */
+  roomInfo(roomId: string): RoomInfo | null {
+    const room = this.rooms.get(roomId);
+    return room ? copyRoom(room) : null;
+  }
+
+  /** Whether people can post in this group: it exists and is not archived. */
+  isOpenRoom(roomId: string): boolean {
+    const room = this.rooms.get(roomId);
+    return Boolean(room && !room.archivedAt);
+  }
+
+  /** The people added to a group by hand (whoever answers for one of its employees is in it as well). */
+  roomMembers(roomId: string): string[] {
+    return [...(this.members.get(roomId) ?? [])];
+  }
+
+  /** The groups this person is in: the company room first, then the newest. Archived groups are left out. */
+  listRooms(viewer: Viewer): RoomInfo[] {
+    return [...this.rooms.values()]
+      .filter((room) => !room.archivedAt && this.canSeeRoom(room.id, viewer))
+      .sort((a, b) => (a.id === DEFAULT_ROOM_ID ? -1 : b.id === DEFAULT_ROOM_ID ? 1 : b.createdAt.localeCompare(a.createdAt)))
+      .map(copyRoom);
+  }
+
+  /** An owner, or someone who answers for at least one digital employee, may start a group. */
+  canCreateRoom(viewer: Viewer): boolean {
+    return isOwner(viewer) || this.employees().some((employee) => employee.ownerUserId === viewer.userId);
+  }
+
+  /** An owner, or whoever started the group. The company room is the owners' alone. */
+  canManageRoom(roomId: string, viewer: Viewer): boolean {
+    const room = this.rooms.get(roomId);
+    if (!room || room.archivedAt) return false;
+    return isOwner(viewer) || (room.id !== DEFAULT_ROOM_ID && room.createdByUserId === viewer.userId);
+  }
+
+  /**
+   * Starts a group for one project or one line of work. Its creator is in it; anyone who is not an owner may only put
+   * in digital employees they answer for. Super Agent opens the conversation with what the group is for.
+   */
+  createRoom(viewer: Viewer, input: RoomInput, tenantId: string): { room: RoomInfo; message: RoomMessage } {
+    if (!this.canCreateRoom(viewer)) throw new Error('forbidden');
+    const name = this.roomName(input.name);
+    const purpose = this.roomPurpose(input.purpose) ?? '';
+    const employeeIds = this.checkedEmployees(viewer, idList(input.employeeIds, MAX_ROOM_PEOPLE) ?? [], []);
+    const members = idList(input.memberUserIds, MAX_ROOM_PEOPLE) ?? [];
+    let n = this.rooms.size + 1;
+    while (this.rooms.has(`room-${n}`)) n++;
+    const room: RoomInfo = {
+      id: `room-${n}`, name, purpose, employeeIds, createdByUserId: viewer.userId, createdAt: this.now().toISOString(), archivedAt: null,
+    };
+    this.rooms.set(room.id, room);
+    this.members.set(room.id, new Set([viewer.userId, ...members]));
+    const names = employeeIds.map((id) => this.employees().find((employee) => employee.id === id)?.name).filter(Boolean).map((item) => `@${item}`);
+    const message = this.push({
+      roomId: room.id, tenantId, authorUserId: 'super-agent',
+      body: `群「${name}」已建好。${purpose ? `这个群负责：${purpose}\n` : ''}`
+        + (names.length ? `群里的数字员工：${names.join('、')}。` : '群里还没有数字员工，可以在群设置里添加。')
+        + '\n我是这个群的 Super Agent：负责把需求讲清楚、拆成任务派给合适的员工，盯进度、到点提醒。具体的活由员工在自己的电脑上做。',
+      clientMessageId: `room-created:${room.id}`, mentions: employeeIds, taskIds: [], kind: 'reply',
+    });
+    return { room: copyRoom(room), message };
+  }
+
+  /**
+   * Renames a group, changes what it is for, or who is in it. Someone who is not an owner adds and removes only the
+   * digital employees they answer for; the others stay. The company room keeps every employee and everyone.
+   */
+  updateRoom(viewer: Viewer, roomId: string, input: RoomInput): RoomInfo {
+    const room = this.rooms.get(roomId);
+    if (!room || !this.canSeeRoom(roomId, viewer)) throw new Error('room_not_found');
+    if (!this.canManageRoom(roomId, viewer)) throw new Error('forbidden');
+    const name = input.name === undefined ? null : this.roomName(input.name);
+    const purpose = this.roomPurpose(input.purpose);
+    const employeeIds = room.id === DEFAULT_ROOM_ID ? undefined : idList(input.employeeIds, MAX_ROOM_PEOPLE);
+    const members = room.id === DEFAULT_ROOM_ID ? undefined : idList(input.memberUserIds, MAX_ROOM_PEOPLE);
+    const checked = employeeIds ? this.checkedEmployees(viewer, employeeIds, room.employeeIds ?? []) : null;
+    // Everything is checked before anything changes.
+    if (name !== null) room.name = name;
+    if (purpose !== null) room.purpose = purpose;
+    if (checked) room.employeeIds = checked;
+    // Whoever started the group stays in it.
+    if (members) this.members.set(room.id, new Set([room.createdByUserId, ...members]));
+    return copyRoom(room);
+  }
+
+  /** Closes a group: it leaves everyone's list and takes no new messages. Its history and tasks are kept. */
+  archiveRoom(viewer: Viewer, roomId: string): RoomInfo {
+    const room = this.rooms.get(roomId);
+    if (!room || !this.canSeeRoom(roomId, viewer)) throw new Error('room_not_found');
+    if (roomId === DEFAULT_ROOM_ID) throw new Error('default_room');
+    if (!this.canManageRoom(roomId, viewer)) throw new Error('forbidden');
+    room.archivedAt = this.now().toISOString();
+    return copyRoom(room);
+  }
+
+  private roomName(value: unknown): string {
+    const name = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+    if (!name || name.length > MAX_ROOM_NAME) throw new Error('invalid_room');
+    return name;
+  }
+
+  private roomPurpose(value: unknown): string | null {
+    if (value === undefined) return null;
+    if (typeof value !== 'string' || value.trim().length > MAX_ROOM_PURPOSE) throw new Error('invalid_room');
+    return value.trim();
+  }
+
+  /**
+   * The employees a group will have. Each must exist. Someone who is not an owner changes only the ones they answer
+   * for: the others in `previous` stay, and naming someone else's employee is refused.
+   */
+  private checkedEmployees(viewer: Viewer, wanted: string[], previous: string[]): string[] {
+    const all = this.employees();
+    if (wanted.some((id) => !all.some((employee) => employee.id === id))) throw new Error('employee_not_found');
+    if (isOwner(viewer)) return wanted;
+    const mine = new Set(all.filter((employee) => employee.ownerUserId === viewer.userId).map((employee) => employee.id));
+    if (wanted.some((id) => !mine.has(id) && !previous.includes(id))) throw new Error('forbidden');
+    const kept = previous.filter((id) => !mine.has(id));
+    return [...new Set([...kept, ...wanted])];
   }
 
   hasOpenWork(employeeId: string): boolean {
@@ -385,7 +591,7 @@ export class CommandRoom {
       roles: input.authorRoles && input.authorRoles.length > 0 ? input.authorRoles : ['owner'],
       projectScopes: input.authorProjectScopes ?? [],
     };
-    const { mentions, work: named } = this.resolveMentions(input.body);
+    const { mentions, work: named } = this.resolveMentions(input.body, input.roomId);
     const original = input.followupTo ? this.tasks.find((item) => item.id === input.followupTo) ?? null : null;
     const originalVisible = original !== null && original.roomId === input.roomId && this.canSeeTask(original, author);
     const message = this.push({
@@ -426,7 +632,7 @@ export class CommandRoom {
       roles: input.authorRoles && input.authorRoles.length > 0 ? input.authorRoles : ['owner'],
       projectScopes: input.authorProjectScopes ?? [],
     };
-    const { mentions, work: named } = this.resolveMentions(input.body);
+    const { mentions, work: named } = this.resolveMentions(input.body, input.roomId);
     const original = input.followupTo ? this.tasks.find((item) => item.id === input.followupTo) ?? null : null;
     const originalVisible = original !== null && original.roomId === input.roomId && this.canSeeTask(original, author);
     const say = (body: string, link: { mentions?: string[]; taskIds?: string[] } = {}) => this.push({
@@ -447,7 +653,7 @@ export class CommandRoom {
     // the work it carries is the task, never the note.
     const understood = (input.systemWork && !original) || (!mentions.length && !original) ? input.understood ?? null : null;
     const routed = understood && 'employeeId' in understood
-      ? this.roster(author).find((item) => item.id === understood.employeeId) ?? null
+      ? this.roster(author, input.roomId).find((item) => item.id === understood.employeeId) ?? null
       : null;
     const employee = (input.systemWork && routed) || mentions[0] || (original ? this.employees().find((item) => item.id === original.employeeId) ?? null : routed);
     const work = routed && understood && 'work' in understood && understood.work.trim() ? understood.work.trim() : named;
@@ -460,13 +666,15 @@ export class CommandRoom {
       if (isGreeting(body)) return noTask('你好。需要派活时直接 @数字员工，并说清楚要做的事。');
       const small = smallTalkReply(body);
       if (small) return noTask(small);
-      if (asksAvailability(body)) return noTask(this.availability(author));
+      if (asksAvailability(body)) return noTask(this.availability(author, input.roomId));
       if (understood && 'answer' in understood && understood.answer.trim()) return noTask(understood.answer.trim());
       if (isExternalAction(body)) return noTask('这是对外动作。请先补充具体对象（收件人或单号）、内容和依据，再 @数字员工，我才会建任务。');
-      const names = this.roster(author).filter((item) => item.status !== 'paused').slice(0, 3).map((item) => `@${item.name}`);
+      const names = this.roster(author, input.roomId).filter((item) => item.status !== 'paused').slice(0, 3).map((item) => `@${item.name}`);
       return noTask(names.length
         ? `我还没读懂要交给谁。要派活请点名一位数字员工，例如 ${names.join('、')}，再说要做的事。`
-        : '现在没有可以派活的数字员工。先到「数字员工」添加一位，再回来派活。');
+        : input.roomId === DEFAULT_ROOM_ID
+          ? '现在没有可以派活的数字员工。先到「数字员工」添加一位，再回来派活。'
+          : '这个群里还没有你可以派活的数字员工。请在群设置里把员工拉进群，再回来派活。');
     }
 
     if (!isOwner(author) && employee.ownerUserId !== author.userId) {
@@ -1189,8 +1397,8 @@ export class CommandRoom {
     return `@${employee.name} ${where}${parts.length ? '，' + parts.join('；') : ''}。${next}`;
   }
 
-  private availability(viewer: Viewer): string {
-    const online = this.roster(viewer).filter((employee) => employee.status === 'active');
+  private availability(viewer: Viewer, roomId?: string): string {
+    const online = this.roster(viewer, roomId).filter((employee) => employee.status === 'active');
     if (online.length === 0) return '当前没有在线的数字员工。';
     return `当前有 ${online.length} 名数字员工在线：${online.map((employee) => employee.name).join('、')}。`;
   }
@@ -1206,14 +1414,31 @@ export class CommandRoom {
   }
 
   private canSeeRoom(roomId: string, viewer: Viewer): boolean {
+    const room = this.rooms.get(roomId);
+    if (!room) return false;
     if (isOwner(viewer)) return true;
+    if (room.archivedAt) return false;
+    return this.inGroup(roomId, viewer);
+  }
+
+  /** In a group: added by hand, or answering for one of its digital employees (the company room has all of them). */
+  private inGroup(roomId: string, viewer: Viewer): boolean {
     if (this.members.get(roomId)?.has(viewer.userId)) return true;
-    // Whoever answers for a digital employee follows that employee's work here.
-    return roomId === 'room-1' && this.employees().some((employee) => employee.ownerUserId === viewer.userId);
+    const inRoom = this.roomEmployeeIds(roomId);
+    return this.employees().some((employee) => employee.ownerUserId === viewer.userId && (inRoom === null || inRoom.has(employee.id)));
+  }
+
+  /**
+   * In a group other than the company room, its people read the whole conversation and board, not only their own
+   * work: that is what the group is for. The company room keeps each person to their own work.
+   */
+  private sharesGroup(roomId: string, viewer: Viewer): boolean {
+    const room = this.rooms.get(roomId);
+    return Boolean(room && room.id !== DEFAULT_ROOM_ID && !room.archivedAt && this.inGroup(roomId, viewer));
   }
 
   private canSeeTask(task: RoomTask, viewer: Viewer): boolean {
-    if (!isOwner(viewer) && task.assigneeUserId !== viewer.userId && task.createdByUserId !== viewer.userId) return false;
+    if (!isOwner(viewer) && task.assigneeUserId !== viewer.userId && task.createdByUserId !== viewer.userId && !this.sharesGroup(task.roomId, viewer)) return false;
     if (viewer.projectScopes.length > 0 && task.projectId && !viewer.projectScopes.includes(task.projectId)) return false;
     return true;
   }
@@ -1225,6 +1450,7 @@ export class CommandRoom {
   private canSeeMessage(message: RoomMessage, viewer: Viewer): boolean {
     if (isOwner(viewer)) return true;
     if (message.authorUserId === viewer.userId) return true;
+    if (this.sharesGroup(message.roomId, viewer)) return true;
     if (message.taskIds.length > 0) {
       return message.taskIds.some((id) => {
         const task = this.tasks.find((item) => item.id === id);
@@ -1272,16 +1498,17 @@ export class CommandRoom {
   }
 
   /** Whether a message names a digital employee with @, so the room can skip reading it with the model. */
-  namesEmployee(body: string): boolean {
-    return this.resolveMentions(body).mentions.length > 0;
+  namesEmployee(body: string, roomId?: string): boolean {
+    return this.resolveMentions(body, roomId).mentions.length > 0;
   }
 
   hasClientMessage(roomId: string, clientMessageId: string): boolean {
     return this.byClientId.has(`${roomId}:${clientMessageId}`);
   }
 
-  private resolveMentions(body: string): { mentions: EmployeeRef[]; work: string } {
-    const aliases = this.employees().flatMap(employee => [employee.name, employee.id]
+  /** @Name or @id of a digital employee in this group (any employee when no group is given). */
+  private resolveMentions(body: string, roomId?: string): { mentions: EmployeeRef[]; work: string } {
+    const aliases = (roomId === undefined ? this.employees() : this.roomEmployees(roomId)).flatMap(employee => [employee.name, employee.id]
       .filter(Boolean).map(alias => ({ alias, employee }))).sort((a, b) => b.alias.length - a.alias.length);
     const mentions = new Map<string, EmployeeRef>();
     let cursor = 0;
