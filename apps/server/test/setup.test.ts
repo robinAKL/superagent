@@ -224,3 +224,25 @@ it('asks a reasoning model to think less only when the caller wants it quick, an
   await ask('gpt-4o', 'low');
   expect(bodies.map((body) => body.reasoning_effort)).toEqual(['low', undefined, undefined]);
 });
+
+it('talks to Vercel AI Gateway the OpenAI way, with its own address, max_tokens and only language models listed', async () => {
+  const calls: { url: string; auth: string | null; body: Record<string, unknown> | null }[] = [];
+  const fetchFn: FetchLike = async (url, init) => {
+    calls.push({ url: String(url), auth: new Headers(init?.headers).get('authorization'), body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (String(url).endsWith('/models')) {
+      return Response.json({ data: [{ id: 'anthropic/claude-sonnet-5.5', type: 'language' }, { id: 'openai/text-embedding-3-small', type: 'embedding' }] });
+    }
+    return Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 1 } });
+  };
+  const provider = createProvider({ provider: 'vercel-gateway', apiKey: 'vck_test' }, fetchFn);
+  const reply = await provider.chat({ model: 'anthropic/claude-sonnet-5.5', maxOutputTokens: 50, messages: [{ role: 'user', content: 'hi' }], effort: 'low' });
+  expect(reply.text).toBe('ok');
+  expect(calls[0]).toMatchObject({ url: 'https://ai-gateway.vercel.sh/v1/chat/completions', auth: 'Bearer vck_test' });
+  expect(calls[0]!.body).toMatchObject({ model: 'anthropic/claude-sonnet-5.5', max_tokens: 50 });
+  expect(calls[0]!.body).not.toHaveProperty('max_completion_tokens');
+  expect(calls[0]!.body).not.toHaveProperty('reasoning_effort');
+  // An OpenAI reasoning model through the gateway still gets the effort.
+  await provider.chat({ model: 'openai/gpt-5-mini', maxOutputTokens: 50, messages: [{ role: 'user', content: 'hi' }], effort: 'low' });
+  expect(calls[1]!.body).toMatchObject({ reasoning_effort: 'low' });
+  expect((await provider.listModels()).map((m) => m.id)).toEqual(['anthropic/claude-sonnet-5.5']);
+});

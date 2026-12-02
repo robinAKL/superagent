@@ -36,7 +36,8 @@ const TEXT = {
     archControl: 'Control plane', archControlBody: 'Tasks, leases and audit stay in the server. Agents are started only when there is work.',
     archWorker: 'Workers', archWorkerBody: 'A worker identity can be reachable without a model occupying a seat. Unconnected roles never appear online.',
     connection: 'Model connection', budget: 'Monthly usage cap',
-    providerAnthropic: 'Anthropic (Claude)', providerOpenai: 'OpenAI (GPT)', providerAzure: 'Azure OpenAI',
+    providerAnthropic: 'Anthropic (Claude)', providerOpenai: 'OpenAI (GPT)', providerAzure: 'Azure OpenAI', providerVercel: 'Vercel AI Gateway',
+    gatewayModelHint: 'Name the maker first, as the gateway lists it: anthropic/claude-sonnet-5.5, openai/gpt-5.',
     statusUnconfigured: 'Not configured', statusConfigured: 'Configured', statusRevoked: 'Revoked', statusKeyInvalid: 'Key invalid',
     status: 'Status: ', loading: 'Loading…', statusUnavailable: 'Could not load model settings.',
     primaryModelIs: ' · Primary model {model}', economyModelIs: ' · Economy model {model}',
@@ -87,7 +88,8 @@ const TEXT = {
     archControl: '控制面', archControlBody: '任务、租约和审计留在服务端。有任务时才拉起 agent。',
     archWorker: 'Worker', archWorkerBody: '身份可达不必占模型座位。未连接的岗位不会显示在线。',
     connection: '模型连接', budget: '月度用量上限',
-    providerAnthropic: 'Anthropic（Claude）', providerOpenai: 'OpenAI（GPT）', providerAzure: 'Azure OpenAI',
+    providerAnthropic: 'Anthropic（Claude）', providerOpenai: 'OpenAI（GPT）', providerAzure: 'Azure OpenAI', providerVercel: 'Vercel AI Gateway',
+    gatewayModelHint: '模型 ID 要带厂商前缀，和网关列表一致：anthropic/claude-sonnet-5.5、openai/gpt-5。',
     statusUnconfigured: '未配置', statusConfigured: '已配置', statusRevoked: '已撤销', statusKeyInvalid: 'Key 失效',
     status: '状态：', loading: '读取中…', statusUnavailable: '无法读取模型设置。',
     primaryModelIs: ' · 主模型 {model}', economyModelIs: ' · 经济模型 {model}',
@@ -133,6 +135,7 @@ const PROVIDERS: { id: string; label: Key }[] = [
   { id: 'anthropic', label: 'providerAnthropic' },
   { id: 'openai', label: 'providerOpenai' },
   { id: 'azure-openai', label: 'providerAzure' },
+  { id: 'vercel-gateway', label: 'providerVercel' },
 ];
 const STATUS: Record<string, Key> = { unconfigured: 'statusUnconfigured', configured: 'statusConfigured', revoked: 'statusRevoked', key_invalid: 'statusKeyInvalid' };
 const AUTH_ERROR: Record<string, Key> = { invalid_key: 'invalidKey', quota: 'quota', network: 'network' };
@@ -369,7 +372,9 @@ export function SetupPage() {
             <select value={provider} onChange={e => change('provider', e.target.value)}>{PROVIDERS.map(p => <option key={p.id} value={p.id}>{t(p.label)}</option>)}</select>
           </label>
           <label className="field"><span>{t(isAzure ? 'deploymentName' : 'modelId')}</span>
-            <input value={probeModel} onChange={e => change('probeModel', e.target.value)} required />
+            <input value={probeModel} onChange={e => change('probeModel', e.target.value)} required
+              placeholder={provider === 'vercel-gateway' ? 'anthropic/claude-sonnet-5.5' : undefined} />
+            {provider === 'vercel-gateway' ? <small className="helper">{t('gatewayModelHint')}</small> : null}
           </label>
           {isAzure ? <label className="field setup-wide"><span>Endpoint</span>
             <input type="url" value={endpoint} onChange={e => change('endpoint', e.target.value)} placeholder="https://<resource>.openai.azure.com" required />

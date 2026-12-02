@@ -45,6 +45,10 @@ export function createProvider(cfg: ProviderConfig, fetchFn: FetchLike = fetch):
       return openai(cfg, fetchFn, 'https://api.openai.com/v1', { Authorization: `Bearer ${cfg.apiKey}` });
     case 'azure-openai':
       return azureOpenai(cfg, fetchFn);
+    case 'vercel-gateway':
+      // Vercel AI Gateway speaks the OpenAI API for every model it serves; model ids name the maker
+      // ("anthropic/claude-sonnet-5.5", "openai/gpt-5"). https://vercel.com/docs/ai-gateway
+      return openai(cfg, fetchFn, VERCEL_GATEWAY_BASE, { Authorization: `Bearer ${cfg.apiKey}` }, 'vercel-gateway');
   }
 }
 
@@ -80,21 +84,26 @@ function anthropic(cfg: ProviderConfig, fetchFn: FetchLike): LlmProvider {
   };
 }
 
+export const VERCEL_GATEWAY_BASE = 'https://ai-gateway.vercel.sh/v1';
+
 function openai(cfg: ProviderConfig, fetchFn: FetchLike, base: string, auth: Record<string, string>, id: LlmProviderId = 'openai', modelsUrl = `${base}/models`, chatUrl = (_m: string) => `${base}/chat/completions`): LlmProvider {
   const headers = { ...auth, 'content-type': 'application/json' };
   return {
     id,
     async listModels(): Promise<ModelInfo[]> {
       const j = await call(fetchFn, modelsUrl, { headers });
-      return (j.data ?? []).map((m: any) => ({ id: m.id, provider: id, verified: null }));
+      // The gateway also lists image and embedding models; only language models can chat.
+      return (j.data ?? []).filter((m: any) => !m.type || m.type === 'language').map((m: any) => ({ id: m.id, provider: id, verified: null }));
     },
     async chat(req: ChatRequest): Promise<ChatResponse> {
+      const gateway = id === 'vercel-gateway';
       const body = {
         model: req.model,
-        max_completion_tokens: req.maxOutputTokens,
+        // The gateway passes max_tokens on to every maker; OpenAI itself wants max_completion_tokens.
+        ...(gateway ? { max_tokens: req.maxOutputTokens } : { max_completion_tokens: req.maxOutputTokens }),
         ...(setupModelPrice(id, req.model) ? { service_tier: 'default' } : {}),
         // Only reasoning models accept reasoning_effort; sending it to others is a 400.
-        ...(!cfg.probeReasoningEffort && req.effort && /^(gpt-5|o\d)/i.test(req.model) ? { reasoning_effort: req.effort } : {}),
+        ...(!cfg.probeReasoningEffort && req.effort && /^(openai\/)?(gpt-5|o\d)/i.test(req.model) ? { reasoning_effort: req.effort } : {}),
         ...(cfg.probeReasoningEffort ? {
           reasoning_effort: cfg.probeReasoningEffort,
           ...(req.tools?.length === 1 ? { tool_choice: { type: 'function', function: { name: req.tools[0]!.name } }, parallel_tool_calls: false } : {}),

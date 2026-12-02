@@ -15,7 +15,7 @@ export interface UserContext {
 }
 
 // ---------- LLM provider abstraction (PRD §5.4) ----------
-export type LlmProviderId = 'anthropic' | 'openai' | 'azure-openai';
+export type LlmProviderId = 'anthropic' | 'openai' | 'azure-openai' | 'vercel-gateway';
 
 export interface ModelInfo {
   id: string;
