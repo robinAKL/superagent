@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
+import type { MeView } from '../company';
 import { useT, type Dict } from '../i18n';
 import { LinkRunLog } from './LinkRunLog';
 import { LocalClients } from './LocalClients';
@@ -16,6 +17,9 @@ import { WorkspaceFolders } from './WorkspaceFolders';
  */
 const TEXT = {
   en: {
+    account: 'My account', name: 'Name', email: 'Email', company: 'Company', role: 'Role', noRole: 'No role yet — ask an administrator',
+    linkSignedIn: 'Link on your computers is paired with this account. To use another account there, choose “Switch account” in the Link tray.',
+    role_owner: 'Owner', role_admin: 'Admin', role_employee: 'Employee', role_reviewer: 'Reviewer',
     title: 'My console', lead: 'Your computers and the digital employees working on them. Everything here applies to your own computers only.',
     approvals: 'Waiting for your decision', limit: 'Company limit', limitHelp: 'The most a digital employee may do without asking, on any computer in the company.',
     computers: 'My computers', none: 'You have not connected a computer yet.', download: 'Download Link', connect: 'Connect a computer',
@@ -25,6 +29,9 @@ const TEXT = {
     strict: 'Strict', standard: 'Standard', full: 'Allow all',
   },
   zh: {
+    account: '我的账号', name: '用户名', email: '邮箱', company: '公司', role: '角色', noRole: '还没有角色，请找管理员分配',
+    linkSignedIn: '你电脑上的 Link 绑定的就是这个账号。要在那台电脑上换账号，在 Link 托盘点「重新绑定（换账号）」。',
+    role_owner: '所有者', role_admin: '管理员', role_employee: '员工', role_reviewer: '审核人',
     title: '我的控制台', lead: '你连接的电脑，以及在上面干活的数字员工。这里的设置只作用于你自己的电脑。',
     approvals: '等你决定的请求', limit: '公司权限上限', limitHelp: '公司里任何电脑上，数字员工不经询问最多能做到哪一步。',
     computers: '我的电脑', none: '你还没有连接电脑。', download: '下载 Link', connect: '连接电脑',
@@ -45,6 +52,10 @@ export function ConsolePage() {
   const [roster, setRoster] = useState<Roster | null>(null);
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [me, setMe] = useState<MeView | null>(null);
+  useEffect(() => {
+    void api<MeView>('/api/v1/tenancy/me').then((r) => { if (r.status === 200) setMe(r.body); }, () => undefined);
+  }, []);
 
   const load = useCallback(async () => {
     const [workers, people, cap] = await Promise.all([
@@ -85,6 +96,8 @@ export function ConsolePage() {
         </div>
       </header>
       {error ? <p className="warn" role="alert">{error}</p> : null}
+
+      {me ? <AccountCard me={me} t={t} /> : null}
 
       <section className="panel console-section" aria-labelledby="console-limit">
         <h2 id="console-limit" className="h2">{t('limit')}</h2>
@@ -141,5 +154,23 @@ export function ConsolePage() {
         })}
       </section>
     </div>
+  );
+}
+
+/** Who is signed in: the same account every Link this person paired works for. */
+function AccountCard({ me, t }: { me: MeView; t: (key: keyof typeof TEXT.en) => string }) {
+  const membership = me.memberships.find((m) => m.tenantId === me.current) ?? me.memberships[0];
+  const roles = membership?.roles ?? [];
+  return (
+    <section className="panel console-section console-account" aria-labelledby="console-account" data-console-account="">
+      <h2 id="console-account" className="h2">{t('account')}</h2>
+      <dl className="console-account-facts">
+        <div><dt>{t('name')}</dt><dd>{me.identity.name}</dd></div>
+        <div><dt>{t('email')}</dt><dd>{me.identity.email ?? '—'}</dd></div>
+        <div><dt>{t('company')}</dt><dd>{membership?.name ?? '—'}</dd></div>
+        <div><dt>{t('role')}</dt><dd>{roles.length ? roles.map((role) => t(`role_${role}` as 'role_owner')).join('、') : t('noRole')}</dd></div>
+      </dl>
+      <p className="helper">{t('linkSignedIn')}</p>
+    </section>
   );
 }

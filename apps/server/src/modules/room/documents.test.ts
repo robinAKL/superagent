@@ -118,7 +118,7 @@ it('shares documents between people in the room and the employee working a task 
 
   // Someone outside the room sees nothing.
   who = { tenantId, userId: 'stranger', roles: ['employee'], projectScopes: [] };
-  // Not in the company room: its file list is empty for them (the page always asks), and no file opens.
+  // In the company room they see only their own work: none of these files is listed, and none opens.
   const outside = await app.inject({ method: 'GET', url: '/room/documents?roomId=room-1' });
   expect(outside.statusCode).toBe(200);
   expect(outside.json().documents).toEqual([]);

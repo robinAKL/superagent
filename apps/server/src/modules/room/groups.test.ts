@@ -62,7 +62,8 @@ it('people in a group see its whole conversation and board; others see nothing o
   }
   assert.equal(room.canSee(group.id, stranger), false);
   assert.deepEqual(room.eventsAfter(group.id, 0, stranger), []);
-  assert.deepEqual(room.listRooms(stranger).map((item) => item.id), []);
+  // Everyone in the company has the company room (and only their own work in it); no other group.
+  assert.deepEqual(room.listRooms(stranger).map((item) => item.id), [DEFAULT_ROOM_ID]);
   assert.deepEqual(room.listRooms(sales).map((item) => item.id), [DEFAULT_ROOM_ID, group.id]);
 });
 
