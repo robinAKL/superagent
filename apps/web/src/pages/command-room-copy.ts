@@ -6,6 +6,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "指挥室": "Command room",
   "给员工的说明": "Brief for the employee",
   "知识库": "Knowledge",
+  "时间线": "Timeline",
   "Super Agent 附上的公司知识": "Company knowledge Super Agent attached",
   "下载 Link（Windows x64）": "Download Link (Windows x64)",
   "团队": "Team",

@@ -22,6 +22,8 @@ const COPY = {
     add: 'Add a file', adding: 'Adding…', remove: 'Remove', empty: 'Nothing here yet.', parsing: 'Reading…', failed: 'Could not add the file.',
     tooBig: 'The file is larger than 20 MB.', unsupported: 'This kind of file cannot be read here yet. Try TXT, Markdown or CSV.', removeAsk: 'Remove “{name}” from the knowledge base?',
     by: 'added by {who}', you: 'you',
+    sources: 'Data sources (MCP)', sourcesHelp: 'Super Agent in this group looks things up in these for anyone here, read-only, through the connection of whoever shared it.',
+    noSources: 'No data source is shared with this group.', share: 'Share {name}', unshare: 'Stop sharing', sharedByMe: 'shared by you', sharedBy: 'shared by {who}',
   },
   zh: {
     group: '群知识库', groupHelp: '群里的人和群里的数字员工都能检索；Super Agent 派活时用它给员工讲需求。',
@@ -30,6 +32,8 @@ const COPY = {
     add: '添加文件', adding: '添加中…', remove: '删除', empty: '还没有资料。', parsing: '正在读取…', failed: '没有添加成功。',
     tooBig: '文件超过 20 MB。', unsupported: '这种文件暂时不能在这里读取，请用 TXT、Markdown 或 CSV。', removeAsk: '把「{name}」从知识库删除？',
     by: '{who} 添加', you: '我',
+    sources: '数据源（MCP）', sourcesHelp: '这个群的 Super Agent 会替群里的人在这些数据源里查数据（只读，用共享者自己的连接）。',
+    noSources: '还没有人把数据源共享到这个群。', share: '共享「{name}」', unshare: '取消共享', sharedByMe: '我共享的', sharedBy: '{who} 共享',
   },
 } as const;
 
@@ -119,6 +123,60 @@ export function RoomKnowledge({ roomId, isCompanyRoom, owner, viewerId, lang }: 
       <Shelf key={`room-${roomId}`} title={isCompanyRoom ? t.companyGroup : t.group} help={isCompanyRoom ? t.companyHelp : t.groupHelp}
         roomId={roomId} canAdd={!isCompanyRoom || owner} viewerId={viewerId} lang={lang} />
       <Shelf key="personal" title={t.mine} help={t.mineHelp} roomId={null} canAdd viewerId={viewerId} lang={lang} />
+      {isCompanyRoom ? null : <GroupSources key={`mcp-${roomId}`} roomId={roomId} lang={lang} />}
     </div>
+  );
+}
+
+interface Share { ownerUserId: string; sourceId: string; name: string; mine: boolean }
+
+/**
+ * Data sources (MCP) shared with the group: this group's Super Agent looks things up in them for anyone in the
+ * group, read-only, through the connection of the person who shared it. People share their own and take them back.
+ */
+function GroupSources({ roomId, lang }: { roomId: string; lang: Lang }) {
+  const t = copyFor(lang);
+  const [data, setData] = useState<{ shared: Share[]; mine: Array<{ id: string; name: string }> } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const room = encodeURIComponent(roomId);
+  const load = useCallback(async () => {
+    const res = await api<{ shared: Share[]; mine: Array<{ id: string; name: string }> }>(`/api/v1/room/rooms/${room}/mcp`).catch(() => null);
+    setData(res && res.status < 300 ? res.body : { shared: [], mine: [] });
+  }, [room]);
+  useEffect(() => { void load(); }, [load]);
+  async function run(call: Promise<{ status: number }>) {
+    const res = await call.catch(() => null);
+    setError(!res || res.status >= 300 ? t.failed : null);
+    await load();
+  }
+  const unshared = (data?.mine ?? []).filter((source) => !data?.shared.some((share) => share.mine && share.sourceId === source.id));
+  return (
+    <section className="room-kb-shelf" data-kb="mcp">
+      <header><h3>{t.sources}</h3></header>
+      <p className="helper">{t.sourcesHelp}</p>
+      {error ? <p className="warn" role="alert">{error}</p> : null}
+      {data === null ? <p className="helper">…</p> : data.shared.length === 0 ? <p className="room-kb-empty">{t.noSources}</p> : (
+        <ul className="room-kb-list">
+          {data.shared.map((share) => (
+            <li key={`${share.ownerUserId}:${share.sourceId}`}>
+              <span className="room-kb-title">{share.name}</span>
+              <small>{share.mine ? t.sharedByMe : t.sharedBy.replace('{who}', share.ownerUserId)}</small>
+              {share.mine ? <button type="button" className="exec-link"
+                onClick={() => void run(api(`/api/v1/room/rooms/${room}/mcp/${encodeURIComponent(share.ownerUserId)}/${encodeURIComponent(share.sourceId)}`, { method: 'DELETE' }))}>{t.unshare}</button> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {unshared.length ? (
+        <div className="room-kb-share">
+          {unshared.map((source) => (
+            <button key={source.id} type="button" className="btn"
+              onClick={() => void run(api(`/api/v1/room/rooms/${room}/mcp`, { method: 'POST', body: JSON.stringify({ sourceId: source.id }) }))}>
+              {t.share.replace('{name}', source.name)}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </section>
   );
 }

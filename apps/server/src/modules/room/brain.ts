@@ -33,6 +33,8 @@ export interface RoomContext {
   purpose: string;
   /** The company room: every employee and everyone, for anything that has no group of its own. */
   company: boolean;
+  /** The group's open milestones (deadlines), soonest first. */
+  milestones?: { title: string; due: string }[];
 }
 
 export interface RoomBrainInput {
@@ -82,6 +84,8 @@ const SYSTEM = [
   '  the task says everything.',
   'What you know:',
   '- "employees" are the digital employees in this group that this person may assign. Only they can be given work here.',
+  '- "group.milestones" are the group\'s deadlines (YYYY-MM-DD). Keep them in mind when you plan, report progress or',
+  '  say what is at risk; say which open tasks a near deadline depends on.',
   '- "platformSources" are connections the platform itself has (for example a CRM\'s MCP server). You query them directly',
   '  with "ask"; no employee is needed for a lookup. Prefer "ask" for questions about live business data, unless the',
   '  person asks for an employee to do it.',
@@ -183,7 +187,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
           { role: 'system', content: SYSTEM },
           { role: 'user', content: JSON.stringify({
             group: input.room
-              ? { name: input.room.name, purpose: input.room.purpose, kind: input.room.company ? 'company room (everyone)' : 'project group' }
+              ? { name: input.room.name, purpose: input.room.purpose, kind: input.room.company ? 'company room (everyone)' : 'project group', milestones: input.room.milestones ?? [] }
               : { name: 'company room', purpose: '', kind: 'company room (everyone)' },
             employees,
             platformSources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })),

@@ -38,7 +38,7 @@ it('tells the model which group it manages, its role, and that it never does the
     tenantId: 't', body: '首页手机上乱了', room: { name: '官网改版', purpose: '新官网月底上线', company: false }, roster: employees, history: [],
   });
   expect(decision).toEqual({ employeeId: 'emp-dev', work: '修首页样式', brief: '新官网要在月底上线，先保证手机端。' });
-  expect(JSON.parse(sent).group).toEqual({ name: '官网改版', purpose: '新官网月底上线', kind: 'project group' });
+  expect(JSON.parse(sent).group).toEqual({ name: '官网改版', purpose: '新官网月底上线', kind: 'project group', milestones: [] });
   expect(system).toContain('project manager of one group');
   expect(system).toContain('You never do the work yourself');
   expect(system).toContain('Explain knowledge and requirements to employees');

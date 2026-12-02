@@ -640,3 +640,29 @@
 .room-kb-list li .exec-link { grid-column: 2; grid-row: 1 / span 2; }
 .room-kb-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .room-kb-list li.is-parsing { opacity: .7; }
+
+/* A group's timeline: milestones by date, scheduled work, then the work done in the group. */
+.room-timeline { display: grid; gap: var(--space-lg); overflow-y: auto; min-height: 0; }
+.room-tl-section { display: grid; gap: var(--space-xs); }
+.room-tl-section h3 { margin: 0; font-size: 15px; }
+.room-tl-milestones, .room-tl-tasks { list-style: none; margin: 0; padding: 0 0 0 var(--space-sm); display: grid; gap: var(--space-xs); border-left: 2px solid var(--color-soft-rule); }
+.room-tl-milestones li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-sm); row-gap: 2px; align-items: baseline; font-size: 13px; position: relative; }
+.room-tl-milestones .room-tl-title { overflow-wrap: anywhere; }
+.room-tl-milestones li::before, .room-tl-tasks li::before { content: ''; position: absolute; left: calc(-1 * var(--space-sm) - 5px); top: .45em; width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); }
+.room-tl-milestones li.is-done { opacity: .6; }
+.room-tl-milestones li.is-done .room-tl-title { text-decoration: line-through; }
+.room-tl-milestones li.is-late .room-tl-date, .room-tl-milestones li.is-late small { color: var(--color-warning); }
+.room-tl-date { font-variant-numeric: tabular-nums; color: var(--color-muted); }
+.room-tl-actions { grid-column: 2; display: inline-flex; gap: var(--space-sm); }
+.room-tl-tasks li { display: grid; gap: 2px; font-size: 13px; position: relative; }
+.room-tl-tasks li::before { background: var(--color-muted); }
+.room-tl-tasks li[data-status="completed"]::before, .room-tl-tasks li[data-status="reviewed"]::before { background: var(--color-success); }
+.room-tl-tasks small { color: var(--color-muted); }
+.room-tl-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-xs); }
+.room-tl-add > input:first-of-type { grid-column: 1 / -1; }
+.room-tl-add input, .room-tl-schedule input, .room-tl-schedule select, .room-tl-schedule textarea { min-width: 0; width: 100%; }
+.room-timeline { overflow-x: hidden; }
+.room-tl-when { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: 0; padding: 0; border: 0; }
+.room-tl-when legend { font-size: 14px; color: var(--color-muted); margin-bottom: var(--space-2xs); }
+.room-tl-new { justify-self: start; }
+.room-kb-share { display: flex; flex-wrap: wrap; gap: var(--space-xs); }

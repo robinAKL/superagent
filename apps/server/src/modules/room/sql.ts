@@ -49,17 +49,19 @@ UNION SELECT tenant_id FROM rooms
 
 /** Groups (migration 0030). Name, purpose, employees, people and archiving change; who started it does not. */
 export const UPSERT_ROOM_SQL = `
-INSERT INTO rooms (tenant_id, id, name, purpose, employee_ids, member_user_ids, created_by, created_at, archived_at)
-VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9)
+INSERT INTO rooms (tenant_id, id, name, purpose, employee_ids, member_user_ids, created_by, created_at, archived_at, milestones, mcp_shares)
+VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10::jsonb, $11::jsonb)
 ON CONFLICT (tenant_id, id) DO UPDATE
   SET name = EXCLUDED.name,
       purpose = EXCLUDED.purpose,
       employee_ids = EXCLUDED.employee_ids,
       member_user_ids = EXCLUDED.member_user_ids,
-      archived_at = EXCLUDED.archived_at
+      archived_at = EXCLUDED.archived_at,
+      milestones = EXCLUDED.milestones,
+      mcp_shares = EXCLUDED.mcp_shares
 `.trim();
 
 export const LOAD_ROOMS_SQL = `
-SELECT id, name, purpose, employee_ids, member_user_ids, created_by, created_at, archived_at
+SELECT id, name, purpose, employee_ids, member_user_ids, created_by, created_at, archived_at, milestones, mcp_shares
 FROM rooms WHERE tenant_id = $1 ORDER BY created_at, id
 `.trim();

@@ -181,7 +181,22 @@ async function backgroundFor(user: KnowledgeReader, roomId: string, roster: Empl
 /** The group a message is in, as Super Agent reads it. */
 function roomContext(roomId: string): import('./brain.js').RoomContext | undefined {
   const info = roomState.current.roomInfo(roomId);
-  return info ? { name: info.name, purpose: info.purpose, company: info.id === DEFAULT_ROOM_ID } : undefined;
+  if (!info) return undefined;
+  const milestones = roomState.current.openMilestones(roomId).slice(0, 10).map(({ title, due }) => ({ title, due }));
+  return { name: info.name, purpose: info.purpose, company: info.id === DEFAULT_ROOM_ID, ...(milestones.length ? { milestones } : {}) };
+}
+
+/**
+ * The platform sources Super Agent may look things up in for this person in this group: their own, and the ones
+ * other people in the group shared with it. A shared source is read through its owner's connection, read-only; its
+ * id is kept apart from the person's own so the answer goes back through the right connection.
+ */
+async function lookupSources(user: NonNullable<import('fastify').FastifyRequest['user']>, roomId: string): Promise<Array<PlatformSource & { via: { userId: string; sourceId: string } }>> {
+  if (!roomLookups) return [];
+  const own = (await roomLookups.sources(user).catch(() => [])).map((source) => ({ ...source, via: { userId: user.userId, sourceId: source.id } }));
+  const shared = roomState.current.mcpSharesOf(roomId).filter((share) => share.ownerUserId !== user.userId)
+    .map((share) => ({ id: `shared:${share.ownerUserId}:${share.sourceId}`, name: `${share.name}（群共享）`, endpoint: '', via: { userId: share.ownerUserId, sourceId: share.sourceId } }));
+  return [...own, ...shared];
 }
 let roomLookups: RoomLookups | null = null;
 
@@ -359,6 +374,11 @@ const STATUS: Record<string, number> = {
   invalid_contract: 400,
   room_not_found: 404,
   invalid_room: 400,
+  invalid_milestone: 400,
+  too_many_milestones: 409,
+  milestone_not_found: 404,
+  share_not_found: 404,
+  too_many_shares: 409,
   employee_not_found: 400,
   default_room: 409,
 };
@@ -490,7 +510,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   void (async () => {
     let understood: import('./brain.js').Understood | null = null;
     try {
-      const sources = req.user && roomLookups ? await roomLookups.sources(req.user).catch(() => []) : [];
+      const sources = req.user && roomLookups ? await lookupSources(req.user, roomId) : [];
       // This group's Super Agent: it reads and assigns within the group's own employees.
       const roster = room.roster(viewer, roomId);
       const now = Date.now();
@@ -502,12 +522,17 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
         ...(task.watch ? { minutesInState: Math.max(0, Math.round((now - new Date(task.watch.since).getTime()) / 60_000)), retries: task.watch.attempts } : {}),
       }));
       const background = req.user ? await backgroundFor(req.user, roomId, roster, text) : [];
-      const decision = await roomBrain!.understand({ tenantId, body: text, room: roomContext(roomId), roster, sources, tasks, history, background });
+      const decision = await roomBrain!.understand({
+        tenantId, body: text, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
+      });
       if (decision && 'ask' in decision) {
         // Super Agent looks it up itself through the person's own connection, then answers in the room.
         const source = sources.find((item) => item.id === decision.ask.sourceId);
         try {
-          const found = await roomLookups!.ask(req.user!, decision.ask.sourceId, decision.ask.question);
+          // A source shared with the group is read through the connection of the person who shared it.
+          const via = source?.via ?? { userId: req.user!.userId, sourceId: decision.ask.sourceId };
+          const asker = via.userId === req.user!.userId ? req.user! : { ...req.user!, userId: via.userId, roles: ['employee' as const], projectScopes: [] };
+          const found = await roomLookups!.ask(asker, via.sourceId, decision.ask.question);
           understood = { answer: found.answer.trim()
             ? `${found.answer.trim()}
 
@@ -821,6 +846,91 @@ function registerRoomRoutes(app: import('fastify').FastifyInstance): void {
       const updated = roomState.current.updateRoom(viewer, (req.params as { id: string }).id, (req.body ?? {}) as import('./room.js').RoomInput);
       await flushRoom();
       return { room: roomView(updated, viewer) };
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+
+  /** The group's timeline: milestones by date and the tasks this person can see, with when each started and finished. */
+  app.get('/rooms/:id/timeline', async (req, reply) => {
+    try {
+      return roomState.current.timeline(viewerFrom(req.headers, req.user), (req.params as { id: string }).id);
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+
+  app.post('/rooms/:id/milestones', async (req, reply) => {
+    try {
+      const result = roomState.current.addMilestone(viewerFrom(req.headers, req.user), (req.params as { id: string }).id, (req.body ?? {}) as { title?: unknown; due?: unknown }, tenantOf(req));
+      await flushRoom();
+      return reply.code(201).send(result);
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+
+  app.patch('/rooms/:id/milestones/:milestoneId', async (req, reply) => {
+    const params = req.params as { id: string; milestoneId: string };
+    try {
+      const milestone = roomState.current.updateMilestone(viewerFrom(req.headers, req.user), params.id, params.milestoneId, (req.body ?? {}) as { title?: unknown; due?: unknown; done?: unknown });
+      await flushRoom();
+      return { milestone };
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+
+  app.delete('/rooms/:id/milestones/:milestoneId', async (req, reply) => {
+    const params = req.params as { id: string; milestoneId: string };
+    try {
+      roomState.current.removeMilestone(viewerFrom(req.headers, req.user), params.id, params.milestoneId);
+      await flushRoom();
+      return { removed: params.milestoneId };
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+
+  /**
+   * MCP sources shared with the group, and this person's own sources they could share (signed-in people only: the
+   * sources are their live connections).
+   */
+  app.get('/rooms/:id/mcp', async (req, reply) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    const roomId = (req.params as { id: string }).id;
+    if (!roomState.current.canSee(roomId, viewer)) return reply.code(404).send({ error: 'room_not_found' });
+    const mine = req.user && roomLookups ? await roomLookups.sources(req.user).catch(() => []) : [];
+    return {
+      shared: roomState.current.mcpSharesOf(roomId).map((share) => ({ ...share, mine: share.ownerUserId === viewer.userId })),
+      mine: mine.map(({ id, name }) => ({ id, name })),
+    };
+  });
+
+  app.post('/rooms/:id/mcp', async (req, reply) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    const roomId = (req.params as { id: string }).id;
+    const { sourceId } = (req.body ?? {}) as { sourceId?: unknown };
+    if (typeof sourceId !== 'string' || !sourceId) return reply.code(400).send({ error: 'missing_fields' });
+    // Only a source that is this person's own live connection can be shared.
+    const mine = req.user && roomLookups ? await roomLookups.sources(req.user).catch(() => []) : [];
+    const source = mine.find((item) => item.id === sourceId);
+    if (!source) return reply.code(404).send({ error: 'source_not_found' });
+    try {
+      const share = roomState.current.shareMcp(viewer, roomId, { sourceId: source.id, name: source.name });
+      await flushRoom();
+      return reply.code(201).send({ share });
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+
+  app.delete('/rooms/:id/mcp/:ownerUserId/:sourceId', async (req, reply) => {
+    const params = req.params as { id: string; ownerUserId: string; sourceId: string };
+    try {
+      roomState.current.unshareMcp(viewerFrom(req.headers, req.user), params.id, params.ownerUserId, params.sourceId);
+      await flushRoom();
+      return { removed: true };
     } catch (error) {
       return send(reply, error);
     }

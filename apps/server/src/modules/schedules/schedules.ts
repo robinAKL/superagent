@@ -28,6 +28,8 @@ export interface Schedule {
   evidence: ScheduleEvidence | null;
   /** Local stamps of single runs someone skipped. */
   skips: string[];
+  /** The group whose conversation and board its runs go to; none (or the company room) for company-wide work. */
+  roomId?: string;
   createdAt: string;
   updatedAt: string;
   updatedBy: string;
@@ -159,15 +161,28 @@ export class ScheduleService {
       ruleText: describeRule(row.rule, 'zh'), ruleTextEn: describeRule(row.rule, 'en'), status: row.status, origin: row.origin,
       employeeId: row.employeeId, employeeName: name(row.employeeId),
       participants: row.participants.map((id) => ({ id, name: name(id) })).filter((item) => item.name),
-      evidence: row.evidence, skips: row.skips,
+      evidence: row.evidence, skips: row.skips, roomId: row.roomId ?? null,
     };
   }
 
+  /** A group's schedules (the company room has the ones that name no group), with their next runs. */
+  async inRoom(tenantId: string, roomId: string, defaultRoomId: string, employees: EmployeeInfo[]) {
+    const now = this.now();
+    return (await this.store.list(tenantId))
+      .filter((row) => row.status !== 'dismissed' && row.status !== 'suggested' && (row.roomId ?? defaultRoomId) === roomId)
+      .map((row) => ({
+        ...this.view(row, employees),
+        next: row.status === 'active' ? nextOccurrences(row.rule, now, 3).filter((item) => !row.skips.includes(item.stamp)).map((item) => new Date(item.at).toISOString()) : [],
+      }));
+  }
+
   /** Changes a schedule. Managers may change anything; the employee's responsible person may skip or run once. */
-  async act(viewer: Viewer, employees: EmployeeInfo[], id: string, action: string, input: Record<string, unknown>): Promise<Schedule> {
+  async act(viewer: Viewer, employees: EmployeeInfo[], id: string, action: string, input: Record<string, unknown>, managesRoom: (roomId: string) => boolean = () => false): Promise<Schedule> {
     const row = (await this.store.list(viewer.tenantId)).find((item) => item.id === id);
-    if (!row || row.status === 'dismissed' || !this.visible(viewer, employees, row)) throw new ScheduleError('not_found', '找不到这个日程。', 404);
-    const manager = isManager(viewer);
+    // Whoever manages a group also manages the schedules in it.
+    const roomManager = !!row?.roomId && managesRoom(row.roomId);
+    if (!row || row.status === 'dismissed' || (!roomManager && !this.visible(viewer, employees, row))) throw new ScheduleError('not_found', '找不到这个日程。', 404);
+    const manager = isManager(viewer) || roomManager;
     if (!manager && !['skip', 'unskip'].includes(action)) throw new ScheduleError('forbidden', '只有管理员可以修改日程。', 403);
     const next: Schedule = { ...row, updatedAt: new Date(this.now()).toISOString(), updatedBy: viewer.userId };
     switch (action) {
@@ -211,8 +226,8 @@ export class ScheduleService {
   }
 
   /** A schedule an admin adds by hand for a workflow and an employee. */
-  async create(viewer: Viewer, employees: EmployeeInfo[], input: Record<string, unknown>): Promise<Schedule> {
-    if (!isManager(viewer)) throw new ScheduleError('forbidden', '只有管理员可以新建日程。', 403);
+  async create(viewer: Viewer, employees: EmployeeInfo[], input: Record<string, unknown>, room: { roomId: string; manages: boolean } | null = null): Promise<Schedule> {
+    if (!isManager(viewer) && !room?.manages) throw new ScheduleError('forbidden', '只有管理员或群的管理者可以新建日程。', 403);
     const title = typeof input.title === 'string' ? input.title.trim().slice(0, 120) : '';
     const work = typeof input.work === 'string' ? input.work.trim().slice(0, 4000) : '';
     const rule = parseRule(input.rule);
@@ -224,6 +239,7 @@ export class ScheduleService {
       id, tenantId: viewer.tenantId, workflowKey: typeof input.workflowKey === 'string' && input.workflowKey ? input.workflowKey.slice(0, 160) : 'manual:' + id,
       title, description: '', work: work || title, rule, status: 'active', origin: 'manual', employeeId: input.employeeId,
       participants: [], evidence: null, skips: [], createdAt: at, updatedAt: at, updatedBy: viewer.userId,
+      ...(room ? { roomId: room.roomId } : {}),
     };
     await this.store.save(row);
     return row;
