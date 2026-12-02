@@ -1001,7 +1001,8 @@ function registerDocumentRoutes(app: import('fastify').FastifyInstance): void {
       return reply.code(404).send({ error: 'room_not_found' });
     }
     // The room's files are the ones shared in the conversation; an upload not sent yet is only in its author's composer.
-    const files = (await documentStore().list(tenantOf(req), roomId)).filter((doc) => doc.messageId !== null);
+    const viewer = viewerFrom(req.headers, req.user);
+    const files = (await documentStore().list(tenantOf(req), roomId)).filter((doc) => doc.messageId !== null && roomState.current.canSeeDocument(doc, viewer));
     return { documents: files.map(documentView), maxBytes: MAX_DOCUMENT_BYTES };
   });
 
@@ -1025,7 +1026,7 @@ function registerDocumentRoutes(app: import('fastify').FastifyInstance): void {
   /** The document if this person may see its room; otherwise it reads as missing. */
   async function visible(req: import('fastify').FastifyRequest): Promise<RoomDocument> {
     const doc = await findDocument(tenantOf(req), null, (req.params as { id?: string }).id);
-    if (!roomState.current.canSee(doc.roomId, viewerFrom(req.headers, req.user))) throw new DocumentError('document_not_found', 404);
+    if (!roomState.current.canSeeDocument(doc, viewerFrom(req.headers, req.user))) throw new DocumentError('document_not_found', 404);
     return doc;
   }
 

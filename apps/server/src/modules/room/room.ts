@@ -1744,6 +1744,9 @@ export class CommandRoom {
     if (!room) return false;
     if (isOwner(viewer)) return true;
     if (room.archivedAt) return false;
+    // The company room is everyone's: a person with no digital employee yet still talks to Super Agent there (and sees
+    // only their own work in it, as every member does).
+    if (roomId === DEFAULT_ROOM_ID) return true;
     return this.inGroup(roomId, viewer);
   }
 
@@ -1773,6 +1776,18 @@ export class CommandRoom {
    * An owner reads the whole room. Anyone else reads what they wrote, the replies to it, and what is attached to a
    * task they can see. Other people's work stays out of view.
    */
+  /**
+   * A file in a room: seen by who can see the message that shared it, or, before it is sent, by whoever uploaded it.
+   * In the company room that keeps each person to the files of their own work.
+   */
+  canSeeDocument(doc: { roomId: string; messageId: string | null; uploadedBy: string }, viewer: Viewer): boolean {
+    if (!this.canSeeRoom(doc.roomId, viewer)) return false;
+    if (isOwner(viewer) || doc.uploadedBy === viewer.userId) return true;
+    if (doc.messageId === null) return false;
+    const message = this.messages.find((item) => item.id === doc.messageId && item.roomId === doc.roomId);
+    return message ? this.canSeeMessage(message, viewer) : false;
+  }
+
   private canSeeMessage(message: RoomMessage, viewer: Viewer): boolean {
     if (isOwner(viewer)) return true;
     if (message.authorUserId === viewer.userId) return true;
