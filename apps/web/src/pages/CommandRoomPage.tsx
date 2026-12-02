@@ -9,6 +9,8 @@ import { Icon } from '../components/Icon';
 import { RichText } from '../components/RichText';
 import { GettingStarted } from '../components/GettingStarted';
 import { McpSignIn } from './McpSignIn';
+import { chooseRoom, DEFAULT_ROOM_ID, rememberedRoom, rememberRoom, RoomGroupSheet, RoomSwitcher, type RoomGroup } from './RoomGroups';
+import { api } from '../api';
 import {
   carriesFiles, discardRoomFile, FilePreview, MAX_FILES_PER_MESSAGE, MessageFiles, PendingFiles, RoomFilesList, sizeLabel, uploadRoomFile,
   DEFAULT_MAX_BYTES, type FileRef, type PendingFile, type RoomFile,
@@ -20,7 +22,6 @@ import {
  * from /room/stream, the tasks from /room/tasks. There is no sample transcript; an empty room is shown as empty.
  * Root stays fixed; the transcript and the task list scroll.
  */
-const ROOM_ID = 'room-1';
 const POLL_MS = 4000;
 
 export type MessageKind = 'message' | 'reply' | 'report' | 'review' | 'cancel' | 'hold' | 'resume' | 'contract' | 'nudge';
@@ -257,22 +258,22 @@ export function insertMention(draft: string, name: string): string {
 }
 
 /** Drafts are kept per signed-in person, so one person's unsent text never shows up under another identity. */
-export function draftStorageKey(userId: string): string {
-  return `superagent.room-draft.${ROOM_ID}.${userId}`;
+export function draftStorageKey(userId: string, roomId: string = DEFAULT_ROOM_ID): string {
+  return `superagent.room-draft.${roomId}.${userId}`;
 }
 
-function readDraft(userId: string): string {
+function readDraft(userId: string, roomId: string): string {
   try {
-    return window.localStorage.getItem(draftStorageKey(userId)) ?? '';
+    return window.localStorage.getItem(draftStorageKey(userId, roomId)) ?? '';
   } catch {
     return '';
   }
 }
 
-function writeDraft(userId: string, value: string): void {
+function writeDraft(userId: string, roomId: string, value: string): void {
   try {
-    if (value) window.localStorage.setItem(draftStorageKey(userId), value);
-    else window.localStorage.removeItem(draftStorageKey(userId));
+    if (value) window.localStorage.setItem(draftStorageKey(userId, roomId), value);
+    else window.localStorage.removeItem(draftStorageKey(userId, roomId));
   } catch {
     // Storage can be unavailable (private window); the draft then lives only in this page.
   }
@@ -466,7 +467,46 @@ function newId(prefix: string): string {
   return `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 }
 
+/**
+ * The command room: the group picker on the title row and the open group's conversation. Switching groups starts the
+ * conversation afresh (its own messages, tasks, files and draft). The groups come from /room/rooms.
+ */
 export function CommandRoomPage() {
+  const [lang] = useLang();
+  const [rooms, setRooms] = useState<RoomGroup[]>([]);
+  const [canCreate, setCanCreate] = useState(false);
+  const [current, setCurrent] = useState<string>(() => (typeof window === 'undefined' ? DEFAULT_ROOM_ID : rememberedRoom() ?? DEFAULT_ROOM_ID));
+  const [sheet, setSheet] = useState<'create' | 'edit' | null>(null);
+  const [viewerId, setViewerId] = useState<string | null>(null);
+
+  const loadRooms = useCallback(async (select?: string) => {
+    const res = await api<{ rooms?: RoomGroup[]; canCreate?: boolean }>('/api/v1/room/rooms').catch(() => null);
+    if (!res || res.status >= 300 || !res.body.rooms) return;
+    const list = res.body.rooms;
+    setRooms(list);
+    setCanCreate(res.body.canCreate === true);
+    setCurrent((previous) => chooseRoom(list, select ?? previous));
+  }, []);
+
+  useEffect(() => { void loadRooms(); }, [loadRooms]);
+  useEffect(() => { if (rooms.length) rememberRoom(current); }, [current, rooms.length]);
+
+  const room = rooms.find((item) => item.id === current) ?? null;
+  const switcher = (
+    <RoomSwitcher rooms={rooms} current={current} canCreate={canCreate} lang={lang}
+      onSelect={(roomId) => setCurrent(roomId)} onCreate={() => setSheet('create')} onSettings={() => setSheet('edit')} />
+  );
+  return <>
+    <RoomConversation key={current} roomId={current} switcher={rooms.length ? switcher : null} onViewer={setViewerId} />
+    {sheet ? (
+      <RoomGroupSheet room={sheet === 'edit' ? room : null} viewerId={viewerId} lang={lang} onClose={() => setSheet(null)}
+        onSaved={(saved) => { setSheet(null); void loadRooms(saved.id); }}
+        onArchived={() => { setSheet(null); void loadRooms(DEFAULT_ROOM_ID); }} />
+    ) : null}
+  </>;
+}
+
+function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; switcher: ReactNode; onViewer?: (userId: string | null) => void }) {
   const [roster, setRoster] = useState<Roster | null>(null);
   const [offline, setOffline] = useState(false);
   const [messages, setMessages] = useState<ApiMessage[]>([]);
@@ -541,6 +581,7 @@ export function CommandRoomPage() {
 
   const viewer = roster?.viewer ?? null;
   const viewerId = viewer?.userId ?? null;
+  useEffect(() => { onViewer?.(viewerId); }, [viewerId, onViewer]);
   const employees = roster?.employees ?? [];
 
   const pull = useCallback(async () => {
@@ -552,10 +593,10 @@ export function CommandRoomPage() {
     try {
       const headers = await authHeaders();
       const [rosterRes, streamRes, tasksRes, filesRes] = await Promise.all([
-        fetch(`/api/v1/room/roster?roomId=${ROOM_ID}`, { headers }),
-        fetch(`/api/v1/room/stream?roomId=${ROOM_ID}&after=${cursor.current}`, { headers }),
-        fetch(`/api/v1/room/tasks?roomId=${ROOM_ID}`, { headers }),
-        fetch(`/api/v1/room/documents?roomId=${ROOM_ID}`, { headers }).catch(() => null),
+        fetch(`/api/v1/room/roster?roomId=${encodeURIComponent(roomId)}`, { headers }),
+        fetch(`/api/v1/room/stream?roomId=${encodeURIComponent(roomId)}&after=${cursor.current}`, { headers }),
+        fetch(`/api/v1/room/tasks?roomId=${encodeURIComponent(roomId)}`, { headers }),
+        fetch(`/api/v1/room/documents?roomId=${encodeURIComponent(roomId)}`, { headers }).catch(() => null),
       ]);
       if (!rosterRes.ok || !streamRes.ok || !tasksRes.ok) {
         setOffline(true);
@@ -594,7 +635,7 @@ export function CommandRoomPage() {
   // The saved draft belongs to the signed-in person. It is restored once they are known and never over typed text.
   useEffect(() => {
     if (!viewerId) return;
-    const saved = readDraft(viewerId);
+    const saved = readDraft(viewerId, roomId);
     if (saved) setDraft((current) => (current === '' ? saved : current));
   }, [viewerId]);
 
@@ -629,7 +670,7 @@ export function CommandRoomPage() {
     setPendingFiles((current) => [...current, ...added]);
     added.forEach((entry, index) => {
       if (entry.state !== 'uploading') return;
-      void uploadRoomFile(ROOM_ID, accepted[index]!).then((ref) => {
+      void uploadRoomFile(roomId, accepted[index]!).then((ref) => {
         // Removed while it was uploading: nobody will send it.
         if (!pendingRef.current.some((item) => item.key === entry.key)) { void discardRoomFile(ref.id); return; }
         setPendingFiles((now) => now.map((item) => (item.key === entry.key ? { ...item, state: 'ready', file: ref } : item)));
@@ -688,7 +729,7 @@ export function CommandRoomPage() {
 
   function changeDraft(value: string) {
     setDraft(value);
-    if (viewerId) writeDraft(viewerId, value);
+    if (viewerId) writeDraft(viewerId, roomId, value);
     if (value.endsWith('@')) { setMentionOpen(true); setMentionActive(0); }
   }
 
@@ -750,7 +791,7 @@ export function CommandRoomPage() {
       const response = await fetch('/api/v1/room/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(await authHeaders()) },
-        body: JSON.stringify({ roomId: ROOM_ID, body, clientMessageId: id, followupTo: followupId, ...(sentFiles.length ? { attachments: sentFiles.map((file) => file.id) } : {}) }),
+        body: JSON.stringify({ roomId, body, clientMessageId: id, followupTo: followupId, ...(sentFiles.length ? { attachments: sentFiles.map((file) => file.id) } : {}) }),
       });
       if (!response.ok) {
         restore();
@@ -763,7 +804,7 @@ export function CommandRoomPage() {
       stick.current = true;
       setMessages((current) => mergeRoomMessages(current, [data.message, ...(data.reply ? [data.reply] : [])]));
       setOutbox(null);
-      writeDraft(viewerId, '');
+      writeDraft(viewerId, roomId, '');
       setFollowupId(null);
       setMentionOpen(false);
       void pull();
@@ -1019,6 +1060,7 @@ export function CommandRoomPage() {
       {/* One line of header: the conversation gets the height. Workflows open as a sheet over the page. */}
       <div className="page-head room-head">
         <h1>{t('指挥室')}</h1>
+        {switcher}
         {/* The conversation's filters sit on the title row, so the conversation keeps that height. */}
         {messages.length > 0 ? (
           <div className="room-filters" role="toolbar" aria-label={t('筛选对话')}>

@@ -3,6 +3,7 @@ import { runAsTenant } from '../../tenancy.js';
 import type { FastifyPluginAsync } from 'fastify';
 import type { UserContext } from '@superagent/shared';
 import { flushRoom, receiveRoomMessage, roomState } from '../room/index.js';
+import { DEFAULT_ROOM_ID } from '../room/room.js';
 import { queueRoomDispatch, resolveRoomDispatch } from '../workers/index.js';
 import { AccountError, type AccountConnection, type AccountService, type Actor, type MailState } from './accounts.js';
 import { graphMail, SUPER_AGENT_FOLDER, type MailClient, type MailMessage } from './graph.js';
@@ -16,7 +17,7 @@ import { accountsState } from './index.js';
  *   Super Agent in the command room.
  * Mail that was already in the mailbox when mail was turned on is never processed.
  */
-export const MAIL_ROOM_ID = 'room-1';
+export const MAIL_ROOM_ID = DEFAULT_ROOM_ID;
 const SYSTEM = { userId: 'super-agent', roles: ['owner' as const], projectScopes: [] as string[] };
 
 export interface MailDraft {

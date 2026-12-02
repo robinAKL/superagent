@@ -12,7 +12,10 @@ import {
   type RoomDocument,
 } from './documents.js';
 import { type MessageAttachment } from './room.js';
-import { CommandRoom, roomHooks, stateText, taskCode, type EmployeeRef, type EmployeeSource, type RoomSnapshot, type Viewer } from './room.js';
+import {
+  CommandRoom, DEFAULT_ROOM_ID, roomHooks, stateText, taskCode,
+  type EmployeeRef, type EmployeeSource, type RoomInfo, type RoomSnapshot, type Viewer,
+} from './room.js';
 
 roomHooks.linkMayBeOnline = (employeeId) => linkMayBeOnline(employeeId, workersState.now());
 roomHooks.linkIdleSince = (employeeId) => linkIdleSince(employeeId);
@@ -163,7 +166,7 @@ export async function hydrateRoom(): Promise<void> {
   if (!roomStore) return;
   for (const tenantId of await loadRoomTenants(roomStore)) {
     const saved = await loadRoomRows(roomStore, tenantId);
-    if (saved.messages.length === 0 && saved.tasks.length === 0) continue;
+    if (saved.messages.length === 0 && saved.tasks.length === 0 && (saved.rooms ?? []).length === 0) continue;
     roomState.set(tenantId, CommandRoom.restore(employeeSource, saved));
   }
 }
@@ -236,6 +239,10 @@ const STATUS: Record<string, number> = {
   run_already_linked: 409,
   contract_unchanged: 409,
   invalid_contract: 400,
+  room_not_found: 404,
+  invalid_room: 400,
+  employee_not_found: 400,
+  default_room: 409,
 };
 
 function refusal(error: unknown): { code: number; body: { error: string } } {
@@ -259,6 +266,10 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   // The company is the signed-in user's (or the current context's), never one named in the request body.
   const tenantId = req.user?.tenantId ?? currentTenant();
   const room = roomState.current;
+  // Only a group this person is in, and one that is not archived, takes messages (a resend still gets its answer).
+  if (!room.hasClientMessage(body.roomId, body.clientMessageId) && (!room.isOpenRoom(body.roomId) || !room.canSee(body.roomId, viewer))) {
+    return reply.code(404).send({ error: 'room_not_found' });
+  }
   // Files this person uploaded to this room and has not sent yet. A resend of the same message keeps its files.
   let attachments: MessageAttachment[] = [];
   if (fileIds.length && !room.hasClientMessage(body.roomId, body.clientMessageId)) {
@@ -282,10 +293,12 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     return posted;
   }
   // A question about a numbered task is answered from the task, not read by the model.
-  let aboutTask = !body.followupTo && !room.namesEmployee(body.body) ? room.answerAboutTask(body.body, viewer, body.roomId) : null;
+  const roomId = body.roomId;
+  const names = (text: string) => room.namesEmployee(text, roomId);
+  let aboutTask = !body.followupTo && !names(body.body) ? room.answerAboutTask(body.body, viewer, body.roomId) : null;
   // "任务t296啊 你没有完成啊", or "怎么还没好" as a follow-up on a task: a nudge about work already given, never new work.
   // Super Agent answers with the task's state and, when the task is open but not being worked, sends it again.
-  const nudgedId = room.namesEmployee(body.body) || !complainsNotDone(body.body) ? null
+  const nudgedId = names(body.body) || !complainsNotDone(body.body) ? null
     : aboutTask !== null ? `task_${askedTaskNumber(body.body)}`
       : typeof body.followupTo === 'string' && body.followupTo ? body.followupTo : null;
   if (nudgedId && !room.hasClientMessage(body.roomId, body.clientMessageId)) {
@@ -299,18 +312,18 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     body.followupTo = null;
   }
   // "重试 T-5", "全部重试": a person tells Super Agent to start tasks over; it does, and says what happened.
-  const retryAsk = !body.followupTo && !room.namesEmployee(body.body) ? asksRetry(body.body) : null;
+  const retryAsk = !body.followupTo && !names(body.body) ? asksRetry(body.body) : null;
   if (aboutTask === null && retryAsk && !room.hasClientMessage(body.roomId, body.clientMessageId)) {
     aboutTask = (await retryAndSay(viewer, body.roomId, retryAsk)) ?? '没有可以重试的未完成任务。';
   }
   // "进行中的任务怎么还没完成", "看板": Super Agent acts on the board first, then reads it out.
-  if (aboutTask === null && !body.followupTo && !room.namesEmployee(body.body) && !room.hasClientMessage(body.roomId, body.clientMessageId) && asksBoard(body.body)) {
+  if (aboutTask === null && !body.followupTo && !names(body.body) && !room.hasClientMessage(body.roomId, body.clientMessageId) && asksBoard(body.body)) {
     await superviseRoom();
     aboutTask = roomState.current.boardSummary(viewer, body.roomId);
   }
   // Greetings, thanks and "测试，请忽略" get a fixed short reply: the model would answer what came before them.
   const smallTalk = isGreeting(body.body) || smallTalkReply(body.body) !== null;
-  const think = aboutTask === null && !smallTalk && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId) && !room.namesEmployee(body.body);
+  const think = aboutTask === null && !smallTalk && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId) && !names(body.body);
 
   /** Send a task Super Agent created to the employee's computer, as an @mention would. */
   const dispatch = async (task: import('./room.js').RoomTask | null) => {
@@ -355,12 +368,12 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     text: message.body.slice(0, 1500),
   }));
   const text = body.body;
-  const roomId = body.roomId;
   void (async () => {
     let understood: import('./brain.js').Understood | null = null;
     try {
       const sources = req.user && roomLookups ? await roomLookups.sources(req.user).catch(() => []) : [];
-      const roster = room.roster(viewer);
+      // This group's Super Agent: it reads and assigns within the group's own employees.
+      const roster = room.roster(viewer, roomId);
       const now = Date.now();
       const tasks = room.listTasks(viewer, body.roomId).map((task) => ({
         code: taskCode(task),
@@ -416,14 +429,19 @@ export const roomModule: FastifyPluginAsync = async (app) => {
 
   app.post('/messages', async (req, reply) => receiveRoomMessage(req, reply));
 
+  registerRoomRoutes(app);
   registerDocumentRoutes(app);
 
-  /** Who is looking, and which digital employees they may name. Read from the employee module on every call. */
+  /**
+   * Who is looking, and which digital employees they may name (in this group, when one is given). Read from the
+   * employee module on every call.
+   */
   app.get('/roster', async (req) => {
     const viewer = viewerFrom(req.headers, req.user);
+    const roomId = (req.query as { roomId?: string }).roomId;
     return {
       viewer: { userId: viewer.userId, roles: viewer.roles, owner: viewer.roles.includes('owner') || viewer.roles.includes('admin') },
-      employees: roomState.current.roster(viewer).map((employee) => ({
+      employees: roomState.current.roster(viewer, roomId || undefined).map((employee) => ({
         id: employee.id,
         name: employee.name,
         duty: employee.duty ?? '',
@@ -437,14 +455,14 @@ export const roomModule: FastifyPluginAsync = async (app) => {
     const query = req.query as { roomId?: string; after?: string };
     const after = messageCursor(query.after);
     if (after === null) return reply.code(400).send({ error: 'bad_cursor' });
-    return { messages: roomState.current.eventsAfter(query.roomId ?? 'room-1', after, viewerFrom(req.headers, req.user)) };
+    return { messages: roomState.current.eventsAfter(query.roomId ?? DEFAULT_ROOM_ID, after, viewerFrom(req.headers, req.user)) };
   });
 
   app.get('/stream', async (req, reply) => {
     const query = req.query as { roomId?: string; after?: string };
     const after = messageCursor(query.after);
     if (after === null) return reply.code(400).send({ error: 'bad_cursor' });
-    const messages = roomState.current.eventsAfter(query.roomId ?? 'room-1', after, viewerFrom(req.headers, req.user));
+    const messages = roomState.current.eventsAfter(query.roomId ?? DEFAULT_ROOM_ID, after, viewerFrom(req.headers, req.user));
     const payload = messages.map((message) => `id: ${message.seq}\ndata: ${JSON.stringify(message)}\n\n`).join('');
     return reply.type('text/event-stream').send(payload);
   });
@@ -620,6 +638,84 @@ export const roomModule: FastifyPluginAsync = async (app) => {
   });
 };
 
+/** A group as the page shows it: who is in it and what this person may do with it. */
+export function roomView(info: RoomInfo, viewer: Viewer) {
+  const room = roomState.current;
+  return {
+    id: info.id,
+    name: info.name,
+    purpose: info.purpose,
+    isDefault: info.id === DEFAULT_ROOM_ID,
+    allEmployees: info.employeeIds === null,
+    employees: room.roomEmployees(info.id).map((employee) => ({
+      id: employee.id, name: employee.name, status: employee.status, ownerUserId: employee.ownerUserId,
+    })),
+    memberUserIds: room.roomMembers(info.id),
+    createdByUserId: info.createdByUserId,
+    createdAt: info.createdAt,
+    archivedAt: info.archivedAt,
+    canManage: room.canManageRoom(info.id, viewer),
+  };
+}
+
+/**
+ * Groups: one conversation per project or line of work, each with its own digital employees, people and Super Agent.
+ * Every company has the company room (room-1). Owners and the people who answer for a digital employee start groups.
+ */
+function registerRoomRoutes(app: import('fastify').FastifyInstance): void {
+  const tenantOf = (req: import('fastify').FastifyRequest) => req.user?.tenantId ?? currentTenant();
+  const send = (reply: import('fastify').FastifyReply, error: unknown) => {
+    const refused = refusal(error);
+    return reply.code(refused.code).send(refused.body);
+  };
+
+  app.get('/rooms', async (req) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    const room = roomState.current;
+    return { rooms: room.listRooms(viewer).map((info) => roomView(info, viewer)), canCreate: room.canCreateRoom(viewer) };
+  });
+
+  app.get('/rooms/:id', async (req, reply) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    const info = roomState.current.roomInfo((req.params as { id: string }).id);
+    if (!info || !roomState.current.canSee(info.id, viewer)) return reply.code(404).send({ error: 'room_not_found' });
+    return { room: roomView(info, viewer) };
+  });
+
+  app.post('/rooms', async (req, reply) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    try {
+      const created = roomState.current.createRoom(viewer, (req.body ?? {}) as import('./room.js').RoomInput, tenantOf(req));
+      await flushRoom();
+      return reply.code(201).send({ room: roomView(created.room, viewer), message: created.message });
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+
+  app.patch('/rooms/:id', async (req, reply) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    try {
+      const updated = roomState.current.updateRoom(viewer, (req.params as { id: string }).id, (req.body ?? {}) as import('./room.js').RoomInput);
+      await flushRoom();
+      return { room: roomView(updated, viewer) };
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+
+  app.post('/rooms/:id/archive', async (req, reply) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    try {
+      const archived = roomState.current.archiveRoom(viewer, (req.params as { id: string }).id);
+      await flushRoom();
+      return { room: roomView(archived, viewer) };
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+}
+
 /** What the page shows for one document. The bytes come from /documents/:id/content. */
 export function documentView(doc: RoomDocument) {
   return {
@@ -649,7 +745,7 @@ function documentRefusal(error: unknown): { code: number; body: { error: string 
 /** Room documents for people: list, upload, read as text, download, delete. Only people who can see the room. */
 function registerDocumentRoutes(app: import('fastify').FastifyInstance): void {
   const tenantOf = (req: import('fastify').FastifyRequest) => req.user?.tenantId ?? currentTenant();
-  const roomOf = (value: unknown) => (typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : 'room-1');
+  const roomOf = (value: unknown) => (typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : DEFAULT_ROOM_ID);
 
   app.get('/documents', async (req, reply) => {
     const roomId = roomOf((req.query as { roomId?: string }).roomId);

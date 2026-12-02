@@ -209,6 +209,19 @@ export const roomMembers = pgTable('room_members', {
   userId: text('user_id').notNull(),
 }, (t) => [uniqueIndex('room_members_pk').on(t.tenantId, t.roomId, t.userId)]);
 
+// Groups (migration 0030): room-1 is the company room (employee_ids NULL: every employee); others list theirs.
+export const rooms = pgTable('rooms', {
+  tenantId: text('tenant_id').notNull(),
+  id: text('id').notNull(),
+  name: text('name').notNull(),
+  purpose: text('purpose').notNull().default(''),
+  employeeIds: jsonb('employee_ids'),
+  memberUserIds: jsonb('member_user_ids').notNull().default([]),
+  createdBy: text('created_by').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+}, (t) => [primaryKey({ columns: [t.tenantId, t.id] })]);
+
 export const humanWorkItems = pgTable('human_work_items', {
   id: id(),
   tenantId: tenantId(),

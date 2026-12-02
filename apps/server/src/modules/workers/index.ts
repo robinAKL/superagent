@@ -4,7 +4,7 @@ import { enterTenant } from '../../tenancy.js';
 import { createHash } from 'node:crypto';
 import { documentView, flushRoom, roomState, shareWorkerFile } from '../room/index.js';
 import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
-import type { RoomTask } from '../room/room.js';
+import { DEFAULT_ROOM_ID, type RoomTask } from '../room/room.js';
 import { runtimeState } from '../runtime/index.js';
 import { claimTask, deadLetterTask, heartbeatTask, releaseTask, succeedTask, type Queryable } from '../runtime/pg-queue.js';
 import { PgRunEventStore, PgWorkerRegistry, type WorkersDb } from './pg-registry.js';
@@ -203,7 +203,7 @@ export async function announceMcpChanges(device: WorkerRecord, before: McpServer
       : server.status === 'connected' && was === 'needs_auth' ? `${device.name} 上的 ${server.name} 已重新连上。` : null;
     if (!body) continue;
     roomState.current.announce({
-      roomId: 'room-1', tenantId: device.tenantId, body, kind: server.status === 'connected' ? 'reply' : 'nudge',
+      roomId: DEFAULT_ROOM_ID, tenantId: device.tenantId, body, kind: server.status === 'connected' ? 'reply' : 'nudge',
       clientMessageId: `mcp:${device.id}:${server.name}:${server.status}:${day}`, mentions: [...employees],
     });
     said = true;

@@ -1,7 +1,7 @@
 import type { ResultEvidence, ResultHold, ResultVerification } from './result-gate.js';
-import type { MessageAttachment, MessageKind, PromptSnapshot, RoomSnapshot, RoomTask, TaskContract } from './room.js';
+import type { MessageAttachment, MessageKind, PromptSnapshot, RoomInfo, RoomSnapshot, RoomTask, TaskContract } from './room.js';
 import {
-  LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL,
+  LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL, LOAD_ROOMS_SQL, UPSERT_ROOM_SQL,
   LOAD_MESSAGES_SQL,
   LOAD_TASKS_SQL,
   UPSERT_MEMBER_SQL,
@@ -69,6 +69,22 @@ interface MemberRow {
   user_id: string;
 }
 
+interface RoomRow {
+  id: string;
+  name: string;
+  purpose: string | null;
+  employee_ids: unknown;
+  member_user_ids: unknown;
+  created_by: string;
+  created_at: Date | string;
+  archived_at: Date | string | null;
+}
+
+function iso(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
 /** Files a message carries (migration 0028). Rows from before it have none. */
 function attachmentsOf(value: unknown): { attachments?: MessageAttachment[] } {
   const parsed = typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
@@ -130,7 +146,18 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
       } satisfies TaskContext),
     ]);
   }
+  const rooms = snapshot.rooms ?? [];
+  for (const room of rooms) {
+    // A group's people are kept on its own row, so taking someone out of the group is kept too.
+    const people = snapshot.members.find((member) => member.roomId === room.id)?.userIds ?? [];
+    await db.query(UPSERT_ROOM_SQL, [
+      tenantId, room.id, room.name, room.purpose,
+      room.employeeIds === null ? null : JSON.stringify(room.employeeIds), JSON.stringify(people),
+      room.createdByUserId, room.createdAt, room.archivedAt,
+    ]);
+  }
   for (const member of snapshot.members) {
+    if (rooms.some((room) => room.id === member.roomId)) continue;
     for (const userId of member.userIds) {
       await db.query(UPSERT_MEMBER_SQL, [tenantId, member.roomId, userId]);
     }
@@ -147,12 +174,24 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
   const messages = await db.query<MessageRow>(LOAD_MESSAGES_SQL, [tenantId]);
   const tasks = await db.query<TaskRow>(LOAD_TASKS_SQL, [tenantId]);
   const members = await db.query<MemberRow>(LOAD_MEMBERS_SQL, [tenantId]);
+  const roomRows = await db.query<RoomRow>(LOAD_ROOMS_SQL, [tenantId]);
   const byRoom = new Map<string, string[]>();
   for (const member of members.rows) {
     const users = byRoom.get(member.room_id) ?? [];
     users.push(member.user_id);
     byRoom.set(member.room_id, users);
   }
+  // A group's own row says who is in it; room_members rows from before groups count only for rooms without one.
+  for (const row of roomRows.rows) byRoom.set(row.id, asStrings(row.member_user_ids));
+  const rooms: RoomInfo[] = roomRows.rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    purpose: row.purpose ?? '',
+    employeeIds: row.employee_ids === null || row.employee_ids === undefined ? null : asStrings(row.employee_ids),
+    createdByUserId: row.created_by,
+    createdAt: iso(row.created_at) ?? new Date(0).toISOString(),
+    archivedAt: iso(row.archived_at),
+  }));
   const seq = messages.rows.reduce((max, row) => Math.max(max, Number(row.seq)), 0);
   return {
     seq,
@@ -198,5 +237,6 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
       };
     }),
     members: [...byRoom.entries()].map(([roomId, userIds]) => ({ roomId, userIds })),
+    rooms,
   };
 }
