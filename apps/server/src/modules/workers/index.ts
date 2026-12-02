@@ -4,7 +4,7 @@ import { enterTenant } from '../../tenancy.js';
 import { createHash } from 'node:crypto';
 import { documentView, flushRoom, roomState, shareWorkerFile, taskKnowledgeRead, taskKnowledgeSearch } from '../room/index.js';
 import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
-import { DEFAULT_ROOM_ID, type RoomTask } from '../room/room.js';
+import { DEFAULT_ROOM_ID, taskCode, type RoomTask } from '../room/room.js';
 import { ownEmployees } from './own-employee.js';
 import { runtimeState } from '../runtime/index.js';
 import { claimTask, deadLetterTask, heartbeatTask, releaseTask, succeedTask, type Queryable } from '../runtime/pg-queue.js';
@@ -367,7 +367,16 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     const device = await workersState.registry.get(user.tenantId, id);
     if (!device || !mayManage(user, device)) return reply.code(404).send({ error: 'not_found' });
     const events = await workersState.runEvents.recent(user.tenantId, id, RUN_EVENTS_SHOWN);
-    return { events: events.map(({ id: eventId, receivedAt, event }) => ({ id: eventId, receivedAt, ...event })) };
+    // Each run named as people know its task: its number in its group (T-3) and the group, not the company-wide id.
+    const room = roomState.of(user.tenantId);
+    const tasks = new Map(room.listTasks({ userId: 'system', roles: ['owner'], projectScopes: [] }).map((task) => [task.id, task]));
+    const taskOf = (runId: string | null) => {
+      const task = runId ? tasks.get(roomTaskOfRun(runId)) : undefined;
+      if (!task) return null;
+      const info = room.roomInfo(task.roomId);
+      return { code: taskCode(task), roomId: task.roomId, room: task.roomId === DEFAULT_ROOM_ID ? null : info?.name ?? null };
+    };
+    return { events: events.map(({ id: eventId, receivedAt, event }) => ({ id: eventId, receivedAt, ...event, task: taskOf(event.runId) })) };
   });
 
   /**

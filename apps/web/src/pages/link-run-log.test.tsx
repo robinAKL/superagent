@@ -39,6 +39,16 @@ describe('Linked computers: what Link reported about each run', () => {
     expect(html).toContain('HTTP 503');
   });
 
+  it('names each run by its task number in its group, with the group', () => {
+    const inGroup: RunEventView = { ...ok, id: 5, runId: 'task_460~r2', task: { code: 'T-1', roomId: 'room-3', room: '获客' } };
+    const company: RunEventView = { ...ok, id: 6, runId: 'task_461', task: { code: 'T-12', roomId: 'room-1', room: null } };
+    const html = render([inGroup, company]);
+    expect(html).toContain('获客 · T-1 · 第 2 次派发');
+    expect(html).toContain('T-12');
+    expect(html).not.toContain('T-460');
+    expect(html).not.toContain('T-461');
+  });
+
   it('keeps the list closed when nothing was turned down, and says when the computer does not report its version', () => {
     const html = render([ok], 'en', { ...device, capabilities: {} });
     expect(html).toContain('Link version not reported (before 0.1.19)');

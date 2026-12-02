@@ -7,7 +7,10 @@ import { agentLabel, type LinkDevice } from './link-devices';
 export interface RejectedUpdate { call: 'progress' | 'report'; status: number; code: string }
 
 /** What Link reported about one run or one error of its own (server: workers/run-events.ts). */
-export type RunEventView = { id: number; receivedAt: number; linkVersion: string | null } & ({
+/** The room task a run was for, as people know it: its number in its group, and the group (null: the company room). */
+export interface RunTask { code: string; roomId: string; room: string | null }
+
+export type RunEventView = { id: number; receivedAt: number; linkVersion: string | null; task?: RunTask | null } & ({
   kind: 'run';
   runId: string;
   projectId: string | null;
@@ -55,11 +58,17 @@ export function refusedRun(event: RunEventView): boolean {
   return event.kind === 'run' && (event.reported === false || event.rejected.some((item) => item.status === 404 || item.status === 409));
 }
 
-/** "task_296~r7" → "T-296 · 第 7 次派发"; anything else as it is. */
-function runLabel(runId: string, t: (key: keyof typeof TEXT.en, vars?: Record<string, string | number>) => string): string {
+/**
+ * A run as people know its task: "官网改版 · T-3 · 第 7 次派发" from the task's number in its group (the company room's
+ * tasks without a group name). Without the task (older server, deleted task) the number in the run id: "task_296~r7"
+ * → "T-296 · 第 7 次派发"; anything else as it is.
+ */
+export function runLabel(runId: string, t: (key: keyof typeof TEXT.en, vars?: Record<string, string | number>) => string, task?: RunTask | null): string {
   const match = /^task_(\d+)(?:~r(\d+))?$/.exec(runId);
-  if (!match) return runId;
-  return match[2] ? `T-${match[1]} · ${t('send', { n: match[2] })}` : `T-${match[1]}`;
+  if (!match && !task) return runId;
+  const code = task ? (task.room ? `${task.room} · ${task.code}` : task.code) : `T-${match![1]}`;
+  const send = /~r(\d+)$/.exec(runId)?.[1];
+  return send ? `${code} · ${t('send', { n: send })}` : code;
 }
 
 function when(ms: number | null, lang: Lang): string {
@@ -124,7 +133,7 @@ function RunLine({ event, t, lang }: { event: RunEventView; t: (key: keyof typeo
       <li className="is-error" data-run-event="error">
         <span className="link-run-time">{when(event.at || event.receivedAt, lang)}</span>
         <strong>{t('error')}</strong>
-        {event.runId ? <span>{runLabel(event.runId, t)}</span> : null}
+        {event.runId ? <span>{runLabel(event.runId, t, event.task)}</span> : null}
         <span>{event.status ? `HTTP ${event.status}${event.code ? ` ${event.code}` : ''}` : null}</span>
         <small>{event.reason}</small>
       </li>
@@ -142,7 +151,7 @@ function RunLine({ event, t, lang }: { event: RunEventView; t: (key: keyof typeo
     <li className={isRefused ? 'is-refused' : event.outcome === 'failure' || event.outcome === 'auth' ? 'is-failed' : undefined} data-run-event={event.outcome} data-refused={isRefused ? 'yes' : undefined}>
       <span className="link-run-time">{when(event.endedAt ?? event.receivedAt, lang)}</span>
       <strong>{t(event.outcome)}</strong>
-      <span>{runLabel(event.runId, t)}</span>
+      <span>{runLabel(event.runId, t, event.task)}</span>
       {facts ? <span>{facts}</span> : null}
       {event.reason ? <small>{event.reason}</small> : null}
       {event.rejected.map((item, i) => (
