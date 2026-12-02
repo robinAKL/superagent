@@ -36,12 +36,15 @@ export function startScheduledRun(schedule: Schedule, occurrence: Occurrence) {
 
 async function startInTenant(schedule: Schedule, occurrence: Occurrence) {
   const room = roomState.current;
-  const employee = room.roster(SYSTEM).find((item) => item.id === schedule.employeeId);
+  // A group's schedule runs in that group while it is open; otherwise in the company room.
+  const roomId = schedule.roomId && room.isOpenRoom(schedule.roomId) ? schedule.roomId : SCHEDULE_ROOM_ID;
+  const employee = room.roster(SYSTEM, roomId).find((item) => item.id === schedule.employeeId)
+    ?? room.roster(SYSTEM).find((item) => item.id === schedule.employeeId);
   if (!employee) return { taskId: null, note: '负责的数字员工已不存在，请重新指派。', status: 'no_employee' as const };
   // "Run now" is a person's click, not a calendar time: said as such, with no internal stamp.
   const now = occurrence.stamp.startsWith('now-');
   const posted = room.post({
-    roomId: SCHEDULE_ROOM_ID, tenantId: schedule.tenantId, authorUserId: SYSTEM.userId, authorRoles: SYSTEM.roles, systemWork: true,
+    roomId: room.roster(SYSTEM, roomId).some((item) => item.id === employee.id) ? roomId : SCHEDULE_ROOM_ID, tenantId: schedule.tenantId, authorUserId: SYSTEM.userId, authorRoles: SYSTEM.roles, systemWork: true,
     body: now
       ? `立即运行「${schedule.title}」，交给 @${employee.name}。`
       : `按日历启动「${schedule.title}」（${describeRule(schedule.rule)}），交给 @${employee.name}。`,
@@ -106,18 +109,55 @@ export const schedulesModule: FastifyPluginAsync = async (app) => {
     };
   });
 
+  /**
+   * A new schedule, company-wide or for one group (body.roomId). In a group, whoever manages the group may add one,
+   * for one of the group's own digital employees; its runs go to that group's conversation and board.
+   */
   app.post('/', async (req, reply) => {
+    const user = req.user!;
+    const input = (req.body ?? {}) as Record<string, unknown>;
+    const roomId = typeof input.roomId === 'string' && input.roomId && input.roomId !== DEFAULT_ROOM_ID ? input.roomId : null;
     try {
-      const row = await schedulesState.current.create(req.user!, employeesFor(req.user!), (req.body ?? {}) as Record<string, unknown>);
-      return { schedule: schedulesState.current.view(row, employeesFor(req.user!)) };
+      if (roomId) {
+        const room = roomState.current;
+        const viewer = { userId: user.userId, roles: user.roles, projectScopes: user.projectScopes };
+        if (!room.isOpenRoom(roomId) || !room.canSee(roomId, viewer)) return reply.code(404).send({ error: 'room_not_found' });
+        const employees = room.roomEmployees(roomId).map((employee) => ({ id: employee.id, name: employee.name, ownerUserId: employee.ownerUserId ?? null, status: employee.status }));
+        const row = await schedulesState.current.create(user, employees, input, { roomId, manages: room.canManageRoom(roomId, viewer) });
+        return { schedule: schedulesState.current.view(row, employees) };
+      }
+      const row = await schedulesState.current.create(user, employeesFor(user), input);
+      return { schedule: schedulesState.current.view(row, employeesFor(user)) };
     } catch (error) { return fail(reply, error); }
+  });
+
+  /** A group's schedules, for anyone who can see the group (its timeline shows them). */
+  app.get<{ Params: { roomId: string } }>('/room/:roomId', async (req, reply) => {
+    const user = req.user!;
+    const room = roomState.current;
+    const viewer = { userId: user.userId, roles: user.roles, projectScopes: user.projectScopes };
+    if (!room.canSee(req.params.roomId, viewer)) return reply.code(404).send({ error: 'room_not_found' });
+    const employees = room.roomEmployees(req.params.roomId).map((employee) => ({ id: employee.id, name: employee.name, ownerUserId: employee.ownerUserId ?? null, status: employee.status }));
+    return {
+      schedules: await schedulesState.current.inRoom(user.tenantId, req.params.roomId, DEFAULT_ROOM_ID, employees),
+      canManage: isManager(user) || room.canManageRoom(req.params.roomId, viewer),
+      employees: employees.map(({ id, name, status }) => ({ id, name, status })),
+    };
   });
 
   app.post<{ Params: { id: string; action: string } }>('/:id/:action', async (req, reply) => {
     try {
-      const employees = employeesFor(req.user!);
-      const row = await schedulesState.current.act(req.user!, employees, req.params.id, req.params.action, (req.body ?? {}) as Record<string, unknown>);
-      return { schedule: schedulesState.current.view(row, employees) };
+      const user = req.user!;
+      const viewer = { userId: user.userId, roles: user.roles, projectScopes: user.projectScopes };
+      const room = roomState.current;
+      const row = (await schedulesState.current.listFor(user.tenantId)).find((item) => item.id === req.params.id);
+      // A group's schedule is changed with the group's employees; any other with the person's own.
+      const employees = row?.roomId && room.canSee(row.roomId, viewer)
+        ? room.roomEmployees(row.roomId).map((employee) => ({ id: employee.id, name: employee.name, ownerUserId: employee.ownerUserId ?? null, status: employee.status }))
+        : employeesFor(user);
+      const updated = await schedulesState.current.act(user, employees, req.params.id, req.params.action, (req.body ?? {}) as Record<string, unknown>,
+        (roomId) => room.canManageRoom(roomId, viewer));
+      return { schedule: schedulesState.current.view(updated, employees) };
     } catch (error) { return fail(reply, error); }
   });
 

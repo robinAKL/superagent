@@ -98,6 +98,8 @@ export interface RoomTask {
   watch?: TaskWatch | null;
   /** What Super Agent tells the employee besides the work: what the requirement means, and what the company knows. */
   brief?: TaskBrief | null;
+  /** When the task was completed (the group's timeline). Null while it is not, and on tasks from before it was kept. */
+  completedAt?: string | null;
 }
 
 /** A passage from the company's knowledge that bears on a task, with where it came from. */
@@ -219,7 +221,37 @@ export interface RoomInfo {
   createdByUserId: string;
   createdAt: string;
   archivedAt: string | null;
+  /** The group's deadlines, on its timeline. Super Agent reminds the group as each one comes due. */
+  milestones?: Milestone[];
+  /** Platform MCP sources people in the group shared with it: the group's Super Agent looks things up through them. */
+  mcpShares?: McpShare[];
 }
+
+/** A deadline on a group's timeline. */
+export interface Milestone {
+  id: string;
+  title: string;
+  /** Calendar day, YYYY-MM-DD. */
+  due: string;
+  doneAt: string | null;
+  createdBy: string;
+  /** The last reminder Super Agent gave for it ("soon:2026-12-10", "due:…", "overdue:…"), so each is said once. */
+  remindedFor?: string | null;
+}
+
+/**
+ * One person's own platform MCP source, shared with a group: the group's Super Agent may look things up through it
+ * (read-only, through that person's connection) for anyone in the group. The person can take it back at any time.
+ */
+export interface McpShare {
+  ownerUserId: string;
+  sourceId: string;
+  name: string;
+  sharedAt: string;
+}
+
+const MAX_MILESTONES = 60;
+const DAY_MS = 86_400_000;
 
 /** What a person sends to start or change a group. Every field is checked by CommandRoom. */
 export interface RoomInput {
@@ -234,7 +266,17 @@ function defaultRoom(at: string): RoomInfo {
 }
 
 function copyRoom(room: RoomInfo): RoomInfo {
-  return { ...room, employeeIds: room.employeeIds ? [...room.employeeIds] : null };
+  return {
+    ...room, employeeIds: room.employeeIds ? [...room.employeeIds] : null,
+    milestones: (room.milestones ?? []).map((item) => ({ ...item })),
+    mcpShares: (room.mcpShares ?? []).map((item) => ({ ...item })),
+  };
+}
+
+function calendarDay(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value ? null : value;
 }
 
 /** A list of ids from a request; undefined when the field was left out. */
@@ -346,6 +388,7 @@ function withDefaults(task: RoomTask): RoomTask {
     runId: task.runId ?? null,
     watch: task.watch ? { ...task.watch } : null,
     brief: cleanBrief(task.brief),
+    completedAt: task.completedAt ?? null,
   };
 }
 
@@ -447,6 +490,8 @@ export class CommandRoom {
         createdByUserId: info.createdByUserId ?? '',
         createdAt: info.createdAt ?? new Date(0).toISOString(),
         archivedAt: info.id === DEFAULT_ROOM_ID ? null : info.archivedAt ?? null,
+        milestones: (info.milestones ?? []).map((item) => ({ ...item })),
+        mcpShares: (info.mcpShares ?? []).map((item) => ({ ...item })),
       });
     }
     return room;
@@ -576,6 +621,152 @@ export class CommandRoom {
     if (!this.canManageRoom(roomId, viewer)) throw new Error('forbidden');
     room.archivedAt = this.now().toISOString();
     return copyRoom(room);
+  }
+
+  /**
+   * Whether this person works in the group: its people (or, in the company room, an owner). They add to its
+   * timeline and share sources with it.
+   */
+  private worksIn(roomId: string, viewer: Viewer): boolean {
+    const room = this.rooms.get(roomId);
+    if (!room || room.archivedAt) return false;
+    return room.id === DEFAULT_ROOM_ID ? isOwner(viewer) : this.canSeeRoom(roomId, viewer);
+  }
+
+  private openRoomFor(roomId: string, viewer: Viewer): RoomInfo {
+    const room = this.rooms.get(roomId);
+    if (!room || !this.canSeeRoom(roomId, viewer)) throw new Error('room_not_found');
+    if (!this.worksIn(roomId, viewer)) throw new Error('forbidden');
+    return room;
+  }
+
+  /**
+   * The group's timeline: its milestones by date, and the tasks this person can see in it, from when each was handed
+   * over to when it was completed.
+   */
+  timeline(viewer: Viewer, roomId: string) {
+    const room = this.rooms.get(roomId);
+    if (!room || !this.canSeeRoom(roomId, viewer)) throw new Error('room_not_found');
+    const employees = this.employees();
+    return {
+      milestones: [...(room.milestones ?? [])].sort((a, b) => a.due.localeCompare(b.due)).map((item) => ({ ...item })),
+      tasks: this.listTasks(viewer, roomId).map((task) => ({
+        id: task.id, code: taskCode(task), title: task.title, status: task.status, state: stateText(task),
+        employee: employees.find((item) => item.id === task.employeeId)?.name ?? null,
+        startedAt: task.promptSnapshot?.takenAt ?? null, completedAt: task.completedAt ?? null,
+      })),
+      canEdit: this.worksIn(roomId, viewer),
+    };
+  }
+
+  /** A deadline on the group's timeline. Super Agent says it in the group, and reminds as it comes due. */
+  addMilestone(viewer: Viewer, roomId: string, input: { title?: unknown; due?: unknown }, tenantId: string): { milestone: Milestone; message: RoomMessage } {
+    const room = this.openRoomFor(roomId, viewer);
+    const title = typeof input.title === 'string' ? input.title.replace(/\s+/g, ' ').trim() : '';
+    const due = calendarDay(input.due);
+    if (!title || title.length > 80 || !due) throw new Error('invalid_milestone');
+    const milestones = room.milestones ??= [];
+    if (milestones.length >= MAX_MILESTONES) throw new Error('too_many_milestones');
+    const milestone: Milestone = { id: `ms_${this.seq + 1}_${milestones.length + 1}`, title, due, doneAt: null, createdBy: viewer.userId, remindedFor: null };
+    milestones.push(milestone);
+    const message = this.push({
+      roomId, tenantId, authorUserId: 'super-agent', body: `里程碑「${title}」定在 ${due}，我会在到期前提醒大家。`,
+      clientMessageId: `milestone:${milestone.id}`, mentions: [], taskIds: [], kind: 'reply',
+    });
+    return { milestone: { ...milestone }, message };
+  }
+
+  /** Rename, move or mark a milestone done (anyone working in the group). */
+  updateMilestone(viewer: Viewer, roomId: string, id: string, input: { title?: unknown; due?: unknown; done?: unknown }): Milestone {
+    const room = this.openRoomFor(roomId, viewer);
+    const milestone = room.milestones?.find((item) => item.id === id);
+    if (!milestone) throw new Error('milestone_not_found');
+    const title = input.title === undefined ? null : typeof input.title === 'string' ? input.title.replace(/\s+/g, ' ').trim() : '';
+    const due = input.due === undefined ? null : calendarDay(input.due);
+    if (title !== null && (!title || title.length > 80)) throw new Error('invalid_milestone');
+    if (input.due !== undefined && !due) throw new Error('invalid_milestone');
+    if (title) milestone.title = title;
+    if (due && due !== milestone.due) { milestone.due = due; milestone.remindedFor = null; }
+    if (input.done === true && !milestone.doneAt) milestone.doneAt = this.now().toISOString();
+    if (input.done === false) milestone.doneAt = null;
+    return { ...milestone };
+  }
+
+  /** Whoever set it, or whoever manages the group. */
+  removeMilestone(viewer: Viewer, roomId: string, id: string): void {
+    const room = this.openRoomFor(roomId, viewer);
+    const milestone = room.milestones?.find((item) => item.id === id);
+    if (!milestone) throw new Error('milestone_not_found');
+    if (milestone.createdBy !== viewer.userId && !this.canManageRoom(roomId, viewer)) throw new Error('forbidden');
+    room.milestones = room.milestones!.filter((item) => item.id !== id);
+  }
+
+  /** Milestones Super Agent should keep in mind: the group's open deadlines, soonest first. */
+  openMilestones(roomId: string): Milestone[] {
+    return (this.rooms.get(roomId)?.milestones ?? []).filter((item) => !item.doneAt).sort((a, b) => a.due.localeCompare(b.due)).map((item) => ({ ...item }));
+  }
+
+  /**
+   * Shares one of this person's own MCP sources with the group (the caller has checked that it is theirs). Sharing it
+   * again updates its name.
+   */
+  shareMcp(viewer: Viewer, roomId: string, source: { sourceId: string; name: string }): McpShare {
+    const room = this.openRoomFor(roomId, viewer);
+    if (room.id === DEFAULT_ROOM_ID) throw new Error('default_room');
+    const shares = room.mcpShares ??= [];
+    const existing = shares.find((item) => item.ownerUserId === viewer.userId && item.sourceId === source.sourceId);
+    if (existing) { existing.name = source.name.slice(0, 120); return { ...existing }; }
+    if (shares.length >= 20) throw new Error('too_many_shares');
+    const share: McpShare = { ownerUserId: viewer.userId, sourceId: source.sourceId, name: source.name.slice(0, 120), sharedAt: this.now().toISOString() };
+    shares.push(share);
+    return { ...share };
+  }
+
+  /** The person who shared it, or whoever manages the group, takes it back. */
+  unshareMcp(viewer: Viewer, roomId: string, ownerUserId: string, sourceId: string): void {
+    const room = this.rooms.get(roomId);
+    if (!room || !this.canSeeRoom(roomId, viewer)) throw new Error('room_not_found');
+    const share = room.mcpShares?.find((item) => item.ownerUserId === ownerUserId && item.sourceId === sourceId);
+    if (!share) throw new Error('share_not_found');
+    if (share.ownerUserId !== viewer.userId && !this.canManageRoom(roomId, viewer)) throw new Error('forbidden');
+    room.mcpShares = room.mcpShares!.filter((item) => item !== share);
+  }
+
+  /** The MCP sources shared with an open group (none for an unknown or archived one). */
+  mcpSharesOf(roomId: string): McpShare[] {
+    const room = this.rooms.get(roomId);
+    return room && !room.archivedAt ? (room.mcpShares ?? []).map((item) => ({ ...item })) : [];
+  }
+
+  /**
+   * Super Agent's reminders about each group's milestones: the day before, on the day, and once when one has passed
+   * undone, each said once, with the group's open tasks so people see what is left.
+   */
+  private milestoneReminders(now: Date): RoomMessage[] {
+    const today = now.toISOString().slice(0, 10);
+    const tomorrow = new Date(now.getTime() + DAY_MS).toISOString().slice(0, 10);
+    const said: RoomMessage[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.archivedAt) continue;
+      for (const milestone of room.milestones ?? []) {
+        if (milestone.doneAt) continue;
+        const stage = milestone.due === tomorrow ? 'soon' : milestone.due === today ? 'due' : milestone.due < today ? 'overdue' : null;
+        if (!stage || milestone.remindedFor === `${stage}:${milestone.due}`) continue;
+        milestone.remindedFor = `${stage}:${milestone.due}`;
+        const open = this.tasks.filter((task) => task.roomId === room.id && OPEN.has(task.status));
+        const when = stage === 'soon' ? '明天到期' : stage === 'due' ? '今天到期' : `已经过了截止日（${milestone.due}）还没完成`;
+        const left = open.length
+          ? `群里还有 ${open.length} 个未完成任务：${open.slice(0, 5).map((task) => `${taskCode(task)}「${shortTitle(task.title)}」`).join('、')}${open.length > 5 ? ' 等' : ''}。`
+          : '群里没有未完成的任务；如果已经做完，请在时间线上把它标为完成。';
+        const tenantId = this.tasks.find((task) => task.roomId === room.id)?.tenantId ?? this.messages.find((message) => message.roomId === room.id)?.tenantId;
+        if (!tenantId) continue;
+        said.push(this.push({
+          roomId: room.id, tenantId, authorUserId: 'super-agent', body: `里程碑「${milestone.title}」${when}。${left}`,
+          clientMessageId: `milestone-${stage}:${milestone.id}:${milestone.due}`, mentions: [], taskIds: open.slice(0, 5).map((task) => task.id), kind: 'nudge',
+        }));
+      }
+    }
+    return said;
   }
 
   private roomName(value: unknown): string {
@@ -840,6 +1031,7 @@ export class CommandRoom {
     // A report in which the employee says it could not do the work is not a completion: it waits for a person.
     const notDone = task.verification !== 'failed' && reportSaysNotDone(text);
     task.status = task.verification === 'failed' ? 'assigned' : notDone ? 'waiting' : 'completed';
+    task.completedAt = task.status === 'completed' ? this.now().toISOString() : null;
     if (notDone) task.waitingReason = WAITING_NOT_DONE;
     const reported = this.push({
       roomId: task.roomId,
@@ -912,6 +1104,7 @@ export class CommandRoom {
       if (COMPLETED.has(task.status) || task.status === 'reported') task.status = 'assigned';
     } else if (task.verification === 'verified' && task.evidence?.fields.body) {
       task.status = 'completed';
+      task.completedAt ??= this.now().toISOString();
     }
     return task;
   }
@@ -1110,6 +1303,7 @@ export class CommandRoom {
         else remind(30, `${code}「${shortTitle(task.title)}」@${name} 已经 ${age} 分钟没有新进展，我在盯着。如果卡住了，可以在任务上取消，或告诉我重试。`);
       }
     }
+    messages.push(...this.milestoneReminders(now));
     return { messages, retry };
   }
 

@@ -10,6 +10,7 @@ import { RichText } from '../components/RichText';
 import { GettingStarted } from '../components/GettingStarted';
 import { McpSignIn } from './McpSignIn';
 import { RoomKnowledge } from './RoomKnowledge';
+import { RoomTimeline } from './RoomTimeline';
 import { chooseRoom, DEFAULT_ROOM_ID, rememberedRoom, rememberRoom, RoomGroupSheet, RoomSwitcher, type RoomGroup } from './RoomGroups';
 import { api } from '../api';
 import {
@@ -536,7 +537,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
   const [roomFiles, setRoomFiles] = useState<RoomFile[] | null>(null);
   const [maxFileBytes, setMaxFileBytes] = useState(DEFAULT_MAX_BYTES);
   const [previewFile, setPreviewFile] = useState<FileRef | null>(null);
-  const [sideTab, setSideTab] = useState<'tasks' | 'files' | 'knowledge'>('tasks');
+  const [sideTab, setSideTab] = useState<'tasks' | 'files' | 'knowledge' | 'timeline'>('tasks');
   const [dragging, setDragging] = useState(false);
   const filePicker = useRef<HTMLInputElement | null>(null);
   const lastSeq = useRef(0);
@@ -1292,8 +1293,13 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
             <button type="button" role="tab" aria-selected={sideTab === 'knowledge'} data-side-tab="knowledge" onClick={() => setSideTab('knowledge')}>
               <h2>{t('知识库')}</h2>
             </button>
+            <button type="button" role="tab" aria-selected={sideTab === 'timeline'} data-side-tab="timeline" onClick={() => setSideTab('timeline')}>
+              <h2>{t('时间线')}</h2>
+            </button>
           </div>
-          {sideTab === 'knowledge' ? (
+          {sideTab === 'timeline' ? (
+            <RoomTimeline roomId={roomId} lang={lang} />
+          ) : sideTab === 'knowledge' ? (
             <RoomKnowledge roomId={roomId} isCompanyRoom={roomId === DEFAULT_ROOM_ID} owner={!!viewer?.owner} viewerId={viewerId} lang={lang} />
           ) : sideTab === 'files' ? (
             <RoomFilesList files={roomFiles} viewerId={viewerId} owner={!!viewer?.owner} onOpen={setPreviewFile}

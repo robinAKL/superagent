@@ -1,5 +1,5 @@
 import type { ResultEvidence, ResultHold, ResultVerification } from './result-gate.js';
-import { cleanBrief, type MessageAttachment, type MessageKind, type PromptSnapshot, type RoomInfo, type RoomSnapshot, type RoomTask, type TaskBrief, type TaskContract } from './room.js';
+import { cleanBrief, type McpShare, type Milestone, type MessageAttachment, type MessageKind, type PromptSnapshot, type RoomInfo, type RoomSnapshot, type RoomTask, type TaskBrief, type TaskContract } from './room.js';
 import {
   LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL, LOAD_ROOMS_SQL, UPSERT_ROOM_SQL,
   LOAD_MESSAGES_SQL,
@@ -56,6 +56,7 @@ interface TaskContext {
   runId?: string | null;
   watch?: RoomTask['watch'];
   brief?: TaskBrief | null;
+  completedAt?: string | null;
 }
 
 const KINDS = new Set<MessageKind>(['message', 'reply', 'report', 'review', 'cancel', 'hold', 'resume', 'contract', 'nudge']);
@@ -79,6 +80,13 @@ interface RoomRow {
   created_by: string;
   created_at: Date | string;
   archived_at: Date | string | null;
+  milestones?: unknown;
+  mcp_shares?: unknown;
+}
+
+function jsonList<T>(value: unknown): T[] {
+  const parsed = typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
+  return Array.isArray(parsed) ? (parsed as T[]) : [];
 }
 
 function iso(value: Date | string | null | undefined): string | null {
@@ -145,6 +153,7 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
         runId: task.runId,
         watch: task.watch ?? null,
         brief: task.brief ?? null,
+        completedAt: task.completedAt ?? null,
       } satisfies TaskContext),
     ]);
   }
@@ -156,6 +165,7 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
       tenantId, room.id, room.name, room.purpose,
       room.employeeIds === null ? null : JSON.stringify(room.employeeIds), JSON.stringify(people),
       room.createdByUserId, room.createdAt, room.archivedAt,
+      JSON.stringify(room.milestones ?? []), JSON.stringify(room.mcpShares ?? []),
     ]);
   }
   for (const member of snapshot.members) {
@@ -193,6 +203,8 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
     createdByUserId: row.created_by,
     createdAt: iso(row.created_at) ?? new Date(0).toISOString(),
     archivedAt: iso(row.archived_at),
+    milestones: jsonList<Milestone>(row.milestones),
+    mcpShares: jsonList<McpShare>(row.mcp_shares),
   }));
   const seq = messages.rows.reduce((max, row) => Math.max(max, Number(row.seq)), 0);
   return {
@@ -237,6 +249,7 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
         runId: context.runId ?? null,
         watch: context.watch ?? null,
         brief: cleanBrief(context.brief),
+        completedAt: context.completedAt ?? null,
       };
     }),
     members: [...byRoom.entries()].map(([roomId, userIds]) => ({ roomId, userIds })),
