@@ -12,7 +12,7 @@ export interface SetupModuleOptions {
   tenantOf?: (req: unknown) => string;
 }
 
-const PROVIDERS: LlmProviderId[] = ['anthropic', 'openai', 'azure-openai'];
+const PROVIDERS: LlmProviderId[] = ['anthropic', 'openai', 'azure-openai', 'vercel-gateway'];
 
 export const setupModule: FastifyPluginAsync<SetupModuleOptions> = async (app, opts) => {
   if (!opts.deps && process.env.NODE_ENV === 'production') throw new Error('Setup has no persistent dependencies in production');
