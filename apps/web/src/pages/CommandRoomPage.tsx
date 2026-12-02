@@ -107,6 +107,8 @@ export interface ApiTask {
   createdByUserId?: string;
   followupTo?: string | null;
   promptSnapshot?: { employeeId: string; promptVersion: number | null; modelTier: string | null; takenAt: string } | null;
+  /** Its number in its group (T-1, T-2, …); older tasks have none and use the number in their id. */
+  no?: number | null;
   approval?: 'none' | 'required';
   reviewedByUserId?: string | null;
   evidence?: { fields: { subject: string | null; body: string | null }; sent: boolean } | null;
@@ -309,8 +311,10 @@ const AGENT_STATE_LABEL: Record<AgentState, string> = {
   thinking: '思考中', working: '干活中', queued: '排队中', idle: '空闲', offline: '掉线', paused: '已暂停', unconnected: '未连接电脑',
 };
 
-/** A short, stable task number people can say out loud: task_24 → T-24. */
-export function taskCode(id: string): string {
+/** A short, stable task number people can say out loud: its number in its group (T-3), or task_24 → T-24 for older tasks. */
+export function taskCode(task: string | { id: string; no?: number | null }): string {
+  if (typeof task !== 'string' && typeof task.no === 'number') return `T-${task.no}`;
+  const id = typeof task === 'string' ? task : task.id;
   const match = /(\d+)$/.exec(id);
   return match ? `T-${match[1]}` : id;
 }
@@ -989,7 +993,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
       ? {
           id: runningTask.employeeId ?? runningTask.id,
           name: employeeName(employees, runningTask.employeeId, lang),
-          what: `${t('处理')} ${taskCode(runningTask.id)}`,
+          what: `${t('处理')} ${taskCode(runningTask)}`,
           since: elapsedLabel(runningTask.promptSnapshot?.takenAt, now, lang),
           icon: <span>{initials(employeeName(employees, runningTask.employeeId, lang))}</span>,
         }
@@ -1184,7 +1188,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
                   {message.attachments?.length ? <MessageFiles files={message.attachments} onOpen={setPreviewFile} /> : null}
                   {linked ? (
                     <div className="room-task-ref" data-status={linked.status}>
-                      <span className="room-task-ref-meta"><i aria-hidden="true" />{taskCode(linked.id)} · {taskStatusLabel(linked, lang)}</span>
+                      <span className="room-task-ref-meta"><i aria-hidden="true" />{taskCode(linked)} · {taskStatusLabel(linked, lang)}</span>
                       <span className="room-task-ref-title">{linked.title}</span>
                       <span className="room-task-ref-who">{employeeName(employees, linked.employeeId, lang)}</span>
                       <button type="button" className="exec-link" data-open-task={linked.id} onClick={() => openTaskDrawer(linked.id)}>{t('查看任务')}</button>
@@ -1302,7 +1306,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
                 {employees.map((employee) => {
                   const live = states.employees[employee.id] ?? { state: 'idle' as const, open: 0 };
                   const running = tasks.find((task) => task.employeeId === employee.id && task.status === 'running');
-                  const detail = running ? [taskCode(running.id), elapsedLabel(running.promptSnapshot?.takenAt, now, lang)].filter(Boolean).join(' · ') : undefined;
+                  const detail = running ? [taskCode(running), elapsedLabel(running.promptSnapshot?.takenAt, now, lang)].filter(Boolean).join(' · ') : undefined;
                   return <AgentRow key={employee.id} id={employee.id} name={employee.name} role={employee.duty || t('数字员工')}
                     state={live.state} extra={live.open > 1 && !running ? ` ${live.open}` : undefined} detail={detail} speaking={speaking === employee.id}
                     icon={<span>{initials(employee.name)}</span>}
@@ -1342,7 +1346,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
                   <h3>{t(label)} <span>{list.length}</span></h3>
                   {list.map((task) => (
                     <button type="button" className="exec-task" key={task.id} data-task={task.id} data-status={task.status} aria-current={openTaskId === task.id ? 'true' : undefined} onClick={() => openTaskDrawer(task.id)}>
-                      <span className="room-task-code">{taskCode(task.id)} · @{employeeName(employees, task.employeeId, lang)}</span>
+                      <span className="room-task-code">{taskCode(task)} · @{employeeName(employees, task.employeeId, lang)}</span>
                       <strong>{task.title}</strong>
                       <span className={`room-task-state${task.status === 'waiting' ? ' is-waiting' : ''}`}>{taskLine(task, employees, lang)}</span>
                       {refusedLine(task, lang) ? <span className="room-task-state is-refused" data-refused>{refusedLine(task, lang)}</span> : null}
@@ -1360,7 +1364,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
                         <button type="button" className="outcome-message-card" data-outcome="summary-message" data-task={task.id} data-status={task.status}
                           aria-current={openTaskId === task.id ? 'true' : undefined}
                           onClick={() => { if (task.messageId) jumpTo(task.messageId); setOpenTaskId(task.id); }}>
-                          <Icon name="check" size={14} /><span className="sr-only">{taskStatusLabel(task, lang)}</span><span>{taskCode(task.id)}</span> {task.title}
+                          <Icon name="check" size={14} /><span className="sr-only">{taskStatusLabel(task, lang)}</span><span>{taskCode(task)}</span> {task.title}
                         </button>
                       </li>
                     ))}
@@ -1379,7 +1383,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
                   ) : <h3>{t('已取消')} <span>{cancelledTasks.length}</span></h3>}
                   {cancelledOpen ? cancelledTasks.map((task) => (
                     <button type="button" className="exec-task" key={task.id} data-task={task.id} data-status={task.status} onClick={() => openTaskDrawer(task.id)}>
-                      <span className="room-task-code">{taskCode(task.id)}</span>
+                      <span className="room-task-code">{taskCode(task)}</span>
                       <strong>{task.title}</strong>
                     </button>
                   )) : null}

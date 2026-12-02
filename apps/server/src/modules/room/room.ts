@@ -100,6 +100,8 @@ export interface RoomTask {
   brief?: TaskBrief | null;
   /** When the task was completed (the group's timeline). Null while it is not, and on tasks from before it was kept. */
   completedAt?: string | null;
+  /** The task's number in its group (T-1, T-2, …): each group counts its own. Older tasks fall back to the id's number. */
+  no?: number;
 }
 
 /** A passage from the company's knowledge that bears on a task, with where it came from. */
@@ -418,8 +420,15 @@ export function shortTitle(title: string, max = 28): string {
   return line.length > max ? line.slice(0, max) + '…' : line;
 }
 
-export function taskCode(task: Pick<RoomTask, 'id'>): string {
-  return `T-${/(\d+)$/.exec(task.id)?.[1] ?? task.id}`;
+export function taskCode(task: Pick<RoomTask, 'id' | 'no'>): string {
+  return `T-${taskNo(task) ?? task.id}`;
+}
+
+/** The number people use for a task: its number in its group, or for older tasks the number in its id. */
+export function taskNo(task: Pick<RoomTask, 'id' | 'no'>): number | null {
+  if (typeof task.no === 'number') return task.no;
+  const match = /(\d+)$/.exec(task.id);
+  return match ? Number(match[1]) : null;
 }
 
 const STATE_TEXT: Record<string, string> = {
@@ -958,6 +967,8 @@ export class CommandRoom {
     const waiting = offline || modelDown;
     const task: RoomTask = {
       id: `task_${message.seq}`,
+      // Each group is its own project: its tasks are numbered from T-1, apart from every other group's.
+      no: this.nextTaskNo(input.roomId),
       tenantId: input.tenantId,
       roomId: input.roomId,
       projectId: input.projectId ?? original?.projectId ?? null,
@@ -1417,8 +1428,8 @@ export class CommandRoom {
     const visible = this.listTasks(viewer, roomId);
     const wanted = numbers === 'all'
       ? visible.filter((task) => OPEN.has(task.status))
-      : numbers.map((n) => visible.find((task) => task.id === `task_${n}`)).filter((task): task is RoomTask => Boolean(task));
-    const skipped = numbers === 'all' ? [] : numbers.filter((n) => !wanted.some((task) => task.id === `task_${n}` && OPEN.has(task.status))).map((n) => `T-${n}`);
+      : numbers.map((n) => visible.find((task) => taskNo(task) === n)).filter((task): task is RoomTask => Boolean(task));
+    const skipped = numbers === 'all' ? [] : numbers.filter((n) => !wanted.some((task) => taskNo(task) === n && OPEN.has(task.status))).map((n) => `T-${n}`);
     const retry: RetryRequest[] = [];
     for (const task of wanted) {
       if (!OPEN.has(task.status) || task.approval !== 'none' || task.hold) continue;
@@ -1795,14 +1806,27 @@ export class CommandRoom {
   answerAboutTask(body: string, viewer: Viewer, roomId: string): string | null {
     const number = askedTaskNumber(body);
     if (number === null) return null;
-    return this.answerTask(`task_${number}`, viewer, roomId);
+    const task = this.taskByNumber(viewer, roomId, number);
+    return task ? this.answerTask(task.id, viewer, roomId) : `我看不到 T-${number} 这个任务：它不在这个群，或不在你能看到的范围里。`;
+  }
+
+  /** The task people call T-n in this group, when this person can see it. */
+  taskByNumber(viewer: Viewer, roomId: string, number: number): RoomTask | null {
+    return this.listTasks(viewer, roomId).find((task) => taskNo(task) === number) ?? null;
+  }
+
+  /** The next number in a group: one past the highest there, so each group starts at T-1. */
+  private nextTaskNo(roomId: string): number {
+    let high = 0;
+    for (const task of this.tasks) if (task.roomId === roomId) high = Math.max(high, taskNo(task) ?? 0);
+    return high + 1;
   }
 
   /** A task's title, state, who has it, what happens next and its latest report: Super Agent's answer about it. */
   answerTask(taskId: string, viewer: Viewer, roomId: string): string {
     const task = this.listTasks(viewer, roomId).find((item) => item.id === taskId);
-    const number = /(\d+)$/.exec(taskId)?.[1] ?? taskId;
-    if (!task) return `我看不到 T-${number} 这个任务：它不在这个房间，或不在你能看到的范围里。`;
+    if (!task) return `我看不到 ${taskCode({ id: taskId })} 这个任务：它不在这个群，或不在你能看到的范围里。`;
+    const number = taskNo(task);
     const employee = this.employees().find((item) => item.id === task.employeeId)?.name ?? '数字员工';
     const state = stateText(task);
     const report = [...this.messages].reverse().find((message) => message.kind === 'report' && message.taskIds.includes(task.id));

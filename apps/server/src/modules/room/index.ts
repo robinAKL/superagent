@@ -438,7 +438,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   // "任务t296啊 你没有完成啊", or "怎么还没好" as a follow-up on a task: a nudge about work already given, never new work.
   // Super Agent answers with the task's state and, when the task is open but not being worked, sends it again.
   const nudgedId = names(body.body) || !complainsNotDone(body.body) ? null
-    : aboutTask !== null ? `task_${askedTaskNumber(body.body)}`
+    : aboutTask !== null ? room.taskByNumber(viewer, body.roomId, askedTaskNumber(body.body) ?? -1)?.id ?? null
       : typeof body.followupTo === 'string' && body.followupTo ? body.followupTo : null;
   if (nudgedId && !room.hasClientMessage(body.roomId, body.clientMessageId)) {
     aboutTask ??= room.answerTask(nudgedId, viewer, body.roomId);

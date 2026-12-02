@@ -57,6 +57,7 @@ interface TaskContext {
   watch?: RoomTask['watch'];
   brief?: TaskBrief | null;
   completedAt?: string | null;
+  no?: number | null;
 }
 
 const KINDS = new Set<MessageKind>(['message', 'reply', 'report', 'review', 'cancel', 'hold', 'resume', 'contract', 'nudge']);
@@ -155,6 +156,7 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
         watch: task.watch ?? null,
         brief: task.brief ?? null,
         completedAt: task.completedAt ?? null,
+        no: task.no ?? null,
       } satisfies TaskContext),
     ]);
   }
@@ -252,6 +254,7 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
         watch: context.watch ?? null,
         brief: cleanBrief(context.brief),
         completedAt: context.completedAt ?? null,
+        ...(typeof context.no === 'number' ? { no: context.no } : {}),
       };
     }),
     members: [...byRoom.entries()].map(([roomId, userIds]) => ({ roomId, userIds })),
