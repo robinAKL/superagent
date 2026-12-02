@@ -249,6 +249,13 @@ export class TenancyService {
     return next;
   }
 
+  /** Who an account is in a company, for a computer paired with it: its name, email and the company's name. */
+  async account(tenantId: string, userId: string): Promise<{ name: string; email: string | null; company: string } | null> {
+    const member = (await this.store.members(tenantId)).find((m) => m.userId === userId && m.status === 'active');
+    if (!member) return null;
+    return { name: member.displayName, email: member.email, company: (await this.store.company(tenantId))?.name ?? 'INNOPRO' };
+  }
+
   async members(user: UserContext): Promise<Member[]> {
     return (await this.store.members(user.tenantId)).filter((m) => m.status === 'active');
   }

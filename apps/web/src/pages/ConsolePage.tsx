@@ -29,7 +29,7 @@ const TEXT = {
     approvals: '等你决定的请求', limit: '公司权限上限', limitHelp: '公司里任何电脑上，数字员工不经询问最多能做到哪一步。',
     computers: '我的电脑', none: '你还没有连接电脑。', download: '下载 Link', connect: '连接电脑',
     employees: '在这台电脑上的数字员工', noEmployees: '这台电脑上还没有数字员工。', newEmployee: '在这台电脑上创建数字员工',
-    revoke: '断开这台电脑', revokeAsk: '断开「{name}」？断开后这台电脑上的 Link 不再接活，需要重新配对。', failed: '没有保存成功，请重试。',
+    revoke: '断开这台电脑', revokeAsk: '断开「{name}」？断开后这台电脑上的 Link 不再接活；要再用，在 Link 托盘点「重新绑定」。', failed: '没有保存成功，请重试。',
     st_registered: '在线', st_live: '工作中', st_waiting_auth: '需要登录', st_offline: '离线', st_revoked: '已断开',
     strict: '严格', standard: '标准', full: '全部放行',
   },

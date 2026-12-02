@@ -281,3 +281,21 @@ it('a heartbeat from a bound computer shows its employee as reachable in the com
     employeesState.current = previous;
   }
 });
+
+it('tells Link whose account it is paired with, and Link can unpair itself', async () => {
+  const a = await app();
+  const started = await start(a);
+  await a.inject({ method: 'POST', url: `/api/v1/workers/pair/${started.userCode}/allow`, headers: { 'x-test-user': `user-robin|employee|${TENANT}` } });
+  const token = (await a.inject({ method: 'POST', url: '/api/v1/worker-link/pair/poll', payload: { deviceCode: started.deviceCode } })).json().token as string;
+  const auth = { authorization: `Bearer ${token}` };
+
+  const account = await a.inject({ method: 'POST', url: '/api/v1/worker-link/account', headers: auth, payload: {} });
+  expect(account.statusCode).toBe(200);
+  // Without the company directory (this test) the account is named by its user id.
+  expect(account.json()).toMatchObject({ userId: 'user-robin', name: 'user-robin', computer: 'Robin-PC' });
+
+  const unpaired = await a.inject({ method: 'POST', url: '/api/v1/worker-link/unpair', headers: auth, payload: {} });
+  expect(unpaired.json().status).toBe('revoked');
+  // The token stops working at once.
+  expect((await a.inject({ method: 'POST', url: '/api/v1/worker-link/account', headers: auth, payload: {} })).statusCode).toBe(401);
+});
