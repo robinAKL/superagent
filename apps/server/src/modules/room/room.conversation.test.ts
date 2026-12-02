@@ -89,6 +89,21 @@ it('a report saying the work was not done is not a completion: Super Agent says 
   const listed = say(service, owner, '@销售员工 列出项目文件').task!;
   service.report(listed.id, 'user-sales', ['项目里有 3 个文件：a.md、b.csv、c.txt。', '', '另外日志里有一行旧的 failed to connect，与本任务无关。'].join('\n'), 'r2');
   expect(service.listTasks(owner).find((item) => item.id === listed.id)?.status).toBe('completed');
+
+  // T-453: a line of context first, then the verdict Link asks for. Not a completion; the reason quotes the verdict.
+  const login = say(service, owner, '@销售员工 打开 Facebook 查找潜在客户').task!;
+  const loginCode = 'T-' + login.id.split('_')[1];
+  service.report(login.id, 'user-sales', [
+    '已用员工浏览器重试，Facebook 仍显示登录页。',
+    '没有做成：Facebook 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，登录一次后告诉我重试。',
+  ].join('\n'), 'r4');
+  expect(service.listTasks(owner).find((item) => item.id === login.id)).toMatchObject({ status: 'waiting', waitingReason: '没有做成' });
+  expect(service.eventsAfter('room-1', 0, owner).at(-1)!.body).toContain(`${loginCode}「打开 Facebook 查找潜在客户」没有做成，我没有把它算作完成。原因：没有做成：Facebook 需要登录。`);
+
+  // A verdict word inside a sentence, not opening a line, is still part of a result.
+  const summary = say(service, owner, '@销售员工 汇总本周任务').task!;
+  service.report(summary.id, 'user-sales', ['本周 12 个任务，11 个完成。', 'T-7 当时显示未完成，后来已补做。'].join('\n'), 'r5');
+  expect(service.listTasks(owner).find((item) => item.id === summary.id)?.status).toBe('completed');
 });
 
 it('naming an employee with work creates one task carrying who, the source message and the prompt snapshot', () => {
