@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { useT, type Dict } from '../i18n';
+import { WorkspaceFolders } from './WorkspaceFolders';
 
 /**
  * A digital employee is born on a computer: whoever installed Link there and signed in creates one (a name and what it
@@ -34,7 +35,10 @@ interface Device {
   id: string;
   name: string;
   revokedAt: number | null;
-  capabilities?: { projects?: Array<{ id: string; name: string; directory?: string }>; roomAssignments?: Array<{ employeeId: string; projectId: string }> };
+  capabilities?: {
+    projects?: Array<{ id: string; name: string; directory?: string }>; roomAssignments?: Array<{ employeeId: string; projectId: string }>;
+    workspaceRoot?: string; groupFolders?: Array<{ roomId: string; directory: string }>;
+  };
 }
 
 const POLL_MS = 5_000;
@@ -100,6 +104,7 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
     <section className="panel setup-card own-employee" aria-labelledby={`own-employee-${workerId}`} data-own-employee={workerId}>
       <h2 id={`own-employee-${workerId}`} className="h2">{t('title')}</h2>
       <p className="helper">{t('lead')}{device ? ` (${device.name})` : ''}</p>
+      {device?.capabilities ? <WorkspaceFolders capabilities={device.capabilities} /> : null}
       {created ? (
         <div className="own-employee-done" role="status">
           <p>{t('created').replace('{name}', created)}</p>

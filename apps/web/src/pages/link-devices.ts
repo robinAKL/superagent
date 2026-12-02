@@ -47,6 +47,9 @@ export interface LinkDevice {
     browser?: 'visible' | 'background';
     /** The Link release on the computer, from Link 0.1.19. */
     linkVersion?: string;
+    /** Where Link keeps the groups' folders, and the one it made for each group (group tasks run there). */
+    workspaceRoot?: string;
+    groupFolders?: Array<{ roomId: string; directory: string }>;
   };
 }
 

@@ -3,6 +3,7 @@ import { LocalClients, type ClientUsers } from './LocalClients';
 import { LinkRunLog } from './LinkRunLog';
 import { api } from '../api';
 import { useT, type Dict } from '../i18n';
+import { WorkspaceFolders } from './WorkspaceFolders';
 import { agentLabel, allowsBinding, LINK_INSTALLER_URL, projectFolder, useLinkDevices, type LinkBinding, type LinkDevice } from './link-devices';
 
 const TEXT = {
@@ -160,6 +161,7 @@ export function WorkerConnectPanel() {
             <span className={`link-device-status is-${w.status}`}>{t(w.status)}</span>
           </div>
           {w.capabilities.agents?.length ? <p className="helper">{t('agents')} · {w.capabilities.agents.map(agentLabel).join(' · ')}</p> : null}
+          {w.status !== 'revoked' ? <WorkspaceFolders capabilities={w.capabilities} /> : null}
           {w.kind === 'link' && w.status !== 'revoked' ? <LinkRunLog device={w} /> : null}
           {w.kind === 'link' && w.status !== 'revoked' ? <LocalClients device={w} users={clientUsers(w, employees ?? [])} onChanged={() => void load()} /> : null}
           {w.status !== 'revoked' ? <>

@@ -802,6 +802,8 @@ export function roomView(info: RoomInfo, viewer: Viewer) {
     createdByUserId: info.createdByUserId,
     createdAt: info.createdAt,
     archivedAt: info.archivedAt,
+    // The group's folder name on its employees' computers (Link's groups\<folder>).
+    folder: info.id === DEFAULT_ROOM_ID ? null : info.folder ?? info.id,
     canManage: room.canManageRoom(info.id, viewer),
   };
 }

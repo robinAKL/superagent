@@ -221,9 +221,20 @@ export async function dispatchWaitingRoomTasks(tenantId: string, employeeId: str
     await flushRoom();
     if (await workersState.registry.appendEvent(task.tenantId, target.workerId, 'wake', {
       roomTaskId: roomRunId(task.id, sendNumber(task)), projectId: target.projectId, prompt: roomState.current.dispatchPrompt(task), attempt: sendNumber(task),
+      ...groupOf(task),
     }, 'super-agent', workersState.now(), task.id)) sent++;
   }
   return sent;
+}
+
+/**
+ * The group a task is in, for Link: it runs a group's tasks in that group's own folder (under its workspace root),
+ * named once when the group was made. The company room's tasks run in the employee's own project folder.
+ */
+function groupOf(task: RoomTask): { room?: { id: string; name: string; folder: string } } {
+  if (task.roomId === DEFAULT_ROOM_ID) return {};
+  const info = roomState.current.roomInfo(task.roomId);
+  return info ? { room: { id: info.id, name: info.name, folder: info.folder ?? info.id } } : {};
 }
 
 /** The wake number Link compares: how many times the task has been sent again (0 for the first send). */
@@ -235,6 +246,7 @@ export async function queueRoomDispatch(task: RoomTask, target: { workerId: stri
     projectId: target.projectId,
     prompt: roomState.current.dispatchPrompt(task),
     attempt,
+    ...groupOf(task),
   }, 'super-agent', workersState.now(), task.id);
 }
 
@@ -718,17 +730,22 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     };
     const worker = req.worker!;
     if (body.capabilities && typeof body.capabilities === 'object') {
-      const { agents, projects, mcpServers, clients, linkVersion } = cleanCapabilities(body.capabilities);
+      const { agents, projects, mcpServers, clients, linkVersion, workspaceRoot, groupFolders } = cleanCapabilities(body.capabilities);
       if (mcpServers && worker.kind === 'link') {
         await announceMcpChanges(worker, worker.capabilities.mcpServers, mcpServers, now).catch((error: unknown) => console.warn(`mcp announce failed: ${error instanceof Error ? error.message : String(error)}`));
       }
       const versionChanged = worker.kind === 'link' && linkVersion && linkVersion !== worker.capabilities.linkVersion;
-      if (agents || (projects && worker.kind === 'link') || (mcpServers && worker.kind === 'link') || (clients && worker.kind === 'link') || versionChanged) {
+      // Where Link keeps the groups' folders, and the ones it made: shown to people, never used to pick a folder.
+      const foldersChanged = worker.kind === 'link' && ((workspaceRoot && workspaceRoot !== worker.capabilities.workspaceRoot)
+        || (groupFolders && JSON.stringify(groupFolders) !== JSON.stringify(worker.capabilities.groupFolders ?? [])));
+      if (agents || (projects && worker.kind === 'link') || (mcpServers && worker.kind === 'link') || (clients && worker.kind === 'link') || versionChanged || foldersChanged) {
         await workersState.registry.patchCapabilities(worker.tenantId, worker.id, {
           ...(agents ? { agents } : {}), ...(worker.kind === 'link' && projects ? { projects } : {}),
           ...(worker.kind === 'link' && mcpServers ? { mcpServers } : {}),
           ...(worker.kind === 'link' && clients ? { clients } : {}),
           ...(versionChanged ? { linkVersion } : {}),
+          ...(foldersChanged && workspaceRoot ? { workspaceRoot } : {}),
+          ...(foldersChanged && groupFolders ? { groupFolders } : {}),
         });
       }
     }
