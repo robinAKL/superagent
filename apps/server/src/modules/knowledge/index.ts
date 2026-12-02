@@ -82,6 +82,12 @@ export const knowledgeModule: FastifyPluginAsync<{ deps?: KnowledgeDeps }> = asy
   app.post('/uploads', async (req,reply) => {const result=await service!.upload(req.user!,body(req));return result.error?reply.code(502).send({...result,message:result.error,error:'source_sync_failed'}):result;});
   app.post('/files', { bodyLimit: 28 * 1024 * 1024 }, req => service!.uploadBinary(req.user!, body(req)));
   app.post('/local-materials', { bodyLimit: 28 * 1024 * 1024 }, req => service!.uploadLocal(req.user!, body(req)));
+  /** Someone's own knowledge (no roomId), or a group's they are in: what is in it, and taking a file out. */
+  app.get<{ Querystring: { roomId?: string } }>('/library', (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return service!.library(req.user!, req.query.roomId);
+  });
+  app.delete<{ Params: { id: string } }>('/library/:id', req => service!.removeLocal(req.user!, req.params.id));
   app.post('/items/confirm', req => service!.confirmMany(req.user!, body(req)));
   app.post<{ Params: { id: string } }>('/items/:id/profile', req => service!.editProfile(req.user!, req.params.id, body(req)));
   app.post<{ Params: { id: string } }>('/items/:id/confirm', req => service!.confirm(req.user!, req.params.id, String(body(req).version ?? '')));

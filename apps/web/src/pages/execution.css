@@ -619,3 +619,24 @@
 .room-group-check.is-locked { cursor: default; opacity: .75; }
 .room-group-actions { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
 @media (max-width: 800px) { .room-group-current { max-width: 160px; } .room-group-menu { width: min(300px, 90vw); } }
+
+/* Super Agent's brief on a task: the requirement explained, then the company knowledge it attached. */
+.task-brief-text { margin: 0 0 var(--space-xs); white-space: pre-wrap; }
+.task-brief-notes { list-style: none; margin: var(--space-2xs) 0 0; padding: 0; display: grid; gap: var(--space-xs); }
+.task-brief-notes li { display: grid; gap: 2px; padding-left: var(--space-sm); border-left: 2px solid var(--color-soft-rule); font-size: 13px; }
+.task-brief-notes small { color: var(--color-muted); }
+
+/* Knowledge beside the conversation: the group's shelf, then my own. */
+.room-kb { display: grid; gap: var(--space-lg); overflow-y: auto; min-height: 0; }
+.room-kb-shelf { display: grid; gap: var(--space-xs); }
+.room-kb-shelf header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.room-kb-shelf h3 { margin: 0; font-size: 15px; }
+.room-kb-shelf .helper { margin: 0; font-size: 12px; color: var(--color-muted); }
+.room-kb-empty { margin: 0; color: var(--color-subtle); font-size: 13px; }
+.room-kb-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.room-kb-list li { display: grid; grid-template-columns: 1fr auto; align-items: baseline; column-gap: var(--space-sm); padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm); background: var(--color-paper); border: 1px solid var(--color-soft-rule); font-size: 13px; }
+.room-kb-list li small { grid-column: 1; color: var(--color-muted); font-size: 12px; }
+.room-kb-list li .exec-link { grid-column: 2; grid-row: 1 / span 2; }
+.room-kb-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-kb-list li.is-parsing { opacity: .7; }

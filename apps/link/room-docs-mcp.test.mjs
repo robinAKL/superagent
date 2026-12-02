@@ -72,3 +72,23 @@ test('the server config keeps the secret off the command line and is removed aft
   assert.equal(roomDocsServer({ directory: 'C:/work' }, null), null);
   assert.match(ROOM_DOCS_HINT, /room_document_upload/);
 });
+
+test('knowledge_search goes through Link for this task and says where each passage comes from', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kb-'));
+  const bridgeFile = join(dir, 'bridge.json');
+  writeFileSync(bridgeFile, JSON.stringify({ url: 'http://127.0.0.1:4567/room-docs', secret: 's3cret' }));
+  const calls = [];
+  const fetcher = async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body) });
+    if (url.endsWith('/knowledge-search')) return Response.json({ results: [{ id: 'd1', version: 'v1', title: '发布流程', quote: '上线前先在预发验证。', locator: '发布流程.md#L3', scope: 'personal' }] });
+    return Response.json({ title: '发布流程', text: '全文', truncated: false });
+  };
+  const env = { SUPERAGENT_ROOM_DOCS_FILE: bridgeFile, SUPERAGENT_ROOM_DOCS_DIR: dir };
+  const found = await runTool('knowledge_search', { query: '发布' }, { env, fetcher });
+  assert.equal(calls[0].url, 'http://127.0.0.1:4567/room-docs/knowledge-search');
+  assert.deepEqual(calls[0].body, { query: '发布' });
+  assert.deepEqual(found.results[0], { documentId: 'd1', version: 'v1', title: '发布流程', passage: '上线前先在预发验证。', where: '发布流程.md#L3', from: "your owner's own knowledge" });
+  const read = await runTool('knowledge_read', { documentId: 'd1', version: 'v1' }, { env, fetcher });
+  assert.equal(read.text, '全文');
+  await assert.rejects(runTool('knowledge_search', { query: ' ' }, { env, fetcher }), /query is required/);
+});

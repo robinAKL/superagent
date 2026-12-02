@@ -9,6 +9,7 @@ import { Icon } from '../components/Icon';
 import { RichText } from '../components/RichText';
 import { GettingStarted } from '../components/GettingStarted';
 import { McpSignIn } from './McpSignIn';
+import { RoomKnowledge } from './RoomKnowledge';
 import { chooseRoom, DEFAULT_ROOM_ID, rememberedRoom, rememberRoom, RoomGroupSheet, RoomSwitcher, type RoomGroup } from './RoomGroups';
 import { api } from '../api';
 import {
@@ -115,6 +116,8 @@ export interface ApiTask {
   runId?: string | null;
   /** Super Agent's notes on the open task; `rejected` is the computer's update it turned down (Link reports it). */
   watch?: { rejected?: { runId: string; call: 'progress' | 'report'; status: number; code: string; at: string } | null } | null;
+  /** What Super Agent told the employee with the task: the requirement explained, and company knowledge for it. */
+  brief?: { explanation: string | null; knowledge: Array<{ title: string; quote: string; locator: string }> } | null;
 }
 
 /**
@@ -533,7 +536,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
   const [roomFiles, setRoomFiles] = useState<RoomFile[] | null>(null);
   const [maxFileBytes, setMaxFileBytes] = useState(DEFAULT_MAX_BYTES);
   const [previewFile, setPreviewFile] = useState<FileRef | null>(null);
-  const [sideTab, setSideTab] = useState<'tasks' | 'files'>('tasks');
+  const [sideTab, setSideTab] = useState<'tasks' | 'files' | 'knowledge'>('tasks');
   const [dragging, setDragging] = useState(false);
   const filePicker = useRef<HTMLInputElement | null>(null);
   const lastSeq = useRef(0);
@@ -1115,7 +1118,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
           ) : null}
           <h2 className="room-agents-title">{t('成员')} <span className="room-count">{employees.length + 1}</span></h2>
           <ul>
-            <AgentRow id="super-agent" name={t('超级智能体')} role={t('协调与分派')} state={states.superAgent} tag={t('主持')}
+            <AgentRow id="super-agent" name={t('超级智能体')} role={t('派活、跟进、讲需求')} state={states.superAgent} tag={t('主持')}
               speaking={speaking === 'super-agent'} icon={<Icon name="brain" size={18} />} />
             {employees.map((employee) => {
               const live = states.employees[employee.id] ?? { state: 'idle' as const, open: 0 };
@@ -1286,8 +1289,13 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
             <button type="button" role="tab" aria-selected={sideTab === 'files'} data-side-tab="files" onClick={() => setSideTab('files')}>
               <h2>{t('文件')} <span className="room-count">{roomFiles?.length ?? 0}</span></h2>
             </button>
+            <button type="button" role="tab" aria-selected={sideTab === 'knowledge'} data-side-tab="knowledge" onClick={() => setSideTab('knowledge')}>
+              <h2>{t('知识库')}</h2>
+            </button>
           </div>
-          {sideTab === 'files' ? (
+          {sideTab === 'knowledge' ? (
+            <RoomKnowledge roomId={roomId} isCompanyRoom={roomId === DEFAULT_ROOM_ID} owner={!!viewer?.owner} viewerId={viewerId} lang={lang} />
+          ) : sideTab === 'files' ? (
             <RoomFilesList files={roomFiles} viewerId={viewerId} owner={!!viewer?.owner} onOpen={setPreviewFile}
               onJump={(messageId) => { setStreamFilter('all'); setStreamQuery(''); jumpTo(messageId); }} onRemoved={() => void pull()} />
           ) : tasks.length === 0 ? (
@@ -1371,6 +1379,22 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
                   {source ? <button type="button" className="exec-link" onClick={() => jumpTo(source.id)}>{t('回到原消息')}</button> : null}
                 </dd>
               </div>
+              {openTask.brief?.explanation || openTask.brief?.knowledge.length ? (
+                <div>
+                  <dt>{t('给员工的说明')}</dt>
+                  <dd data-brief>
+                    {openTask.brief.explanation ? <p className="task-brief-text">{openTask.brief.explanation}</p> : null}
+                    {openTask.brief.knowledge.length ? <>
+                      <small>{t('Super Agent 附上的公司知识')}</small>
+                      <ul className="task-brief-notes">
+                        {openTask.brief.knowledge.map((note, index) => (
+                          <li key={index}>{note.title ? <strong>{note.title}</strong> : null}<span>{note.quote}</span>{note.locator ? <small>{note.locator}</small> : null}</li>
+                        ))}
+                      </ul>
+                    </> : null}
+                  </dd>
+                </div>
+              ) : null}
               {openTask.followupTo ? (
                 <div>
                   <dt>{t('追问自')}</dt>

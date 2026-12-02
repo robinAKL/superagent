@@ -1,6 +1,6 @@
 import type { KnowledgeSourcePlugin, SourceContent, UserContext } from '@superagent/shared';
 import { runAsTenant } from '../../tenancy.js';
-import { confirmSource, evidenceValid, hash, hydrate, id, invalidateAnalyses, KnowledgeError, mayRead, positionedChunks, selectedItem, requireManager, signature, snapshot, stamp, type KnowledgeState, type Evidence, type Recommendation } from './domain.js';
+import { confirmSource, evidenceValid, hash, hydrate, id, invalidateAnalyses, KnowledgeError, knowledgeHooks, mayRead, principalsOf, roomPrincipal, positionedChunks, selectedItem, requireManager, signature, snapshot, stamp, type KnowledgeState, type Evidence, type Recommendation } from './domain.js';
 import { managedSource, publicSourceScope, sourceScope, type SourceResource } from './sources.js';
 import type { Connection, Item } from './store.js';
 import type { AuditSink } from '../audit/audit.js';
@@ -21,6 +21,8 @@ import type { AnalysisGateway } from '../analysis/gateway-model.js';
 import { orgEmployeeId, type OrganizationSink } from '../employees/organization.js';
 import { companyContext } from '../sop/index.js';
 import { mergeByOverlap, TEAM_SIZE_MAX, TeamPlanError, validateTeamPlan, type PlanRole, type PlanSourceRole, type TeamPlan } from './team-plan.js';
+/** Where a passage comes from: someone's personal knowledge, a group's, or a company source. */
+export type KnowledgeScope = 'personal' | 'group' | 'company';
 export interface KnowledgeDeps {
   repo: KnowledgeRepository;
   plugins?: Record<string, KnowledgeSourcePlugin>;
@@ -75,7 +77,7 @@ export class KnowledgeService {
   }
   private connectionAllowed(state: KnowledgeState, ctx: UserContext, connectionId: string): boolean {
     const conn = state.source.connections.find(c => c.id === connectionId), meta = state.connectionMeta[connectionId];
-    if (!conn || !meta?.audience.includes(ctx.userId) || !meta.projectIds.every(p => ctx.projectScopes.includes(p))) return false;
+    if (!conn || !meta?.audience.some(p => principalsOf(ctx).includes(p)) || !meta.projectIds.every(p => ctx.projectScopes.includes(p))) return false;
     if (managedSource(conn.pluginId) && !isPublicMcpScope(conn.scope)) { try { sourceScope(this.deps.sourceResources ?? [], ctx, conn.pluginId, conn.scope, state.connectionMeta[conn.id]!.audience); return true; } catch { return false; } }
     if (conn.pluginId !== 'database') return true;
     try { return !!this.deps.database?.scope(ctx, conn.scope); } catch { return false; }
@@ -135,7 +137,7 @@ export class KnowledgeService {
       ...this.recommendationView(s, ctx),
       organizationConfirmedAt: s.organization?.confirmedAt,
       canConfirm: ctx.roles.some(role => role === 'owner' || role === 'admin'),
-      parseJobs: s.parseJobs.filter(j => j.actor.userId === ctx.userId && s.connectionMeta[j.connectionId]?.audience.includes(ctx.userId) && s.connectionMeta[j.connectionId]!.projectIds.every(p => ctx.projectScopes.includes(p))).map(j => ({ id: j.id, name: j.name, status: j.status, error: j.error })),
+      parseJobs: s.parseJobs.filter(j => j.actor.userId === ctx.userId && s.connectionMeta[j.connectionId]?.audience.some(p => principalsOf(ctx).includes(p)) && s.connectionMeta[j.connectionId]!.projectIds.every(p => ctx.projectScopes.includes(p))).map(j => ({ id: j.id, name: j.name, status: j.status, error: j.error })),
     };
   }
   async createConnection(ctx: UserContext, input: Record<string, unknown>) {
@@ -307,11 +309,16 @@ export class KnowledgeService {
     requireManager(ctx); if (!this.deps.binary) throw new KnowledgeError('parser_unavailable', 'Azure 文档解析和文件存储尚未配置。', 503);
     return queueBinaryUpload(this.deps.repo, this.deps.binary, ctx, input);
   }
-  private automaticLocalConnection(state: KnowledgeState, ctx: UserContext): string {
+  /**
+   * The connection that holds someone's personal knowledge (read by them, the digital employees they answer for and
+   * Super Agent) or one group's knowledge (read by everyone and every digital employee in the group).
+   */
+  private automaticLocalConnection(state: KnowledgeState, ctx: UserContext, roomId: string | null = null): string {
     if (state.disabledPlugins.includes('local-file')) throw new KnowledgeError('plugin_disabled', '本地上传已暂停。', 409);
+    const owner = roomId ? roomPrincipal(roomId) : ctx.userId;
     const existing = state.source.connections.find(c => {
       const meta = state.connectionMeta[c.id];
-      return c.pluginId === 'local-file' && meta?.localUpload && meta.audience[0] === ctx.userId;
+      return c.pluginId === 'local-file' && meta?.localUpload && meta.audience[0] === owner;
     });
     if (existing) {
       if (existing.status !== 'confirmed') throw new KnowledgeError('source_denied', '本地上传来源暂不可用。', 403);
@@ -319,21 +326,34 @@ export class KnowledgeService {
     }
     const connectionId = id();
     state.source.connections.push({ id: connectionId, pluginId: 'local-file', scope: {}, credentialRef: null, status: 'confirmed', cursor: null, confirmedBy: ctx.userId });
-    state.connectionMeta[connectionId] = { name: '本地上传', audience: [ctx.userId], projectIds: [], localUpload: true };
+    state.connectionMeta[connectionId] = roomId
+      ? { name: '群知识库', audience: [owner], projectIds: [], localUpload: true, roomId }
+      : { name: '我的知识库', audience: [owner], projectIds: [], localUpload: true };
     return connectionId;
   }
+  /** The group an upload goes to, when it names one: the person must be in it. Null is their personal knowledge. */
+  private uploadRoom(ctx: UserContext, input: Record<string, unknown>): string | null {
+    if (input.roomId === undefined || input.roomId === null || input.roomId === '') return null;
+    const roomId = bounded(input.roomId, 64, '群');
+    if (!/^[\w-]{1,64}$/.test(roomId) || !knowledgeHooks.inRoom(ctx, roomId)) throw new KnowledgeError('room_denied', '你不在这个群里，不能往它的知识库传资料。', 403);
+    return roomId;
+  }
+  /**
+   * Any member adds to their own knowledge, or to a group's they are in. The file is in use at once (the uploader
+   * vouches for their own material); company-wide sources still go through a manager.
+   */
   async uploadLocal(ctx: UserContext, input: Record<string, unknown>) {
-    requireManager(ctx);
+    const roomId = this.uploadRoom(ctx, input);
     const name = bounded(input.name, 180, '文件名');
     if (/[\\/\x00-\x1f]/.test(name)) throw new KnowledgeError('invalid_file', '文件名无效。');
     if (input.text === undefined && /\.xlsm$/i.test(name)) {
-      return this.publishLocalContent(ctx, name, await parseMacroWorkbook(decodeUpload(input.base64), name));
+      return this.publishLocalContent(ctx, name, await parseMacroWorkbook(decodeUpload(input.base64), name), roomId);
     }
     const mime = input.text === undefined ? mimeFor(name) : null;
     if (mime) {
       if (!this.deps.binary) throw new KnowledgeError('parser_unavailable', 'Azure 文档解析和文件存储尚未配置。', 503);
       const bytes = decodeUpload(input.base64);
-      const connectionId = await this.deps.repo.transact(ctx, s => this.automaticLocalConnection(s, ctx));
+      const connectionId = await this.deps.repo.transact(ctx, s => this.automaticLocalConnection(s, ctx, roomId));
       const job = await queueDocument(this.deps.repo, this.deps.binary, ctx, connectionId, name, bytes, mime);
       return { status: job.status === 'completed' ? 'ready' : 'processing', jobId: job.id };
     }
@@ -350,16 +370,16 @@ export class KnowledgeService {
     const text = typeof decoded === 'string' ? decoded : '';
     if (!text.trim()) throw new KnowledgeError('unreadable_file', '未能读取资料内容。', 422);
     if (/[\x00-\x08\x0e-\x1f]/.test(text)) throw new KnowledgeError('unsupported_file', '无法读取此文件格式。');
-    return this.publishLocalContent(ctx, name, textWithLineAnchors(text, name));
+    return this.publishLocalContent(ctx, name, textWithLineAnchors(text, name), roomId);
   }
-  private async publishLocalContent(ctx: UserContext, name: string, content: SourceContent) {
+  private async publishLocalContent(ctx: UserContext, name: string, content: SourceContent, roomId: string | null = null) {
     return this.deps.repo.transact(ctx, async s => {
-      const connectionId = this.automaticLocalConnection(s, ctx);
+      const connectionId = this.automaticLocalConnection(s, ctx, roomId);
       const store = hydrate(s.source);
       if (!store.currentItem(connectionId, name) && s.source.items.filter(item => item.current && item.connectionId === connectionId).length >= 200) {
         throw new KnowledgeError('corpus_limit', '试点资料数已达到上限。', 409);
       }
-      const plugin = createLocalFilePlugin(new Map([[connectionId, [{ name, content, version: hash(content.text), audience: [ctx.userId] }]]]));
+      const plugin = createLocalFilePlugin(new Map([[connectionId, [{ name, content, version: hash(content.text), audience: [...s.connectionMeta[connectionId]!.audience] }]]]));
       const result = await syncConnection(store, plugin, connectionId);
       const item = store.currentItem(connectionId, name);
       if (result.error || !item || item.status !== 'parsed') throw new KnowledgeError('unreadable_file', '未能读取资料内容。', 422);
@@ -437,7 +457,52 @@ export class KnowledgeService {
     const chunks = positionedChunks(state, item).flatMap(c => { if (remaining <= 0) return []; const text = c.text.slice(0, remaining); remaining -= text.length; return [{ text, locator: c.locator, start: c.start, end: c.start + text.length }]; });
     return { id: hash(item.id), title: item.title, version: item.version, locator: item.locator, chunks, truncated: remaining === 0 };
   }
-  async search(ctx: UserContext, query: string, { checkSourceAccess = false } = {}): Promise<{ answer: string; hits: SearchHit[] }> {
+  /**
+   * A person's own knowledge, or a group's (when they are in it): what was uploaded, newest first, with who added it
+   * and whether this person may remove it (whoever added it, or a manager).
+   */
+  async library(ctx: UserContext, roomIdInput?: unknown) {
+    const roomId = roomIdInput === undefined || roomIdInput === '' ? null : this.uploadRoom(ctx, { roomId: roomIdInput });
+    const owner = roomId ? roomPrincipal(roomId) : ctx.userId;
+    const s = await this.deps.repo.read(ctx);
+    const connections = new Set(Object.entries(s.connectionMeta).filter(([, meta]) => meta.localUpload && meta.audience[0] === owner).map(([connectionId]) => connectionId));
+    const manager = ctx.roles.some(r => r === 'owner' || r === 'admin');
+    const items = s.source.items.filter(i => connections.has(i.connectionId) && i.current && i.status === 'parsed')
+      .map(i => {
+        const confirmation = s.confirmations[i.id];
+        const addedBy = confirmation?.confirmedBy ?? null;
+        return {
+          id: hash(i.id), title: i.title, version: i.version, addedBy, addedAt: confirmation?.confirmedAt ?? null,
+          chunks: s.source.chunks.filter(c => c.itemId === i.id).length,
+          canRemove: manager || addedBy === ctx.userId || !roomId,
+        };
+      })
+      .sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? ''));
+    const parsing = s.parseJobs.filter(j => connections.has(j.connectionId) && ['queued', 'running'].includes(j.status)).map(j => ({ id: j.id, name: j.name, status: j.status }));
+    return { scope: roomId ? 'room' as const : 'personal' as const, roomId, items, parsing };
+  }
+  /** Takes a file out of someone's own knowledge, or out of a group's (whoever added it, or a manager). */
+  async removeLocal(ctx: UserContext, sourceId: string) {
+    return this.deps.repo.transact(ctx, s => {
+      const item = s.source.items.find(i => hash(i.id) === sourceId && i.current);
+      const meta = item && s.connectionMeta[item.connectionId];
+      if (!item || !meta?.localUpload) throw new KnowledgeError('not_found', '资料不存在。', 404);
+      const manager = ctx.roles.some(r => r === 'owner' || r === 'admin');
+      const personal = !meta.roomId && meta.audience[0] === ctx.userId;
+      const inRoom = !!meta.roomId && knowledgeHooks.inRoom(ctx, meta.roomId);
+      if (!personal && !inRoom) throw new KnowledgeError('not_found', '资料不存在。', 404);
+      if (inRoom && !manager && s.confirmations[item.id]?.confirmedBy !== ctx.userId) throw new KnowledgeError('forbidden', '只有上传的人或管理员可以删除群里的资料。', 403);
+      const store = hydrate(s.source);
+      const stored = store.items.get(item.id)!;
+      stored.status = 'deleted'; stored.current = false;
+      store.dropChunks(item.id); store.flagCiters(item.id, 'deleted');
+      s.source = snapshot(store);
+      delete s.confirmations[item.id];
+      invalidateAnalyses(s);
+      return { removed: sourceId };
+    });
+  }
+  async search(ctx: UserContext, query: string, { checkSourceAccess = false } = {}): Promise<{ answer: string; hits: Array<SearchHit & { scope: KnowledgeScope }> }> {
     bounded(query, 200, '检索词'); const hits = await this.deps.repo.search(ctx, query.trim(), 12);
     // Recheck live state before returning citations; projection and mutation commit atomically in PG.
     const state = await this.deps.repo.read(ctx);
@@ -456,7 +521,14 @@ export class KnowledgeService {
       const current = await this.deps.repo.read(ctx);
       valid = valid.filter(hit => readable.has(hit.sourceId) && this.valid(current, ctx, hit));
     }
-    return { answer: valid.length ? valid.map(e => `${e.quote}\n[${e.locator}]`).join('\n\n') : '无依据', hits: valid };
+    // Where each passage comes from: someone's personal knowledge, a group's, or a company source.
+    const final = await this.deps.repo.read(ctx);
+    const scoped = valid.map(hit => {
+      const item = final.source.items.find(i => i.id === hit.sourceId), meta = item && final.connectionMeta[item.connectionId];
+      const scope: KnowledgeScope = meta?.localUpload ? (meta.roomId ? 'group' : 'personal') : 'company';
+      return { ...hit, scope };
+    });
+    return { answer: scoped.length ? scoped.map(e => `${e.quote}\n[${e.locator}]`).join('\n\n') : '无依据', hits: scoped };
   }
   async startAnalysis(ctx: UserContext, input: Record<string, unknown> = {}) {
     requireManager(ctx);

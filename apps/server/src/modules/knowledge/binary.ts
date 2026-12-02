@@ -3,7 +3,7 @@ import { BlobServiceClient } from '@azure/storage-blob';
 import { DefaultAzureCredential } from '@azure/identity';
 import { SourceError, type KnowledgeSourcePlugin, type UserContext } from '@superagent/shared';
 import type { DocumentIntelligenceAdapter } from '../../plugins/document-intelligence.js';
-import { confirmSource, hydrate, id, invalidateAnalyses, KnowledgeError, snapshot, type ParseJob } from './domain.js';
+import { confirmSource, hydrate, id, principalsOf, invalidateAnalyses, KnowledgeError, snapshot, type ParseJob } from './domain.js';
 import { mimeFor } from './docintel-parser.js';
 import type { KnowledgeRepository } from './repository.js';
 import { syncConnection } from './sync.js';
@@ -41,12 +41,12 @@ export async function queueBinaryUpload(repo: KnowledgeRepository, deps: BinaryD
 export async function queueDocument(repo: KnowledgeRepository, deps: BinaryDeps, ctx: UserContext, connectionId: string, name: string, bytes: Buffer, mimeType: string) {
   const version = createHash('sha256').update(bytes).digest('hex');
   const state = await repo.read(ctx), conn = state.source.connections.find(c => c.id === connectionId), meta = state.connectionMeta[connectionId];
-  if (!conn || conn.pluginId !== 'local-file' || conn.status !== 'confirmed' || !meta?.audience.includes(ctx.userId) || !meta.projectIds.every(p => ctx.projectScopes.includes(p))) throw new KnowledgeError('source_denied', '先确认当前有权限的本地文件连接。', 403);
+  if (!conn || conn.pluginId !== 'local-file' || conn.status !== 'confirmed' || !meta?.audience.some(p => principalsOf(ctx).includes(p)) || !meta.projectIds.every(p => ctx.projectScopes.includes(p))) throw new KnowledgeError('source_denied', '先确认当前有权限的本地文件连接。', 403);
   const blobRef = `${encodeURIComponent(ctx.tenantId)}/${connectionId}/${version}`;
   await deps.blobs.put(blobRef, bytes, mimeType);
   return repo.transact(ctx, s => {
     const current = s.source.connections.find(c => c.id === connectionId), currentMeta = s.connectionMeta[connectionId];
-    if (current?.status !== 'confirmed' || s.disabledPlugins.includes('local-file') || !currentMeta?.audience.includes(ctx.userId) || !currentMeta.projectIds.every(p => ctx.projectScopes.includes(p))) throw new KnowledgeError('source_denied', '来源连接已变更。', 403);
+    if (current?.status !== 'confirmed' || s.disabledPlugins.includes('local-file') || !currentMeta?.audience.some(p => principalsOf(ctx).includes(p)) || !currentMeta.projectIds.every(p => ctx.projectScopes.includes(p))) throw new KnowledgeError('source_denied', '来源连接已变更。', 403);
     const latest = s.parseJobs.filter(j => j.connectionId === connectionId && j.name === name).at(-1);
     const currentItem = s.source.items.find(item => item.current && item.connectionId === connectionId && item.externalId === name);
     const alreadyParsed = latest?.status === 'completed' && currentItem?.version === latest.version;

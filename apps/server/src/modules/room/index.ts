@@ -5,6 +5,7 @@ import { currentTenant, forEachTenant, tenantScoped } from '../../tenancy.js';
 import { employeesState } from '../employees/index.js';
 import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, workersState } from '../workers/index.js';
 import { linkIdleSince, linkMayBeOnline, linkOnline } from '../workers/presence.js';
+import { knowledgeHooks } from '../knowledge/domain.js';
 import type { PlatformSource, RoomBrain, RoomBrainInput } from './brain.js';
 import { isGreeting, smallTalkReply, asksBoard, asksRetry, askedTaskNumber, complainsNotDone } from './intent.js';
 import {
@@ -13,14 +14,28 @@ import {
 } from './documents.js';
 import { type MessageAttachment } from './room.js';
 import {
-  CommandRoom, DEFAULT_ROOM_ID, roomHooks, stateText, taskCode,
-  type EmployeeRef, type EmployeeSource, type RoomInfo, type RoomSnapshot, type Viewer,
+  CommandRoom, DEFAULT_ROOM_ID, roomHooks, stateText, taskCode, taskForViewer,
+  type EmployeeRef, type EmployeeSource, type KnowledgeNote, type RoomInfo, type RoomSnapshot, type Viewer,
 } from './room.js';
 
 roomHooks.linkMayBeOnline = (employeeId) => linkMayBeOnline(employeeId, workersState.now());
 roomHooks.linkIdleSince = (employeeId) => linkIdleSince(employeeId);
 
-const ROLES = new Set<Viewer['roles'][number]>(['admin', 'owner', 'employee', 'reviewer']);
+/**
+ * The knowledge base reads group knowledge as the groups a person is in now: an owner is in every group, anyone else
+ * in the ones they were added to or answer for an employee in. Adding to a group's knowledge needs an open group.
+ */
+const knowledgeViewer = (ctx: { userId: string; roles: readonly string[]; projectScopes: readonly string[] }): Viewer => ({
+  userId: ctx.userId,
+  roles: ctx.roles.filter((role): role is Viewer['roles'][number] => ROLES.has(role as Viewer['roles'][number])),
+  projectScopes: [...ctx.projectScopes],
+});
+knowledgeHooks.roomsOf = (ctx) => roomState.of(ctx.tenantId).listRooms(knowledgeViewer(ctx)).map((room) => room.id);
+// The company room's knowledge is everyone's, so only an owner adds to it there; any other group's people add to theirs.
+knowledgeHooks.inRoom = (ctx, roomId) => roomState.of(ctx.tenantId).isOpenRoom(roomId) && roomState.of(ctx.tenantId).canSee(roomId, knowledgeViewer(ctx))
+  && (roomId !== DEFAULT_ROOM_ID || ctx.roles.includes('owner') || ctx.roles.includes('admin'));
+
+const ROLES: ReadonlySet<string> = new Set<Viewer['roles'][number]>(['admin', 'owner', 'employee', 'reviewer']);
 
 /**
  * The room names the digital employees that exist in the employee module, as they are now: the person answering
@@ -60,10 +75,113 @@ let roomStore: Queryable | null = null;
 /** Super Agent's model reading of messages that name nobody. Without one the room keeps its fixed wording rules. */
 let roomBrain: RoomBrain | null = null;
 
-/** The person's own platform sources (live MCP connections) and a read-only lookup through one of them. */
+/**
+ * The person's own platform sources (live MCP connections) and a read-only lookup through one of them, and the
+ * company knowledge this person may read, searched for what bears on a task.
+ */
 export interface RoomLookups {
   sources(user: NonNullable<import('fastify').FastifyRequest['user']>): Promise<PlatformSource[]>;
   ask(user: NonNullable<import('fastify').FastifyRequest['user']>, sourceId: string, question: string): Promise<{ answer: string }>;
+  /** Knowledge as `reader` may read it: a person, or a digital employee reading as its owner within its groups. */
+  knowledge?(reader: KnowledgeReader, query: string): Promise<KnowledgeNote[]>;
+  /** The same search with each passage's document id and version, for the employee to read further. */
+  knowledgeSearch?(reader: KnowledgeReader, query: string): Promise<KnowledgeHit[]>;
+  /** One document's text as `reader` may read it. */
+  knowledgeRead?(reader: KnowledgeReader, id: string, version: string): Promise<{ title: string; text: string; truncated: boolean }>;
+}
+
+export type KnowledgeHit = KnowledgeNote & { id: string; version: string };
+
+/**
+ * The knowledge base as the digital employee working this task may read it (its owner's own knowledge, the task's
+ * group, company sources open to its owner), for Link's knowledge_search / knowledge_read tools.
+ */
+export async function taskKnowledgeSearch(task: import('./room.js').RoomTask, query: string): Promise<KnowledgeHit[] | null> {
+  if (!roomLookups?.knowledgeSearch) return null;
+  const text = query.replace(/\s+/g, ' ').trim().slice(0, 200);
+  return text ? roomLookups.knowledgeSearch(employeeReader(task), text) : [];
+}
+
+export async function taskKnowledgeRead(task: import('./room.js').RoomTask, id: string, version: string): Promise<{ title: string; text: string; truncated: boolean } | null> {
+  if (!roomLookups?.knowledgeRead) return null;
+  return roomLookups.knowledgeRead(employeeReader(task), id, version);
+}
+
+/** Someone reading the knowledge base: as themselves, or as a digital employee (its owner, within `knowledgeRooms`). */
+export type KnowledgeReader = import('@superagent/shared').UserContext & { knowledgeRooms?: readonly string[] };
+
+/**
+ * The digital employee working a task reads as the person responsible for it: that person's own knowledge, the
+ * knowledge of the group the task is in, and company sources open to that person. Never someone else's personal
+ * knowledge, whoever asked for the work.
+ */
+export function employeeReader(task: Pick<import('./room.js').RoomTask, 'tenantId' | 'assigneeUserId' | 'roomId'>): KnowledgeReader {
+  return { tenantId: task.tenantId, userId: task.assigneeUserId, roles: ['employee'], projectScopes: [], knowledgeRooms: [task.roomId] };
+}
+
+/** Knowledge search for a task does not hold up sending it for longer than this. */
+const KNOWLEDGE_WAIT_MS = 4_000;
+
+/** A knowledge search that gives up quietly: nothing found, failing or slow is an empty answer. */
+async function searchKnowledge(reader: KnowledgeReader, query: string, waitMs = KNOWLEDGE_WAIT_MS): Promise<KnowledgeNote[]> {
+  if (!roomLookups?.knowledge) return [];
+  const text = query.replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (!text) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const notes = await Promise.race([
+      roomLookups.knowledge(reader, text),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), waitMs); }),
+    ]);
+    return notes ?? [];
+  } catch (error) {
+    console.warn(`room knowledge search failed: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Super Agent explains the company's knowledge to the employee: before a new task goes to a computer, it looks up
+ * what the employee may know about the work (its owner's knowledge, the group's, company sources open to its owner)
+ * and puts the passages in the task's brief. Nothing found, or the search failing or slow, sends the task as it is.
+ */
+async function briefWithKnowledge(task: import('./room.js').RoomTask): Promise<void> {
+  if (task.brief?.knowledge.length) return;
+  const notes = await searchKnowledge(employeeReader(task), task.title);
+  if (notes.length) roomState.current.addBrief(task.id, task.tenantId, { knowledge: notes });
+}
+
+/**
+ * Background for Super Agent before it decides: what the person asking may read (theirs and this group's), and what
+ * the people answering for the group's employees know (their personal knowledge), so it can tell who knows the
+ * matter best. It reads these to understand and to choose; it does not hand one person's notes to someone else.
+ */
+async function backgroundFor(user: KnowledgeReader, roomId: string, roster: EmployeeRef[], query: string): Promise<import('./brain.js').BackgroundNote[]> {
+  if (!roomLookups?.knowledge) return [];
+  const owners = [...new Set(roster.map((employee) => employee.ownerUserId).filter((owner) => owner && owner !== user.userId))].slice(0, 5);
+  const searches = [
+    searchKnowledge({ ...user, knowledgeRooms: [roomId] }, query, 3_000).then((notes) => notes.map((note) => ({ ...note, from: 'asker_or_group' as const }))),
+    ...owners.map((owner) => searchKnowledge({ tenantId: user.tenantId, userId: owner, roles: ['employee'], projectScopes: [], knowledgeRooms: [] }, query, 3_000)
+      .then((notes) => notes.map((note) => ({
+        ...note, from: 'employee_owner' as const,
+        employees: roster.filter((employee) => employee.ownerUserId === owner).map((employee) => employee.name),
+      })))),
+  ];
+  const seen = new Set<string>();
+  return (await Promise.all(searches)).flat().filter((note) => {
+    const key = `${note.title}|${note.locator}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 6).map((note) => ({ ...note, quote: note.quote.slice(0, 400) }));
+}
+
+/** The group a message is in, as Super Agent reads it. */
+function roomContext(roomId: string): import('./brain.js').RoomContext | undefined {
+  const info = roomState.current.roomInfo(roomId);
+  return info ? { name: info.name, purpose: info.purpose, company: info.id === DEFAULT_ROOM_ID } : undefined;
 }
 let roomLookups: RoomLookups | null = null;
 
@@ -333,6 +451,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
       ? await resolveRoomDispatch(task, scopes)
       : undefined;
     if (task && target) task.projectId = target.projectId;
+    if (task && req.user && task.createdByUserId === viewer.userId) await briefWithKnowledge(task);
     await flushRoom();
     if (task && target) await queueRoomDispatch(task, target);
   };
@@ -357,7 +476,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   if (!posted.duplicate && attachments.length) await documentStore().attach(tenantId, attachments.map((file) => file.id), posted.message.id);
   if (!think || posted.duplicate) {
     await dispatch(posted.task);
-    return posted;
+    return { ...posted, task: posted.task && taskForViewer(posted.task, viewer.userId) };
   }
   await flushRoom();
 
@@ -382,7 +501,8 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
         employee: roster.find((employee) => employee.id === task.employeeId)?.name ?? '',
         ...(task.watch ? { minutesInState: Math.max(0, Math.round((now - new Date(task.watch.since).getTime()) / 60_000)), retries: task.watch.attempts } : {}),
       }));
-      const decision = await roomBrain!.understand({ tenantId, body: text, roster, sources, tasks, history });
+      const background = req.user ? await backgroundFor(req.user, roomId, roster, text) : [];
+      const decision = await roomBrain!.understand({ tenantId, body: text, room: roomContext(roomId), roster, sources, tasks, history, background });
       if (decision && 'ask' in decision) {
         // Super Agent looks it up itself through the person's own connection, then answers in the room.
         const source = sources.find((item) => item.id === decision.ask.sourceId);
@@ -469,7 +589,8 @@ export const roomModule: FastifyPluginAsync = async (app) => {
 
   app.get('/tasks', async (req) => {
     const query = req.query as { roomId?: string };
-    return { tasks: roomState.current.listTasks(viewerFrom(req.headers, req.user), query.roomId || undefined) };
+    const viewer = viewerFrom(req.headers, req.user);
+    return { tasks: roomState.current.listTasks(viewer, query.roomId || undefined).map((task) => taskForViewer(task, viewer.userId)) };
   });
 
   app.get('/summary', async (req) => {
@@ -509,7 +630,7 @@ export const roomModule: FastifyPluginAsync = async (app) => {
       if (!run || (!owner && run.startedBy !== viewer.userId)) return reply.code(404).send({ error: 'run_not_found' });
       const linked = roomState.current.linkRun(params.id, viewer, body.runId);
       await flushRoom();
-      return linked;
+      return taskForViewer(linked, viewer.userId);
     } catch (error) {
       const refused = refusal(error);
       return reply.code(refused.code).send(refused.body);
@@ -529,7 +650,7 @@ export const roomModule: FastifyPluginAsync = async (app) => {
         retired = await retireApprovals(result.task.tenantId, result.task.runId);
       }
       await flushRoom();
-      return { message: result.message, task: result.task, retiredApprovals: retired };
+      return { message: result.message, task: taskForViewer(result.task, viewerFrom(req.headers, req.user).userId), retiredApprovals: retired };
     } catch (error) {
       const refused = refusal(error);
       return reply.code(refused.code).send(refused.body);
@@ -576,7 +697,7 @@ export const roomModule: FastifyPluginAsync = async (app) => {
       }
       const task = roomState.current.verifyEvidence(req.params.id, viewer, { readbackMismatch: mismatch });
       await flushRoom();
-      return { task, overview: roomState.current.overview(task.id, viewer) };
+      return { task: taskForViewer(task, viewer.userId), overview: roomState.current.overview(task.id, viewer) };
     } catch (error) {
       const refused = refusal(error);
       return reply.code(refused.code).send(refused.body);
@@ -587,7 +708,7 @@ export const roomModule: FastifyPluginAsync = async (app) => {
     try {
       const task = roomState.current.askInput(req.params.id, viewerFrom(req.headers, req.user));
       await flushRoom();
-      return { task };
+      return { task: taskForViewer(task, viewerFrom(req.headers, req.user).userId) };
     } catch (error) {
       const refused = refusal(error);
       return reply.code(refused.code).send(refused.body);
@@ -598,9 +719,10 @@ export const roomModule: FastifyPluginAsync = async (app) => {
     const body = req.body ?? {};
     if (typeof body.text !== 'string' || !body.clientMessageId) return reply.code(400).send({ error: 'missing_fields' });
     try {
-      const result = roomState.current.supplement(req.params.id, viewerFrom(req.headers, req.user), body.text, body.clientMessageId);
+      const viewer = viewerFrom(req.headers, req.user);
+      const result = roomState.current.supplement(req.params.id, viewer, body.text, body.clientMessageId);
       await flushRoom();
-      return result;
+      return { ...result, task: taskForViewer(result.task, viewer.userId) };
     } catch (error) {
       const refused = refusal(error);
       return reply.code(refused.code).send(refused.body);
@@ -613,7 +735,7 @@ export const roomModule: FastifyPluginAsync = async (app) => {
     try {
       const task = roomState.current.holdForPermission(req.params.id, viewerFrom(req.headers, req.user), toolId);
       await flushRoom();
-      return { task };
+      return { task: taskForViewer(task, viewerFrom(req.headers, req.user).userId) };
     } catch (error) {
       const refused = refusal(error);
       return reply.code(refused.code).send(refused.body);
@@ -630,7 +752,7 @@ export const roomModule: FastifyPluginAsync = async (app) => {
       const toolUsable = !!current.hold && toolsState.current.callable(current.employeeId).some((row) => row.toolId === current.hold?.toolId);
       const result = roomState.current.releaseHold(req.params.id, viewer, body.clientMessageId, { toolUsable });
       await flushRoom();
-      return result;
+      return { ...result, task: taskForViewer(result.task, viewer.userId) };
     } catch (error) {
       const refused = refusal(error);
       return reply.code(refused.code).send(refused.body);

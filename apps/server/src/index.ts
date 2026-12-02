@@ -6,6 +6,8 @@ import { bindRuntimeDb, runtimeState } from './modules/runtime/index.js';
 import { bindRoomBrain, bindRoomStore, hydrateRoom, startRoomSupervisor } from './modules/room/index.js';
 import { gatewayBrain } from './modules/room/brain.js';
 import { answerFromMcp } from './modules/knowledge/mcp-answer.js';
+import { KnowledgeService } from './modules/knowledge/service.js';
+import { hash as knowledgeId } from './modules/knowledge/domain.js';
 import { bindWorkersDb, startPgListener } from './modules/workers/index.js';
 import { bindAccounts } from './modules/accounts/index.js';
 import { bindScheduleStore, startScheduleTimer } from './modules/schedules/index.js';
@@ -40,9 +42,20 @@ if (role === 'web') {
   const runtime = await createRuntime(process.env); // throws BootstrapError naming missing settings → container exits
   const knowledge = createKnowledgeDeps(runtime);
   const longwork = createLongWorkDeps(runtime);
+  // Super Agent's reading of the company knowledge, always as someone: the person asking, or a digital employee as the
+  // person responsible for it within its group (see room/index.ts employeeReader). Their access applies.
+  const knowledgeSearch = new KnowledgeService(knowledge);
   bindRoomBrain(gatewayBrain(runtime.llm, undefined, (why) => console.warn(`room brain: ${why}; using fixed rules`)), knowledge.liveMcp ? {
     sources: async (user) => (await knowledge.liveMcp!.sources(user)).map(({ id, name, endpoint }) => ({ id, name, endpoint })),
     ask: (user, sourceId, question) => answerFromMcp(user, sourceId, question, knowledge.liveMcp!, runtime.llm, { quick: true }),
+    knowledge: async (user, query) => (await knowledgeSearch.search(user, query)).hits.slice(0, 3)
+      .map((hit) => ({ title: hit.title, quote: hit.quote, locator: hit.locator, scope: hit.scope })),
+    knowledgeSearch: async (reader, query) => (await knowledgeSearch.search(reader, query)).hits.slice(0, 8)
+      .map((hit) => ({ id: knowledgeId(hit.sourceId), version: hit.version, title: hit.title, quote: hit.quote, locator: hit.locator, scope: hit.scope })),
+    knowledgeRead: async (reader, id, version) => {
+      const doc = await knowledgeSearch.preview(reader, id, version, { confirmedOnly: true });
+      return { title: doc.title, text: doc.chunks.map((chunk) => chunk.text).join('\n').slice(0, 60_000), truncated: doc.truncated || doc.chunks.reduce((n, c) => n + c.text.length, 0) > 60_000 };
+    },
   } : null);
   let roomHydrated = !runtime.pool;
   let sopHydrated = !runtime.pool;

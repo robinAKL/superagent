@@ -33,7 +33,7 @@ describe('durable document parsing', () => {
     f.deps.parser.start = async () => { throw new SourceError('auth', '401'); };
     await runParseJob(f.repo, f.deps, ctx, bad.jobId!);
     const overview = await service.overview(ctx);
-    expect(overview.connections.filter(connection => connection.name === '本地上传')).toHaveLength(1);
+    expect(overview.connections.filter(connection => connection.name === '我的知识库')).toHaveLength(1);
     expect(overview.items.map(item => [item.title, item.confirmed])).toEqual([['guide', true], ['readable.pdf', true]]);
     expect(overview.parseJobs.find(job => job.id === bad.jobId)).toMatchObject({ status: 'failed', error: 'auth' });
     expect((await service.overview({ ...ctx, userId: 'bob' })).items).toEqual([]);

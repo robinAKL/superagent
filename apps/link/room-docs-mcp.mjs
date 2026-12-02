@@ -42,6 +42,24 @@ export const TOOLS = [
     },
   },
   {
+    name: 'knowledge_search',
+    description: 'Search the knowledge base you may read for this task: your owner\'s own knowledge, the knowledge of the group this task is in, and company sources open to your owner. Returns passages with their document id, version, title and where in the document they are. Use it before asking a person for background.',
+    inputSchema: {
+      type: 'object', required: ['query'],
+      properties: { query: { type: 'string', description: 'Words to look for (at most 200 characters), for example a product name or a policy.' } },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'knowledge_read',
+    description: 'Read a whole knowledge-base document found with knowledge_search, as text.',
+    inputSchema: {
+      type: 'object', required: ['documentId', 'version'],
+      properties: { documentId: { type: 'string', description: 'The id from knowledge_search.' }, version: { type: 'string', description: 'The version from knowledge_search.' } },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: 'room_document_upload',
     description: 'Upload a file from the project folder to the command room: it appears in the room conversation as your message, where the people and other employees can open and download it (for example the deliverable of this task). At most 20 MB.',
     inputSchema: {
@@ -109,7 +127,7 @@ async function call(op, body, env, fetcher) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const reason = { task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.' }[data?.error];
+    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.' }[data?.error];
     throw new Error(reason ?? `Room documents request failed (HTTP ${response.status}).`);
   }
   return data;
@@ -143,6 +161,18 @@ export async function runTool(name, args = {}, { env = process.env, fetcher = fe
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, Buffer.from(base64, 'base64'));
     return { document: brief(document), savedTo: path, relativePath: relative(realpathSync(folder), path) };
+  }
+  if (name === 'knowledge_search') {
+    if (typeof args.query !== 'string' || !args.query.trim()) throw new Error('query is required.');
+    const { results } = await call('knowledge-search', { query: args.query.trim().slice(0, 200) }, env, fetcher);
+    const found = Array.isArray(results) ? results : [];
+    return found.length
+      ? { results: found.map(({ id, version, title, quote, locator, scope }) => ({ documentId: id, version, title, passage: quote, where: locator, from: scope === 'personal' ? 'your owner\'s own knowledge' : scope === 'group' ? 'this group\'s knowledge' : 'company knowledge' })) }
+      : { results: [], note: 'Nothing found. Try other words, or ask in the room.' };
+  }
+  if (name === 'knowledge_read') {
+    if (typeof args.documentId !== 'string' || typeof args.version !== 'string') throw new Error('documentId and version are required.');
+    return call('knowledge-read', { documentId: args.documentId, version: args.version }, env, fetcher);
   }
   if (name === 'room_document_upload') {
     const path = insideFolder(folder, args.path, { mustExist: true });
