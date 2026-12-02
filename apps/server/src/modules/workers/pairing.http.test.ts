@@ -201,7 +201,10 @@ it('an employee pairs their own computer and sees and manages only computers the
   // Admin-only routes stay admin-only.
   expect((await a.inject({ method: 'PATCH', url: `/api/v1/workers/${mine}`, headers: EMPLOYEE, payload: { allowProjects: [] } })).statusCode).toBe(403);
   expect((await a.inject({ method: 'POST', url: `/api/v1/workers/${mine}/events`, headers: EMPLOYEE, payload: { kind: 'message' } })).statusCode).toBe(403);
-  expect((await a.inject({ method: 'GET', url: '/api/v1/workers/approvals', headers: EMPLOYEE })).statusCode).toBe(403);
+  // P4: approvals are self-service, but each person sees only the requests from computers they paired.
+  const approvals = await a.inject({ method: 'GET', url: '/api/v1/workers/approvals', headers: EMPLOYEE });
+  expect(approvals.statusCode).toBe(200);
+  expect(approvals.json().approvals).toEqual([]);
 
   // Another member's computer is invisible, including to revoke.
   expect((await a.inject({ method: 'POST', url: `/api/v1/workers/${colleague}/revoke`, headers: EMPLOYEE })).statusCode).toBe(404);

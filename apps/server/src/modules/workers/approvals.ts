@@ -157,25 +157,42 @@ export interface ApprovalDeps {
   sleep: (ms: number) => Promise<void>;
   /** Rescan period for a held wait; a decision normally wakes it at once through the signal. */
   stepMs: () => number;
+  /**
+   * The computers whose requests this person sees and decides: every one for a manager ('all'), otherwise the ones
+   * they paired themselves (their employees work there). Absent: managers only, as before.
+   */
+  computersOf?: (user: { tenantId: string; userId: string; roles: readonly string[] }) => Promise<Set<string> | 'all'>;
 }
 
 /** Command-room side, inside the signed-in admin/owner /api/v1/workers plugin. */
 export function registerApprovalAdminRoutes(app: FastifyInstance, deps: ApprovalDeps): void {
-  app.get('/approvals', async (req, reply) => {
-    const tenantId = req.user?.tenantId;
-    if (!tenantId) return reply.code(401).send({ error: 'unauthenticated' });
+  // With computersOf, anyone signed in uses these: each sees and decides only their own computers' requests.
+  const options = deps.computersOf ? { config: { selfService: true } } : {};
+  const mine = async (user: { tenantId: string; userId: string; roles: readonly string[] }) => (deps.computersOf ? deps.computersOf(user) : 'all' as const);
+  app.get('/approvals', options, async (req, reply) => {
+    const user = req.user;
+    const tenantId = user?.tenantId;
+    if (!user || !tenantId) return reply.code(401).send({ error: 'unauthenticated' });
     const filter = (req.query as { status?: string }).status ?? 'pending';
     if (!FILTERS.has(filter as ApprovalStatus)) return reply.code(400).send({ error: 'bad_status' });
     const now = deps.now();
-    const views = (await deps.store().list(tenantId)).map((r) => approvalView(r, now));
+    const computers = await mine(user);
+    const views = (await deps.store().list(tenantId)).filter((r) => computers === 'all' || computers.has(r.workerId)).map((r) => approvalView(r, now));
     return { approvals: filter === 'all' ? views : views.filter((v) => v.status === filter) };
   });
 
-  app.post('/approvals/:id/decide', async (req, reply) => {
+  app.post('/approvals/:id/decide', options, async (req, reply) => {
     const user = req.user;
     if (!user?.tenantId) return reply.code(401).send({ error: 'unauthenticated' });
     const { id } = req.params as { id: string };
     if (!UUID_RE.test(id)) return reply.code(404).send({ error: 'not_found' });
+    // Only the person whose computer asked (or a manager) decides.
+    const computers = await mine(user);
+    if (computers !== 'all') {
+      const record = await deps.store().get(user.tenantId, id);
+      if (!record) return reply.code(404).send({ error: 'not_found' });
+      if (!computers.has(record.workerId)) return reply.code(403).send({ error: 'forbidden' });
+    }
     const body = (req.body ?? {}) as { decision?: unknown; reason?: unknown; remember?: unknown };
     if (body.decision !== 'allow' && body.decision !== 'deny') return reply.code(400).send({ error: 'bad_decision' });
     if (body.reason !== undefined && (typeof body.reason !== 'string' || body.reason.length > 500)) return reply.code(400).send({ error: 'bad_reason' });

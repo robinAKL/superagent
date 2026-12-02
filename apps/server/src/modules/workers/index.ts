@@ -14,6 +14,7 @@ import { cleanRunEvent, MemoryRunEventStore, refusalOf, RUN_EVENTS_BATCH, RUN_EV
 import { tenantKey, workerKey, workSignal } from './signal.js';
 import { roomRunId, roomTaskOfRun } from './room-run.js';
 import { MemoryApprovalStore, PgApprovalStore, registerApprovalAdminRoutes, registerApprovalLinkRoutes, type ApprovalDeps, type ApprovalStore } from './approvals.js';
+import { capped, MemoryPolicyCapStore, PgPolicyCapStore, withinCap, type PolicyCapStore } from './policy-cap.js';
 import {
   authenticateWorker,
   cleanCapabilities,
@@ -68,6 +69,8 @@ export const workersState: {
   /** What Link tells admins about each run and each error on a computer (run-events.ts). */
   runEvents: RunEventStore;
   approvals: ApprovalStore;
+  /** The company's limit on employees' permission modes (P4). */
+  caps: PolicyCapStore;
   pairs: PairStore;
   db: Queryable | null;
   now: () => number;
@@ -78,6 +81,7 @@ export const workersState: {
   registry: memoryRegistry(),
   runEvents: new MemoryRunEventStore(),
   approvals: new MemoryApprovalStore(),
+  caps: new MemoryPolicyCapStore(),
   pairs: new MemoryPairStore(),
   db: null,
   now: () => Date.now(),
@@ -96,6 +100,7 @@ export function bindWorkersDb(db: WorkersDb | null): void {
   workersState.registry = db ? new PgWorkerRegistry(db) : memoryRegistry();
   workersState.runEvents = db ? new PgRunEventStore(db) : new MemoryRunEventStore();
   workersState.approvals = db ? new PgApprovalStore(db) : new MemoryApprovalStore();
+  workersState.caps = db ? new PgPolicyCapStore(db) : new MemoryPolicyCapStore();
   workersState.pairs = db ? new PgPairStore(db) : new MemoryPairStore();
 }
 
@@ -103,6 +108,7 @@ export function resetWorkers(): void {
   workersState.registry = memoryRegistry();
   workersState.runEvents = new MemoryRunEventStore();
   workersState.approvals = new MemoryApprovalStore();
+  workersState.caps = new MemoryPolicyCapStore();
   workersState.pairs = new MemoryPairStore();
   workersState.db = null;
   workersState.now = () => Date.now();
@@ -138,6 +144,11 @@ export async function updatePermission(tenantId: string, workerId: string, emplo
 const approvalDeps: ApprovalDeps = {
   store: () => workersState.approvals,
   now: () => workersState.now(),
+  // A manager decides for every computer; anyone else for the computers they paired (their own employees' work).
+  computersOf: async (user) => {
+    if (user.roles.includes('owner') || user.roles.includes('admin')) return 'all';
+    return new Set((await workersState.registry.list(user.tenantId)).filter((device) => device.createdBy === user.userId).map((device) => device.id));
+  },
   // Always-allow: the tool is allowed from now on for the employee whose task asked, on the computer that asked.
   remember: async (tenantId, record) => {
     if (!record.roomTaskId || record.tool.startsWith('codex.')) return;
@@ -562,6 +573,9 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     const device = await workersState.registry.get(user.tenantId, id);
     if (!device || device.kind !== 'link' || device.revokedAt !== null || !mayManage(user, device)) return reply.code(404).send({ error: 'not_found' });
     if (!device.capabilities.roomAssignments?.some((binding) => binding.employeeId === body.employeeId)) return reply.code(409).send({ error: 'not_bound_here' });
+    // Above the company's limit is refused, for everyone: managers raise the limit itself.
+    const cap = (await workersState.caps.get(user.tenantId)).maxMode;
+    if (body.mode !== undefined && !withinCap(body.mode as PermissionMode, cap)) return reply.code(409).send({ error: 'above_company_limit', maxMode: cap });
     const updated = await updatePermission(user.tenantId, id, body.employeeId, {
       ...(body.mode !== undefined ? { mode: body.mode as PermissionMode } : {}),
       ...(typeof body.tool === 'string' ? { tool: body.tool, rule: (body.rule ?? null) as ToolRule | null } : {}),
@@ -569,6 +583,20 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     });
     if (!updated) return reply.code(404).send({ error: 'not_found' });
     return { worker: toView(updated, workersState.now()) };
+  });
+
+  /** The company's limit on employees' permission modes: anyone reads it (their console shows it); managers set it. */
+  app.get('/policy', SELF, async (req, reply) => {
+    const user = req.user;
+    if (!user?.tenantId) return reply.code(401).send({ error: 'unauthenticated' });
+    return { policy: await workersState.caps.get(user.tenantId), canSet: isManager(user.roles) };
+  });
+
+  app.put('/policy', async (req, reply) => {
+    const user = req.user!;
+    const { maxMode } = (req.body ?? {}) as { maxMode?: unknown };
+    if (!PERMISSION_MODES.includes(maxMode as PermissionMode)) return reply.code(400).send({ error: 'invalid_mode' });
+    return { policy: await workersState.caps.set(user.tenantId, maxMode as PermissionMode, user.userId, new Date(workersState.now()).toISOString()) };
   });
 
   app.post('/:id/revoke', SELF, async (req, reply) => {
@@ -669,10 +697,13 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
   app.post('/permissions', async (req) => {
     const worker = req.worker!;
     const fresh = await workersState.registry.get(worker.tenantId, worker.id);
+    const cap = (await workersState.caps.get(worker.tenantId)).maxMode;
     const policies: Record<string, unknown> = {};
     const modes: Record<string, PermissionMode> = {};
     for (const binding of fresh?.capabilities.roomAssignments ?? []) {
-      const policy = fresh?.capabilities.permissions?.[binding.employeeId] ?? { mode: 'standard' as PermissionMode };
+      const chosen = fresh?.capabilities.permissions?.[binding.employeeId] ?? { mode: 'standard' as PermissionMode };
+      // A limit lowered after someone chose more takes effect at once: Link runs with the lower of the two.
+      const policy = { ...chosen, mode: capped(chosen.mode, cap) };
       policies[binding.projectId] = policy;
       modes[binding.employeeId] = policy.mode;
     }
@@ -712,6 +743,8 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     const worker = req.worker!;
     const { mode } = (req.body ?? {}) as { mode?: unknown };
     if (!PERMISSION_MODES.includes(mode as PermissionMode)) return reply.code(400).send({ error: 'invalid_mode' });
+    const cap = (await workersState.caps.get(worker.tenantId)).maxMode;
+    if (!withinCap(mode as PermissionMode, cap)) return reply.code(409).send({ error: 'above_company_limit', maxMode: cap });
     const fresh = await workersState.registry.get(worker.tenantId, worker.id);
     for (const employeeId of new Set((fresh?.capabilities.roomAssignments ?? []).map((binding) => binding.employeeId))) {
       await updatePermission(worker.tenantId, worker.id, employeeId, { mode: mode as PermissionMode });
