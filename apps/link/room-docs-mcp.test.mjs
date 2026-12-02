@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { freePath, insideFolder, runTool, safeName } from './room-docs-mcp.mjs';
@@ -29,7 +29,13 @@ function setup() {
 test('paths stay inside the project folder and never overwrite', () => {
   const folder = mkdtempSync(join(tmpdir(), 'room docs '));
   assert.equal(insideFolder(folder, '../escape.txt'), null);
+  // Windows-rooted paths point outside the folder on every platform (on Linux/macOS they are not folder names).
   assert.equal(insideFolder(folder, 'C:/Windows/win.ini'), null);
+  assert.equal(insideFolder(folder, '\\\\server\\share\\win.ini'), null);
+  assert.equal(insideFolder(folder, '\\Windows\\win.ini'), null);
+  assert.equal(insideFolder(folder, '/etc/passwd'), null);
+  // An absolute path that is inside the folder is still fine.
+  assert.ok(insideFolder(folder, join(realpathSync(folder), 'out', 'r.docx')).endsWith(join('out', 'r.docx')));
   assert.equal(insideFolder(folder, ''), null);
   assert.ok(insideFolder(folder, 'out/report.docx').endsWith(join('out', 'report.docx')));
   assert.equal(insideFolder(folder, 'missing.txt', { mustExist: true }), null);

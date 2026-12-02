@@ -8,7 +8,7 @@
  * Files are read from and written to the project folder (SUPERAGENT_ROOM_DOCS_DIR) only.
  */
 import { mkdirSync, readFileSync, statSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -72,9 +72,15 @@ export const TOOLS = [
   },
 ];
 
+// A Windows drive path (`C:/x`, `C:x`) or one rooted with a backslash (`\\server\share`, `\Windows`). On Windows the
+// path module already resolves these as Windows paths; on Linux/macOS they would be relative names inside the folder
+// (a folder called `C:`), while the agent meant a Windows path outside it, so they are refused there.
+const WINDOWS_ROOTED = /^(?:[A-Za-z]:|\\)/;
+
 /** A path inside the project folder, or null. Links that lead outside it are refused too. */
 export function insideFolder(folder, path, { mustExist = false } = {}) {
   if (typeof path !== 'string' || !path.trim() || !folder) return null;
+  if (sep === '/' && WINDOWS_ROOTED.test(path.trim())) return null;
   const root = realpathSync(folder);
   const target = resolve(root, path.trim());
   const rel = relative(root, target);

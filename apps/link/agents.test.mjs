@@ -62,7 +62,7 @@ describe('agents', () => {
 describe('discoverWindowsAgents', () => {
   it('finds npm-installed clients through their shims and reads sign-in from their credential files', async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'link-agents-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
     const npm = join(root, 'AppData', 'Roaming', 'npm');
     const home = join(root, 'home');
     await mkdir(join(npm, 'node_modules', '@google', 'gemini-cli', 'bundle'), { recursive: true });
@@ -87,7 +87,7 @@ describe('discoverWindowsAgents', () => {
 /** A stand-in client: prints fixed output lines and echoes what it was given, then exits with `code`. */
 async function fakeClient(t, body) {
   const dir = await mkdtemp(join(tmpdir(), 'link-fake-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const file = join(dir, 'fake.mjs');
   await writeFile(file, `let input = ''; process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => { const args = process.argv.slice(2); ${body} });`);

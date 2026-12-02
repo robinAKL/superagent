@@ -35,7 +35,7 @@ process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1';
 
 async function fixture(t, agent = 'codex', options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'superagent-link-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const executable = join(directory, 'fake.mjs');
   await writeFile(executable, fakeAgent);
   const stateFile = join(directory, 'state.json');
@@ -712,7 +712,7 @@ test('the heartbeat gives each project folder by its full path, so the workspace
 
 test("a group's task runs in that group's own folder under the workspace root, made the first time and reported", async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'superagent-root-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const f = await fixture(t, 'codex', { workspaceRoot: root, discover: async () => [] });
   f.wake(1, 'Update the home page', 'p1', undefined, { id: 'room-2', name: '官网改版', folder: '官网改版' });
   const link = f.make();
@@ -735,7 +735,7 @@ test("a group's task runs in that group's own folder under the workspace root, m
 
 test('a group folder name cannot leave the workspace root, and a task with no group runs in the project folder', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'superagent-root-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const f = await fixture(t, 'codex', { workspaceRoot: root });
   f.wake(1, 'Sneaky', 'p1', undefined, { id: 'room-3', name: 'x', folder: '../../outside' });
   const link = f.make();
