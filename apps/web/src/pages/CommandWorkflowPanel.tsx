@@ -24,7 +24,7 @@ function workflowInLocation() {
   return new URLSearchParams(window.location.hash.split('?')[1]).get('workflow') ?? '';
 }
 
-export function CommandWorkflowPanel({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
+export function CommandWorkflowPanel({ defaultOpen = false, roomId }: { defaultOpen?: boolean; roomId?: string } = {}) {
   const t = useT(TEXT);
   const [selected, setSelected] = useState(workflowInLocation);
   const [open, setOpen] = useState(() => defaultOpen || Boolean(workflowInLocation()));
@@ -47,11 +47,11 @@ export function CommandWorkflowPanel({ defaultOpen = false }: { defaultOpen?: bo
     if (!open) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
-    void api<{ workflows: PublishedWorkflow[] }>('/api/v1/sop/published', { signal }).then(({ status, body }) => {
+    void api<{ workflows: PublishedWorkflow[] }>(`/api/v1/sop/published${roomId ? `?roomId=${encodeURIComponent(roomId)}` : ''}`, { signal }).then(({ status, body }) => {
       if (!controller.signal.aborted) setWorkflows(status === 200 && Array.isArray(body.workflows) ? body.workflows : null);
     }).catch(() => { if (!controller.signal.aborted) setWorkflows(null); });
     return () => controller.abort();
-  }, [open, attempt]);
+  }, [open, attempt, roomId]);
 
   const workflow = workflows?.find(row => row.sopId === selected) ?? (!selected && workflows?.length === 1 ? workflows[0] : undefined);
 

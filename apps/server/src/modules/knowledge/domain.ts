@@ -43,6 +43,8 @@ export interface Recommendation {
   /** Business effective window copied from source quotes (YYYY-MM-DD); omitted when the source does not state it. */
   effectiveFrom?: string;
   effectiveTo?: string;
+  /** Drafts from one group's own knowledge: that group's workflows and ontology, kept apart from the company's. */
+  roomId?: string;
 }
 /** What "Confirm organization" created, keyed by recommendation id so a repeat confirmation creates nothing new. */
 export interface OrganizationRecord {
@@ -58,6 +60,8 @@ export interface AnalysisRun {
   stage: 'parse' | 'extract' | 'read_mcp' | 'recommend' | 'complete'; signature: string; createdAt: string; error: string | null;
   skippedRelations?: number;
   mcpSources?: McpAnalysisSource[]; mcpEvidence?: Evidence[]; focus?: string;
+  /** An analysis of one group's knowledge only; its drafts belong to that group. */
+  roomId?: string;
   leaseUntil?: number; leaseToken?: string;
 }
 /**
@@ -81,7 +85,9 @@ export const knowledgeHooks: {
   roomsOf: (ctx: UserContext) => string[];
   /** Whether this person may add to and read this group's knowledge. */
   inRoom: (ctx: UserContext, roomId: string) => boolean;
-} = { roomsOf: () => [], inRoom: () => false };
+  /** Whether this person manages the group (may run an analysis of its knowledge). */
+  managesRoom: (ctx: UserContext, roomId: string) => boolean;
+} = { roomsOf: () => [], inRoom: () => false, managesRoom: () => false };
 
 export function principalsOf(ctx: KnowledgeReader): string[] {
   const rooms = ctx.knowledgeRooms ?? knowledgeHooks.roomsOf(ctx);
@@ -207,8 +213,10 @@ export function validityOf(p: { effectiveFrom?: unknown; effectiveTo?: unknown; 
 export function mergeRecommendations(
   state: KnowledgeState, ctx: UserContext, proposals: Omit<Recommendation, 'id' | 'humanLocked' | 'deleted'>[],
   mcp?: { mcpScope: string; mcpRunId: string; validEvidence: (e: Evidence) => boolean },
+  roomId?: string,
 ) {
-  const scoped = state.recommendations.filter(r => r.mcpScope === mcp?.mcpScope);
+  // A group's analysis replaces only that group's drafts; the company's (and other groups') stay as they are.
+  const scoped = state.recommendations.filter(r => r.mcpScope === mcp?.mcpScope && r.roomId === roomId);
   const valid = mcp?.validEvidence ?? ((e: Evidence) => evidenceValid(state, ctx, e));
   const evidenceOk = (e: Evidence) => evidenceValid(state, ctx, e) || valid(e);
   for (const p of proposals) {
@@ -237,7 +245,7 @@ export function mergeRecommendations(
     if (existing?.humanLocked) { existing.proposedChange = { name: p.name, description: p.description, evidence: p.evidence, workflow: p.workflow, ...(p.relation?{relation:p.relation}:{}) }; continue; }
     const { effectiveFrom: _from, effectiveTo: _to, recordedAt: _recorded, ...rest } = p;
     const recordedAt = existing?.recordedAt ?? stamp();
-    const draft = { ...rest, workflow: p.workflow, origin: 'inferred' as const, recordedAt, ...validityOf(p), ...(mcp && { mcpScope: mcp.mcpScope, mcpRunId: mcp.mcpRunId }) };
+    const draft = { ...rest, workflow: p.workflow, origin: 'inferred' as const, recordedAt, ...validityOf(p), ...(mcp && { mcpScope: mcp.mcpScope, mcpRunId: mcp.mcpRunId }), ...(roomId ? { roomId } : {}) };
     if (existing) {
       delete existing.effectiveFrom;
       delete existing.effectiveTo;

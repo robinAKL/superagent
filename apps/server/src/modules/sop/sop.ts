@@ -87,6 +87,8 @@ export interface SopDefinition {
   workflow?: { title: string; completion: string };
   /** Optional picture of the flow. Publish gates do not walk it yet. */
   graph?: SopGraph;
+  /** The group this workflow is for; none for a company-wide one. Its group's room lists it with its own. */
+  roomId?: string;
 }
 
 export interface GateReport {

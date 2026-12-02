@@ -141,7 +141,9 @@ export async function runAnalysis(
     if (run.status === 'running' && ['read_mcp', 'recommend'].includes(run.stage)) { run.status = 'outcome_unknown'; run.error = 'model_outcome_unknown'; return null; }
     if (!snapshotCurrent(s, ctx, run)) return null;
     Object.assign(run, { status: 'running', stage: run.mcpSources?.length ? 'read_mcp' : 'extract', leaseToken, leaseUntil: Date.now() + 300_000 });
-    return { run, evidence: documentEvidence(s.source.items.filter(i => mayRead(s, ctx, i)).map(i => ({ item: i, chunks: positionedChunks(s, i) }))) };
+    // A group's analysis reads only that group's knowledge; the company's reads no group's.
+    const inScope = (connectionId: string) => (s.connectionMeta[connectionId]?.roomId ?? undefined) === run.roomId;
+    return { run, evidence: documentEvidence(s.source.items.filter(i => inScope(i.connectionId) && mayRead(s, ctx, i)).map(i => ({ item: i, chunks: positionedChunks(s, i) }))) };
   });
   if (!input) return;
   try {
@@ -180,14 +182,14 @@ export async function runAnalysis(
         mcpScope: hash(JSON.stringify([ctx.userId, selected.map(source => [source.id, source.revision]).sort()])), mcpRunId: runId,
         validEvidence: (e: Evidence) => e.retrievedAt ? mcpEvidenceValid(s, ctx, e) : evidenceValid(s, ctx, e),
       } : undefined;
-      const { accepted, skippedRelations } = mergeRecommendations(s, ctx, result, scope);
+      const { accepted, skippedRelations } = mergeRecommendations(s, ctx, result, scope, run.roomId);
       run.skippedRelations = skippedRelations;
       const store = s.source;
       if (scope) {
         const citations = accepted.flatMap(proposal => proposal.evidence).filter(citation => citation.retrievedAt);
         run.mcpEvidence = [...new Map(citations.map(citation => [JSON.stringify(citation), citation])).values()];
       } else for (const proposal of accepted) for (const e of proposal.evidence) {
-        const citer = s.recommendations.find(r => !r.mcpScope && !r.deleted && r.key === proposal.key && r.kind === proposal.kind)?.id;
+        const citer = s.recommendations.find(r => !r.mcpScope && !r.deleted && r.roomId === run.roomId && r.key === proposal.key && r.kind === proposal.kind)?.id;
         if (!citer) continue;
         const entry = store.citations.find(([key]) => key === e.sourceId);
         if (entry) { if (!entry[1].includes(citer)) entry[1].push(citer); } else store.citations.push([e.sourceId, [citer]]);

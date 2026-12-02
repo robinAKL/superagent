@@ -105,6 +105,7 @@ const TEXT = {
     stepDetails: 'Step details', currentStage: 'Current stage {stage}', openTool: 'Open tool card', openEmployee: 'Open employee',
     stepName: 'Step name', publishedFlow: 'View the published workflow', closeNode: 'Remove node',
     workflowTitle: 'Workflow name', completion: 'Expected deliverable', runWorkflow: 'Open in command room',
+    workflowGroup: 'Group', wholeCompany: 'Whole company', groupDrafts: 'Showing the drafts of one group.', allGroups: 'Show all',
     results: 'Analysis results', sop: 'Workflows', ontology: 'Ontology', mcp: 'MCP knowledge', mcpAdvanced: 'Advanced: MCP knowledge',
     loadingDrafts: 'Loading analysis drafts…', draftError: 'Could not load analysis drafts.',
     retry: 'Try again', loadingSops: 'Loading workflows…', sopError: 'Could not load workflows.',
@@ -134,6 +135,7 @@ const TEXT = {
     stepDetails: '节点详情', currentStage: '当前阶段 {stage}', openTool: '打开工具卡', openEmployee: '查看员工',
     stepName: '步骤名称', publishedFlow: '查看已发布流程', closeNode: '从草稿删除此节点',
     workflowTitle: '流程名称', completion: '预期交付', runWorkflow: '在指挥室运行',
+    workflowGroup: '所属群', wholeCompany: '全公司', groupDrafts: '只显示一个群的草案。', allGroups: '显示全部',
     results: '分析结果', sop: '流程', ontology: '本体关系', mcp: 'MCP 知识', mcpAdvanced: '高级：MCP 知识',
     loadingDrafts: '正在读取分析草案…', draftError: '无法读取分析草案。',
     retry: '重试', loadingSops: '正在读取流程…', sopError: '无法读取流程列表。',
@@ -386,6 +388,13 @@ export function SopWorkspace({ knowledge, retryKnowledge, initialSop, candidate,
   const [draft, setDraft] = useState<SopGraph>({ nodes: [], edges: [] });
   const [pack, setPack] = useState<SopPack | undefined>();
   const [workflow, setWorkflow] = useState({ title: '', completion: '' });
+  // The group a workflow is for (its room lists it, its runs are its work); empty for a company-wide one.
+  const [groupId, setGroupId] = useState('');
+  const [groups, setGroups] = useState<Array<{ id: string; name: string }>>([]);
+  useEffect(() => {
+    void api<{ rooms?: Array<{ id: string; name: string; isDefault: boolean }> }>('/api/v1/room/rooms')
+      .then(({ status, body }) => { if (status === 200) setGroups((body.rooms ?? []).filter(room => !room.isDefault).map(({ id, name }) => ({ id, name }))); }, () => undefined);
+  }, []);
   const [rules, setRules] = useState<RulesForm>(rulesFrom(undefined));
   const [applyingPack, setApplyingPack] = useState(false);
   const [pendingPack, setPendingPack] = useState<SopPack | undefined>();
@@ -419,6 +428,7 @@ export function SopWorkspace({ knowledge, retryKnowledge, initialSop, candidate,
     setPack(editable?.definition.pack ? structuredClone(editable.definition.pack) : undefined);
     setRules(rulesFrom(editable?.definition));
     setWorkflow(editable?.definition.workflow ?? { title: editable?.definition.pack?.name ?? '', completion: '' });
+    setGroupId(typeof editable?.definition.roomId === 'string' ? editable.definition.roomId : '');
     setPendingPack(undefined);
     setSelected(undefined);
   }, []);
@@ -438,6 +448,7 @@ export function SopWorkspace({ knowledge, retryKnowledge, initialSop, candidate,
   const dirty =
     !!saved &&
     (JSON.stringify(saved.definition.graph ?? { nodes: [], edges: [] }) !== JSON.stringify(draft) ||
+      (typeof saved.definition.roomId === 'string' ? saved.definition.roomId : '') !== groupId ||
       JSON.stringify(saved.definition.pack ?? null) !== JSON.stringify(pack ?? null) ||
       JSON.stringify(rulesFrom(saved.definition)) !== JSON.stringify(rules) ||
       JSON.stringify(saved.definition.workflow ?? { title: saved.definition.pack?.name ?? '', completion: '' }) !== JSON.stringify(workflow));
@@ -465,7 +476,8 @@ export function SopWorkspace({ knowledge, retryKnowledge, initialSop, candidate,
 
   async function save(graph = draft, nextPack = pack, forSop = sopId, metadata = workflow) {
     const base = forSop === sopId ? (openDraft ?? published) : undefined;
-    const definition = { ...(base?.definition ?? { employeeStatus: 'active' }), ...rulesTo(rules), graph, workflow: metadata, pack: nextPack ?? null };
+    const definition: Record<string, unknown> = { ...(base?.definition ?? { employeeStatus: 'active' }), ...rulesTo(rules), graph, workflow: metadata, pack: nextPack ?? null };
+    if (groupId) definition.roomId = groupId; else delete definition.roomId;
     const r = base
       ? await api<SopVersionView>(`/api/v1/sop/drafts/${encodeURIComponent(base.id)}`, { method: 'PUT', body: JSON.stringify({ definition }) })
       : await api<SopVersionView>('/api/v1/sop/drafts', { method: 'POST', body: JSON.stringify({ sopId: forSop, definition }) });
@@ -621,6 +633,13 @@ export function SopWorkspace({ knowledge, retryKnowledge, initialSop, candidate,
               <label className="field"><span>{t('completion')}</span>
                 <input maxLength={1000} value={workflow.completion} onChange={event => setWorkflow({ ...workflow, completion: event.target.value })} />
               </label>
+              {groups.length || groupId ? <label className="field"><span>{t('workflowGroup')}</span>
+                <select value={groupId} onChange={event => setGroupId(event.target.value)}>
+                  <option value="">{t('wholeCompany')}</option>
+                  {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+                  {groupId && !groups.some(group => group.id === groupId) ? <option value={groupId}>{groupId}</option> : null}
+                </select>
+              </label> : null}
             </div>
             <div className="workflow-diagram-layout">
               <SopGraphView graph={draft} assignments={assignmentsOf(draft)} issues={issues} selected={selected} onSelect={setSelected} />
@@ -806,11 +825,17 @@ function GraphEditor({ graph, tools, employees, onChange }: { graph: SopGraph; t
 }
 
 export function OntologyView({ knowledge, retryKnowledge }: DraftViewProps) {
+  const t = useT(TEXT);
   if (knowledge.status !== 'ready') return <DraftLoadStatus knowledge={knowledge} retryKnowledge={retryKnowledge} />;
   const { recommendations, mcpRecommendations } = knowledge.drafts;
-  return <OntologyGraphView
-    drafts={[...recommendations, ...mcpRecommendations.map(item => ({ ...item, privateMcp: true }))].filter(item => item.evidence.length > 0)}
-  />;
+  // #brain?tab=ontology&room=<id>: one group's ontology, drawn from that group's own knowledge.
+  const room = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.hash.split('?')[1]).get('room') ?? '';
+  const drafts = [...recommendations, ...mcpRecommendations.map(item => ({ ...item, privateMcp: true }))]
+    .filter(item => item.evidence.length > 0 && (!room || (item as { roomId?: string }).roomId === room));
+  return <>
+    {room ? <p className="helper">{t('groupDrafts')} <a href="#brain?tab=ontology">{t('allGroups')}</a></p> : null}
+    <OntologyGraphView drafts={drafts} />
+  </>;
 }
 
 function Evidences({ ev, label = '依据' }: { ev: Evidence[]; label?: string }) {

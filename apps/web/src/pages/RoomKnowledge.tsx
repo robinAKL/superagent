@@ -24,6 +24,9 @@ const COPY = {
     by: 'added by {who}', you: 'you',
     sources: 'Data sources (MCP)', sourcesHelp: 'Super Agent in this group looks things up in these for anyone here, read-only, through the connection of whoever shared it.',
     noSources: 'No data source is shared with this group.', share: 'Share {name}', unshare: 'Stop sharing', sharedByMe: 'shared by you', sharedBy: 'shared by {who}',
+    ontology: 'This group\'s ontology', ontologyHelp: 'Business objects, relations and workflows analysis drew from this group\'s knowledge only.',
+    noOntology: 'Nothing analysed for this group yet.', analyse: 'Analyse this group\'s knowledge', analysing: 'Analysis started; the results appear here when it is done.',
+    ontologyCount: '{objects} objects, {relations} relations, {sops} workflows', openGraph: 'Open the graph',
   },
   zh: {
     group: '群知识库', groupHelp: '群里的人和群里的数字员工都能检索；Super Agent 派活时用它给员工讲需求。',
@@ -34,6 +37,9 @@ const COPY = {
     by: '{who} 添加', you: '我',
     sources: '数据源（MCP）', sourcesHelp: '这个群的 Super Agent 会替群里的人在这些数据源里查数据（只读，用共享者自己的连接）。',
     noSources: '还没有人把数据源共享到这个群。', share: '共享「{name}」', unshare: '取消共享', sharedByMe: '我共享的', sharedBy: '{who} 共享',
+    ontology: '本群本体', ontologyHelp: '只用本群知识库分析出的业务对象、关系和流程。',
+    noOntology: '这个群还没有分析结果。', analyse: '分析本群资料', analysing: '已开始分析，完成后结果会出现在这里。',
+    ontologyCount: '{objects} 个业务对象、{relations} 条关系、{sops} 个流程', openGraph: '打开关系图',
   },
 } as const;
 
@@ -123,12 +129,60 @@ export function RoomKnowledge({ roomId, isCompanyRoom, owner, viewerId, lang }: 
       <Shelf key={`room-${roomId}`} title={isCompanyRoom ? t.companyGroup : t.group} help={isCompanyRoom ? t.companyHelp : t.groupHelp}
         roomId={roomId} canAdd={!isCompanyRoom || owner} viewerId={viewerId} lang={lang} />
       <Shelf key="personal" title={t.mine} help={t.mineHelp} roomId={null} canAdd viewerId={viewerId} lang={lang} />
+      {isCompanyRoom ? null : <GroupOntology key={`onto-${roomId}`} roomId={roomId} lang={lang} />}
       {isCompanyRoom ? null : <GroupSources key={`mcp-${roomId}`} roomId={roomId} lang={lang} />}
     </div>
   );
 }
 
 interface Share { ownerUserId: string; sourceId: string; name: string; mine: boolean }
+interface Draft { id: string; kind: string; name: string; roomId?: string; stale?: boolean }
+
+/**
+ * What analysis drew from this group's own knowledge: its business objects, their relations and its workflows. Whoever
+ * manages the group starts the analysis; the full graph opens on Super Agent's ontology page, filtered to the group.
+ */
+function GroupOntology({ roomId, lang }: { roomId: string; lang: Lang }) {
+  const t = copyFor(lang);
+  const [drafts, setDrafts] = useState<Draft[] | null>(null);
+  const [canManage, setCanManage] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const room = encodeURIComponent(roomId);
+  const load = useCallback(async () => {
+    const [recs, info] = await Promise.all([
+      api<{ recommendations?: Draft[] }>('/api/v1/knowledge/recommendations').catch(() => null),
+      api<{ room?: { canManage: boolean } }>(`/api/v1/room/rooms/${room}`).catch(() => null),
+    ]);
+    setDrafts((recs?.body.recommendations ?? []).filter((draft) => draft.roomId === roomId && !draft.stale && ['object', 'relation', 'sop'].includes(draft.kind)));
+    setCanManage(info?.body.room?.canManage === true);
+  }, [room, roomId]);
+  useEffect(() => { void load(); }, [load]);
+  async function analyse() {
+    setBusy(true);
+    const res = await api<{ error?: string; message?: string }>('/api/v1/knowledge/analyses', { method: 'POST', body: JSON.stringify({ roomId }) }).catch(() => null);
+    setBusy(false);
+    setNote(!res ? t.failed : res.status < 300 ? t.analysing : res.body.message ?? t.failed);
+  }
+  const count = (kind: string) => (drafts ?? []).filter((draft) => draft.kind === kind).length;
+  return (
+    <section className="room-kb-shelf" data-kb="ontology">
+      <header>
+        <h3>{t.ontology}</h3>
+        {canManage ? <button type="button" className="btn" disabled={busy} onClick={() => void analyse()}>{t.analyse}</button> : null}
+      </header>
+      <p className="helper">{t.ontologyHelp}</p>
+      {note ? <p className="helper" role="status">{note}</p> : null}
+      {drafts === null ? <p className="helper">…</p> : drafts.length === 0 ? <p className="room-kb-empty">{t.noOntology}</p> : <>
+        <p className="helper">{t.ontologyCount.replace('{objects}', String(count('object'))).replace('{relations}', String(count('relation'))).replace('{sops}', String(count('sop')))}</p>
+        <ul className="room-kb-list">
+          {drafts.filter((draft) => draft.kind === 'object').slice(0, 12).map((draft) => <li key={draft.id}><span className="room-kb-title">{draft.name}</span></li>)}
+        </ul>
+        <a className="btn" href={`#brain?tab=ontology&room=${room}`}>{t.openGraph}</a>
+      </>}
+    </section>
+  );
+}
 
 /**
  * Data sources (MCP) shared with the group: this group's Super Agent looks things up in them for anyone in the

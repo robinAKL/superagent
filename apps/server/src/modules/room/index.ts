@@ -32,6 +32,7 @@ const knowledgeViewer = (ctx: { userId: string; roles: readonly string[]; projec
 });
 knowledgeHooks.roomsOf = (ctx) => roomState.of(ctx.tenantId).listRooms(knowledgeViewer(ctx)).map((room) => room.id);
 // The company room's knowledge is everyone's, so only an owner adds to it there; any other group's people add to theirs.
+knowledgeHooks.managesRoom = (ctx, roomId) => roomState.of(ctx.tenantId).canManageRoom(roomId, knowledgeViewer(ctx));
 knowledgeHooks.inRoom = (ctx, roomId) => roomState.of(ctx.tenantId).isOpenRoom(roomId) && roomState.of(ctx.tenantId).canSee(roomId, knowledgeViewer(ctx))
   && (roomId !== DEFAULT_ROOM_ID || ctx.roles.includes('owner') || ctx.roles.includes('admin'));
 
@@ -849,6 +850,14 @@ function registerRoomRoutes(app: import('fastify').FastifyInstance): void {
     } catch (error) {
       return send(reply, error);
     }
+  });
+
+  /** The workflows in effect for this group (its own, then the company-wide ones), for anyone who can see it. */
+  app.get('/rooms/:id/workflows', async (req, reply) => {
+    const roomId = (req.params as { id: string }).id;
+    if (!roomState.current.canSee(roomId, viewerFrom(req.headers, req.user))) return reply.code(404).send({ error: 'room_not_found' });
+    const { publishedWorkflows } = await import('../sop/index.js');
+    return { workflows: await publishedWorkflows(tenantOf(req), roomId) };
   });
 
   /** The group's timeline: milestones by date and the tasks this person can see, with when each started and finished. */
