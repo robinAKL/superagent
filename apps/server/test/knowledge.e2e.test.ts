@@ -14,7 +14,8 @@ d('knowledge UI over real HTTP handlers', () => {
       database:new DatabaseGateway([{id:'approved-db',name:'测试只读视图',projectIds:[],scope:{audience:['alice'],maxRows:10,tables:{approved_invoices:{columns:['id','status','email'],sensitive:['email']}}},
         verifyReadOnly:async()=>true,inspect:async()=>({version:'synthetic-schema',tables:{approved_invoices:[{column:'id',type:'integer'},{column:'status',type:'text'},{column:'email',type:'text'}]}}),
         open:async()=>({client:{query:async sql=>({rows:sql.startsWith('SELECT * FROM (')?[{id:1,masked:'person@synthetic.example'}]:[]})},release:()=>undefined})}]),
-      model: { recommend: async input => [{ key: 'check-policy', kind: 'employee', name: '资料核对助理', description: '仅生成待人工核对的员工草案。', evidence: input.evidence.slice(0, 1) }] },
+      // Analysis drafts knowledge (here a tool); it never proposes digital employees (P6: people create them on Link).
+      model: { recommend: async input => [{ key: 'check-policy', kind: 'tool', name: '资料核对助理', description: '仅生成待人工核对的工具草案。', evidence: input.evidence.slice(0, 1) }] },
     };
     const app = await buildApp({ serveWeb: true, auth: { mode: 'dev', platformTenantId: 'ui-test' }, knowledgeDeps: deps });
     const base = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -41,7 +42,7 @@ d('knowledge UI over real HTTP handlers', () => {
       const submitted = page.waitForResponse(r => r.url().endsWith('/knowledge/analyses') && r.request().method() === 'POST');
       await page.getByRole('button', { name: '开始分析', exact: true }).click(); expect((await submitted).status()).toBe(202);
       await tickKnowledge(deps, 'ui-test');
-      await page.reload(); await page.getByText('员工草案', { exact: true }).waitFor();
+      await page.reload(); await page.getByText('工具草案', { exact: true }).waitFor();
       // The draft card opens in a read view (#155): the name is the heading, inputs appear after 编辑.
       expect(await page.locator('.knowledge-recommendation h3').textContent()).toBe('资料核对助理');
       await page.locator('.knowledge-recommendation').getByRole('button', { name: '编辑', exact: true }).click();
