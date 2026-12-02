@@ -1,8 +1,13 @@
 param(
   [ValidatePattern('^\d+\.\d+\.\d+$')]
   [string]$Version = "0.1.0",
-  [string]$NodeVersion = "v22.21.1"
+  [string]$NodeVersion = "v22.21.1",
+  # Releases sign the tray before packing it: -Stage builds the staging folder only, -Package makes the installer
+  # from it. With neither, both run (local builds, pull requests).
+  [switch]$Stage,
+  [switch]$Package
 )
+$All = -not $Stage -and -not $Package
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -14,6 +19,9 @@ $AppLinkDir = Join-Path $StageDir "app\link"
 $CacheDir = Join-Path $DistDir "cache"
 
 New-Item -ItemType Directory -Force -Path $StageDir, $RuntimeDir, $AppLinkDir, $CacheDir | Out-Null
+$LinkIcon = Join-Path $Root "assets\SuperAgentLink.ico"
+
+if ($All -or $Stage) {
 
 # 1. Compile native Windows tray + supervisor
 $Csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -52,6 +60,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoLinkDir "start.mjs") -PathType 
 }
 Copy-Item -Path (Join-Path $RepoLinkDir "*") -Destination $AppLinkDir -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $Root "installer\Register-LogonTask.ps1") -Destination $StageDir -Force
+Write-Host "Staged $StageDir"
+}
+
+if ($All -or $Package) {
 
 # 4. Build NSIS installer
 $MakensisCmd = Get-Command makensis -ErrorAction SilentlyContinue
@@ -70,3 +82,4 @@ if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 $Hash = (Get-FileHash -Path $OutExe -Algorithm SHA256).Hash.ToLowerInvariant()
 "$Hash  SuperAgentLink-Setup-x64.exe" | Set-Content -Path (Join-Path $DistDir "SHA256SUMS.txt") -Encoding Ascii
 Write-Host "Built $OutExe ($Hash)"
+}

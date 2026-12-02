@@ -23,10 +23,17 @@ on:
 
 permissions:
   contents: write
+  # Signing logs in to Azure with GitHub's OIDC token (no stored secret).
+  id-token: write
 
 jobs:
   build-windows-installer:
     runs-on: windows-latest
+    # A release runs in the staging environment: its Azure identity (federated to that environment) signs the files
+    # with Artifact Signing. Pull-request builds run without it and stay unsigned.
+    environment: ${{ (startsWith(github.ref, 'refs/tags/link-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)) && 'staging' || '' }}
+    env:
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/link-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -60,10 +67,66 @@ jobs:
         run: |
           choco install nsis -y
 
+      - name: Stage the tray, runtime and Link
+        shell: pwsh
+        run: |
+          .\apps\link-desktop\scripts\build-windows.ps1 -Version "${{ steps.ver.outputs.version }}" -Stage
+
+      # Signed releases: Windows SmartScreen shows the publisher instead of "unknown publisher".
+      - name: Azure login for signing
+        if: env.RELEASE == 'true' && vars.ARTIFACT_SIGNING_PROFILE != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign the tray app
+        if: env.RELEASE == 'true' && vars.ARTIFACT_SIGNING_PROFILE != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\apps\link-desktop\dist\staging\SuperAgentLink.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
       - name: Build SuperAgentLink-Setup-x64.exe
         shell: pwsh
         run: |
-          .\apps\link-desktop\scripts\build-windows.ps1 -Version "${{ steps.ver.outputs.version }}"
+          .\apps\link-desktop\scripts\build-windows.ps1 -Version "${{ steps.ver.outputs.version }}" -Package
+
+      - name: Sign the installer
+        if: env.RELEASE == 'true' && vars.ARTIFACT_SIGNING_PROFILE != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\apps\link-desktop\dist\SuperAgentLink-Setup-x64.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Check signatures and write SHA256SUMS
+        shell: pwsh
+        env:
+          SIGNED: ${{ env.RELEASE == 'true' && vars.ARTIFACT_SIGNING_PROFILE != '' }}
+        run: |
+          $dist = "apps/link-desktop/dist"
+          $setup = Join-Path $dist "SuperAgentLink-Setup-x64.exe"
+          if ($env:SIGNED -eq 'true') {
+            foreach ($file in @((Join-Path $dist "staging/SuperAgentLink.exe"), $setup)) {
+              $sig = Get-AuthenticodeSignature -FilePath $file
+              Write-Host "$file : $($sig.Status) $($sig.SignerCertificate.Subject)"
+              if ($sig.Status -ne 'Valid') { throw "$file is not validly signed ($($sig.Status))." }
+            }
+          }
+          # The hash is of the file people download, taken after signing.
+          $hash = (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  SuperAgentLink-Setup-x64.exe" | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding Ascii
 
       - name: Verify silent install, heartbeat, and uninstall
         shell: pwsh
