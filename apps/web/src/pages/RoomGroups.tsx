@@ -221,7 +221,7 @@ export function RoomGroupSheet({ room, viewerId, lang, onClose, onSaved, onArchi
                 <input type="checkbox" checked={picked.has(employee.id)} onChange={() => toggle(picked, employee.id, setPicked)} />
                 <span className="room-group-check-name">@{employee.name}</span>
                 {/* One line of what it does; the whole duty on hover. */}
-                {employee.duty ? <small className="room-group-check-duty" title={employee.duty}>{employee.duty}</small> : null}
+                {employee.duty ? <small className="room-group-check-duty" title={employee.duty}>{shortDuty(employee.duty)}</small> : null}
               </label>
             ))}
             {others.map((employee) => (
@@ -313,4 +313,11 @@ export function RoomList({ rooms, current, canCreate, lang, onSelect, onCreate }
       {shown.length === 0 && rooms.length ? <p className="room-list-empty">{t.noMatch}</p> : null}
     </aside>
   );
+}
+
+/** A duty cut to its first clause and a few words, for a one-line list; the whole text stays on hover. */
+export function shortDuty(duty: string, max = 24): string {
+  const first = duty.trim().split(/[。．.;；,，\n]/)[0]?.trim() || duty.trim();
+  const chars = [...first];
+  return chars.length > max ? `${chars.slice(0, max).join('').trimEnd()}…` : first;
 }
