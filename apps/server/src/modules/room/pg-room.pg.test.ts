@@ -56,6 +56,10 @@ CREATE TABLE "${SCHEMA}".rooms (
   created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   archived_at timestamptz,
+  -- migrations 0031 (milestones, MCP sources shared with the group) and 0032 (the group's folder on Link computers)
+  milestones jsonb NOT NULL DEFAULT '[]'::jsonb,
+  mcp_shares jsonb NOT NULL DEFAULT '[]'::jsonb,
+  folder text,
   PRIMARY KEY (tenant_id, id)
 );
 `;
