@@ -5,6 +5,7 @@ import './EmployeesPage.css';
 import { PLAN_TEXT, planErrorKey, TeamPlanPreview, TeamSizePlanner, type TeamPlanView } from './TeamSizePlanner';
 import { translate } from '../i18n';
 import { EmployeeWall } from './EmployeeWall';
+import { LINK_INSTALLER_URL } from './link-devices';
 import { EmployeeManage, type RegistryEmployee } from './EmployeeManage';
 import { EmployeeFeedback } from './EmployeeFeedback';
 
@@ -36,6 +37,8 @@ export const TEXT = {
     title: 'Digital employees',
     subtitle: 'Employees suggested from your company knowledge: who does what, with which tools, in which workflows. Publish them one by one, or all at once.',
     wallSubtitle: 'Make duties, owners and tools clear, then hand work to the right employee.',
+    howTitle: 'Where digital employees come from', howBody: 'Each person creates their own: install Link on their computer, sign in, choose a project folder, then create the employee on the Connect page. They are responsible for it, and it can be @mentioned in the groups it is in. Knowledge analysis no longer creates employees.',
+    howDownload: 'Download Link', howConnect: 'My computers',
     runWorkflow: 'Run a workflow', resizeTeam: 'Change team size (now {n})', teamUpdated: 'Team updated to {n} employees.',
     backToWall: 'All employees',
     loading: 'Loading the organization draft…',
@@ -100,6 +103,8 @@ export const TEXT = {
     title: '数字员工',
     subtitle: '根据企业知识推荐的员工：谁负责什么、用哪些工具、参与哪些流程。可以逐个发布，也可以一次全部发布。',
     wallSubtitle: '明确职责、负责人和可用工具，再把工作交给合适的员工。',
+    howTitle: '数字员工从哪里来', howBody: '每个人自己创建：在自己电脑上安装 Link 并登录，选好项目文件夹，然后在「连接电脑」页创建数字员工。谁创建谁负责，它在所在的群里可以被 @。知识库分析不再生成数字员工。',
+    howDownload: '下载 Link', howConnect: '我的电脑',
     runWorkflow: '运行流程', resizeTeam: '调整团队人数（当前 {n} 人）', teamUpdated: '正式团队现有 {n} 名员工。',
     backToWall: '全部员工',
     loading: '正在加载组织草案…',
@@ -406,7 +411,9 @@ export function EmployeesPage() {
   const confirmedState = org?.confirmation && !org.changedSinceConfirmation && !org.missing;
   // The wall follows a confirmed organization; a draft waiting to be confirmed is shown first. Employees added by hand
   // with no draft to review are on the wall too (otherwise the page would say "no draft" and hide them).
-  const wall = !route.draft && team.length > 0 && (!!org?.confirmation || !org || org.blocked === 'no_employees');
+  // Employees come from people creating them on Link, not from an analysis draft: the page is the team as it is.
+  // The old draft review is reachable only by its own URL (#employees?draft), for existing drafts.
+  const wall = !route.draft;
   useEffect(() => {
     if (!route.draft || !route.role || !org) return;
     document.getElementById(`role-${route.role}`)?.scrollIntoView({ block: 'start' });
@@ -423,19 +430,19 @@ export function EmployeesPage() {
     {loadError ? <div className="org-alert" role="alert">{loadError}</div> : null}
     {error ? <div className="org-alert" role="alert">{error}</div> : null}
     {notice ? <div className="org-notice" role="status">{notice}</div> : null}
-    {/* Team size is changed now and then, not every visit: a disclosure, open only while a plan is pending. */}
-    {org?.canConfirm && !org.blocked ? <details className="disclosure team-size-disclosure" open={!!org.teamPlan && !org.teamPlan.stale || undefined}>
-      <summary>{t('resizeTeam', { n: team.length })}</summary>
-      <div className="panel team-size-panel">
-        <TeamSizePlanner key={`${team.length}:${org.teamPlan?.id ?? ''}`} current={team.length}
-          initial={org.teamPlan?.stale ? undefined : org.teamPlan?.target} busy={busy} planning={planning} onPlan={count => void planTeam(count)} />
+    <div className="panel org-how">
+      <h2>{t('howTitle')}</h2>
+      <p className="helper">{t('howBody')}</p>
+      <div className="org-row">
+        <a className="btn" href={LINK_INSTALLER_URL}>{t('howDownload')}</a>
+        <a className="btn" href="#connect">{t('howConnect')}</a>
       </div>
-    </details> : null}
+    </div>
     {route.add && org?.canConfirm ? <section className="panel org-add-panel" aria-labelledby="org-add-title">
       <h2 id="org-add-title">{t('addEmployee')}</h2>
       <AddEmployeeForm busy={busy} t={t} onPublish={addEmployee} />
     </section> : null}
-    <EmployeeWall employees={team} hasDraft={!!org && org.blocked !== 'no_employees'}
+    <EmployeeWall employees={team} hasDraft={false}
       onManage={employee => { window.location.hash = `employees?manage=${encodeURIComponent(employee.id)}`; }} />
     <EmployeeFeedback employees={team} />
     {team.find(employee => employee.id === route.manage) ?

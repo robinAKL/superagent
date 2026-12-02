@@ -118,7 +118,11 @@ it('shares documents between people in the room and the employee working a task 
 
   // Someone outside the room sees nothing.
   who = { tenantId, userId: 'stranger', roles: ['employee'], projectScopes: [] };
-  expect((await app.inject({ method: 'GET', url: '/room/documents?roomId=room-1' })).statusCode).toBe(404);
+  // Not in the company room: its file list is empty for them (the page always asks), and no file opens.
+  const outside = await app.inject({ method: 'GET', url: '/room/documents?roomId=room-1' });
+  expect(outside.statusCode).toBe(200);
+  expect(outside.json().documents).toEqual([]);
+  expect((await app.inject({ method: 'GET', url: '/room/documents?roomId=room-9' })).statusCode).toBe(404);
   expect((await app.inject({ method: 'GET', url: `/room/documents/${brief.id}/content` })).statusCode).toBe(404);
   expect((await app.inject({ method: 'DELETE', url: `/room/documents/${brief.id}` })).statusCode).toBe(404);
   who = { tenantId, userId: 'owner', roles: ['owner'], projectScopes: [] };

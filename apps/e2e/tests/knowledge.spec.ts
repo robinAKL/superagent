@@ -191,13 +191,9 @@ test('MCP analysis keeps supported drafts and shows them in Super Agent', async 
   await expect(draft.locator('.knowledge-evidence-groups li li p')).toHaveText('角色：退货专员；责任：核对收货记录后登记退款。');
 
   await page.route('**/api/v1/sop', route => route.fulfill({ status: 503, json: {} }));
-  // Analysis ends in one primary action: review the organization draft. Private MCP drafts appear there, marked as such,
-  // and the step strip leads on to Super Agent where the workflow drafts are reviewed.
-  await page.getByRole('link', { name: '查看推荐的员工', exact: true }).click();
-  const role = page.getByRole('article', { name: '退货专员' });
-  await expect(role.getByText('来自你的 MCP 来源', { exact: true })).toBeVisible();
-  // #157 removed the employees-page step strip; go where its "3 发布流程" step linked.
-  await page.goto('/#brain?org=1');
+  // Analysis ends in one primary action: review the workflows and tools in Super Agent (P6: no employee drafts).
+  await page.getByRole('link', { name: '审阅流程与工具', exact: true }).click();
+  await expect(page).toHaveURL(/#brain\?org=1/);
   await page.getByRole('link', { name: '审阅候选流程', exact: true }).click();
   await page.getByRole('link', { name: '所有分析草案', exact: true }).click();
   const privateDrafts = page.getByRole('region', { name: '分析结果' });
@@ -207,7 +203,7 @@ test('MCP analysis keeps supported drafts and shows them in Super Agent', async 
   await diagram.getByRole('button', { name: /核对收货记录/ }).click();
   await expect(privateDrafts.getByRole('complementary', { name: '步骤依据' })).toContainText('退货手册 MCP');
   await expect(privateDrafts.getByRole('link', { name: '在流程编辑器中打开' })).toHaveCount(0);
-  await privateDrafts.getByLabel('草案类型').selectOption('employee');
+  await privateDrafts.getByLabel('草案类型').selectOption('object');
   await expect(privateDrafts.getByRole('heading', { name: '退货专员' })).toBeVisible();
   await privateDrafts.getByLabel('草案类型').selectOption('sop');
   await expect(privateDrafts.getByRole('heading', { name: '退货审核流程' })).toBeVisible();
@@ -296,10 +292,11 @@ test('A single action confirms the displayed versions and starts analysis', asyn
   await expect(await openDraft(page, '采购专员')).toBeVisible();
 });
 test('[qa-enablement#6] Four roles follow distinct evidence-bearing responsibilities', async ({ page }) => {
-  await localFile(page); await analyse(page); const roles = (await getOverview(page)).recommendations.filter(rec => rec.kind === 'employee'); expect(roles.map(role => role.name).sort()).toEqual(['业务主管', '仓储专员', '财务专员', '采购专员'].sort()); expect(new Set(roles.map(role => role.description)).size).toBe(4); for (const role of roles) await expect(await openDraft(page, role.name)).toBeVisible();
+  // Roles named in the materials are business objects (P6: analysis never proposes digital employees).
+  await localFile(page); await analyse(page); expect((await getOverview(page)).recommendations.some(rec => rec.kind === 'employee')).toBe(false); const roles = (await getOverview(page)).recommendations.filter(rec => rec.kind === 'object'); expect(roles.map(role => role.name).sort()).toEqual(['业务主管', '仓储专员', '财务专员', '采购专员'].sort()); expect(new Set(roles.map(role => role.description)).size).toBe(4); for (const role of roles) await expect(await openDraft(page, role.name)).toBeVisible();
 });
 test('[qa-enablement#7] Every inferred role cites a source line', async ({ page }) => {
-  await localFile(page); await analyse(page); for (const role of (await getOverview(page)).recommendations.filter(rec => rec.kind === 'employee')) { expect(role.evidence.length).toBeGreaterThan(0); const target = await openDraft(page, role.name); await openEvidence(target); for (const evidence of role.evidence) { expect(evidence.locator).toContain('#L'); await expect(target.locator('.knowledge-evidence-groups')).toContainText(`字符 ${evidence.start}–${evidence.end}`); expect(ROLE_FILE.slice(evidence.start, evidence.end)).toBe(evidence.quote); } }
+  await localFile(page); await analyse(page); for (const role of (await getOverview(page)).recommendations.filter(rec => rec.kind === 'object')) { expect(role.evidence.length).toBeGreaterThan(0); const target = await openDraft(page, role.name); await openEvidence(target); for (const evidence of role.evidence) { expect(evidence.locator).toContain('#L'); await expect(target.locator('.knowledge-evidence-groups')).toContainText(`字符 ${evidence.start}–${evidence.end}`); expect(ROLE_FILE.slice(evidence.start, evidence.end)).toBe(evidence.quote); } }
 });
 test('[qa-enablement#8] Tools proposed alongside roles before business execution', async ({ page }) => {
   await localFile(page); const before = await response<unknown>(page.request.get('/api/v1/tools/')); await analyse(page); const tools = (await getOverview(page)).recommendations.filter(rec => rec.kind === 'tool'); expect(tools).toHaveLength(1); expect(tools[0]!.evidence.length).toBeGreaterThan(0); await expect(await openDraft(page, tools[0]!.name)).toContainText('工具草案'); expect(await response(page.request.get('/api/v1/tools/'))).toEqual(before);
@@ -395,7 +392,7 @@ test('[qa-source-plugins#16] Imported mail independently awaits confirmation wit
   const connection = await remoteSource(page, 'email', false); const row = page.locator('.knowledge-source-list > li').filter({ has: page.getByText(connection.name, { exact: true }) }); await row.getByRole('button', { name: '预览来源范围与资料', exact: true }).click(); const preview = page.getByRole('region', { name: `${connection.name} 来源元数据预览` }); await expect(preview.getByRole('checkbox')).toHaveCount(1); await preview.getByRole('checkbox').check(); const imported = page.waitForResponse(result => result.url().endsWith(`/connections/${connection.id}/import`)); await preview.getByRole('button', { name: '导入所选资料（1）', exact: true }).click(); expect((await imported).ok()).toBe(true); await openWorkspace(page, '资料库'); await expect(page.getByRole('button', { name: '确认此版本', exact: true })).toBeVisible(); const item = (await getOverview(page)).items[0]!; expect(item.confirmed).toBe(false); expect(item.version).toBe('v1'); expect(item.locator).toContain('synthetic-mail://'); await openWorkspace(page, '分类与候选'); await expect(page.getByRole('button', { name: '开始分析', exact: true })).toBeDisabled();
 });
 test('[qa-source-plugins#17] Confirmed mixed knowledge creates evidence-based candidates', async ({ page }) => {
-  await remoteSource(page, 'email'); await remoteSource(page, 'sharepoint'); await analyse(page); const roles = (await getOverview(page)).recommendations.filter(rec => rec.kind === 'employee'); expect(roles).toHaveLength(4); expect(new Set(roles.flatMap(role => role.evidence.map(evidence => evidence.sourceId))).size).toBe(2); for (const role of roles) { expect(role.evidence.length).toBeGreaterThan(0); await expect(await openDraft(page, role.name)).toBeVisible(); }
+  await remoteSource(page, 'email'); await remoteSource(page, 'sharepoint'); await analyse(page); const roles = (await getOverview(page)).recommendations.filter(rec => rec.kind === 'object'); expect(roles).toHaveLength(4); expect(new Set(roles.flatMap(role => role.evidence.map(evidence => evidence.sourceId))).size).toBe(2); for (const role of roles) { expect(role.evidence.length).toBeGreaterThan(0); await expect(await openDraft(page, role.name)).toBeVisible(); }
 });
 test('[qa-source-plugins#20] Delta does not overwrite human role edit', async ({ page }) => { const connection = await remoteSource(page, 'email'); await analyse(page); const retained = await lockRole(page, '采购专员'); await control(page, { kind: 'mail', text: '角色：采购专员；责任：核对新增供应商与采购版本。' }); await post(page, `/connections/${connection.id}/sync`); await refresh(page); await expect(await openDraft(page, retained)).toBeVisible(); expect((await getOverview(page)).recommendations.find(rec => rec.name === retained)!.description).toBe('这是人工核对后保留的说明。'); });
 test('[qa-source-plugins#21] Reanalysis preserves human edits', async ({ page }) => { const connection = await remoteSource(page, 'email'); await analyse(page); const retained = await lockRole(page, '采购专员'); await control(page, { kind: 'mail', text: '角色：采购专员；责任：核对新增供应商与采购版本。' }); await post(page, `/connections/${connection.id}/sync`); await confirmItems(page); await analyse(page); await expect(await openDraft(page, retained)).toContainText('分析提出了修改'); expect((await getOverview(page)).recommendations.find(rec => rec.name === retained)!.proposedChange?.description).toContain('新增供应商'); });
@@ -434,81 +431,39 @@ test('[qa-database-knowledge#38] No browser errors or real SQL execution', async
   await expect(page.getByRole('cell', { name: 'LOT-P1', exact: true })).toBeVisible();
 });
 
-test('a saved team size proposal is preselected and applies with one click', async ({ page }) => {
+// P6: digital employees are no longer drafted from knowledge and confirmed as a team. Whoever installed Link creates
+// one on that computer; it is theirs, bound to the folder Link reported, and can be handed work in the room.
+test('a person creates a digital employee on their own computer; it can be @named and its computer gets the work', async ({ page }) => {
   await response(page.request.post('/__test/knowledge/reset', { data: {} }));
-  const EIGHT = ['采购专员', '财务专员', '仓储专员', '业务主管', '客服专员', '质检专员', '物流专员', '合同专员']
-    .map((name, i) => `角色：${name}；责任：负责第${i + 1}类业务的核对与登记。`).concat('工具：只读单据查询；职责：按编号查证业务记录。').join(String.fromCharCode(10));
-  await localFile(page, true, EIGHT); await analyse(page);
-  await page.goto('/#employees?view=draft');
-  await page.getByRole('button', { name: '全部发布', exact: true }).click();
-  await page.goto('/#employees');
-  await expect(page.locator('[data-employee^="emp-org-"]')).toHaveCount(8);
-
-  await response(page.request.post('/api/v1/knowledge/organization/plan', { data: { count: 2 } }));
-  await page.reload();
-  await expect(page.getByRole('spinbutton', { name: '数字员工人数' })).toHaveValue('2');
-  await page.getByRole('button', { name: '调整为 2 人', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: '正式团队现有 2 名员工' })).toBeVisible();
-  await page.goto('/#employees');
-  await expect(page.locator('[data-employee^="emp-org-"]')).toHaveCount(2);
-  const registry = await (await page.request.get('/api/v1/employees/')).json() as { id: string }[];
-  const team = registry.filter(e => e.id.startsWith('emp-org-'));
-  expect(team).toHaveLength(2);
-  // The command room offers exactly these two team employees for assignment.
-  await page.goto('/#room');
-  // The members list (left of the conversation) shows them; it replaced the 团队 panel.
-  await expect(page.locator('#room-agents [data-agent^="emp-org-"]')).toHaveCount(2);
-  for (const e of team) await expect(page.locator(`#room-agents [data-agent="${e.id}"]`)).toBeVisible();
-  // Leave no draft or team behind for later files (the shell spec checks the empty state).
-  await response(page.request.post('/__test/knowledge/reset', { data: {} }));
-});
-
-test('one team size submission leaves one employee and that employee can be bound to Link from the web', async ({ page }) => {
-  await response(page.request.post('/__test/knowledge/reset', { data: {} }));
-  const TWELVE = ['采购专员', '财务专员', '仓储专员', '业务主管', '客服专员', '质检专员', '物流专员', '合同专员', '订单专员', '信用专员', '出纳专员', '复核专员']
-    .map((name, i) => `角色：${name}；责任：负责第${i + 1}类业务的核对与登记。`).concat('工具：只读单据查询；职责：按编号查证业务记录。').join(String.fromCharCode(10));
-  await localFile(page, true, TWELVE); await analyse(page);
-  await page.goto('/#employees?view=draft');
-  await page.getByRole('button', { name: '全部发布', exact: true }).click();
-  await page.goto('/#employees');
-  await expect(page.locator('[data-employee^="emp-org-"]')).toHaveCount(12);
-
-  // Team size lives in a disclosure on the team page (UX plan step 3): open it the way a person would.
-  await page.getByText(/^调整团队人数/).click();
-  await page.locator('.team-size-stepper input').fill('1');
-  await page.getByRole('button', { name: '调整为 1 人', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: '正式团队现有 1 名员工' })).toBeVisible();
-  await page.goto('/#employees');
-  await expect(page.locator('[data-employee^="emp-org-"]')).toHaveCount(1);
-  const registry = await (await page.request.get('/api/v1/employees/')).json() as { id: string; name: string }[];
-  const team = registry.filter(e => e.id.startsWith('emp-org-'));
-  expect(team).toHaveLength(1);
-  await page.goto('/#room');
-  await expect(page.locator('#room-agents [data-agent^="emp-org-"]')).toHaveCount(1);
-  await expect(page.locator(`#room-agents [data-agent="${team[0]!.id}"]`)).toBeVisible();
-
   const device = await response<{ token: string; worker: { id: string } }>(
     page.request.post('/api/v1/workers', { data: { name: 'E2E Link', kind: 'link' } }),
   );
   const workerHeaders = { authorization: `Bearer ${device.token}` };
-  const projectId = 'e2e-link-project';
-  await response(page.request.post('/api/v1/worker-link/heartbeat', { headers: workerHeaders, data: {
-    capabilities: { agents: ['codex'], projects: [{ id: projectId, name: 'Orders', agent: 'codex' }] },
-  } }));
+  const projectId = 'e2e-own-project';
   try {
+    await page.goto('/#connect');
+    const form = page.locator(`[data-own-employee="${device.worker.id}"]`);
+    // Until Link reports a project folder, there is nothing to create the employee in.
+    await expect(form.getByText(/等待 Link/)).toBeVisible();
+    await response(page.request.post('/api/v1/worker-link/heartbeat', { headers: workerHeaders, data: {
+      capabilities: { agents: ['codex'], projects: [{ id: projectId, name: 'Orders', agent: 'codex', directory: 'D:/orders' }] },
+    } }));
+    await expect(form.getByLabel('名字')).toBeVisible({ timeout: 15_000 });
+    await form.getByLabel('名字').fill('订单助手');
+    await form.getByLabel('它做什么').fill('汇总这个文件夹里的订单。');
+    await form.getByRole('button', { name: '创建', exact: true }).click();
+    await expect(form.getByText('@订单助手 已就绪')).toBeVisible();
+
     await page.goto('/#employees');
-    await page.locator(`[data-employee="${team[0]!.id}"]`).getByRole('link', { name: '绑定电脑' }).click(); // not bound yet: the wall offers to bind it
-    const card = page.locator('[data-worker]').filter({ hasText: 'E2E Link' });
-    await expect(card.getByText('在线', { exact: true })).toBeVisible();
-    await expect(card.getByLabel('本地项目')).toHaveValue(projectId);
-    await expect(card.getByLabel('数字员工')).toHaveValue(team[0]!.id);
-    await card.getByRole('button', { name: '绑定员工', exact: true }).click();
-    await expect(card.getByRole('button', { name: '移除绑定' })).toBeVisible();
-    await page.goto('/#employees');
-    await expect(page.locator(`[data-employee="${team[0]!.id}"]`).getByText('可接任务')).toBeVisible();
+    await expect(page.getByText('数字员工从哪里来')).toBeVisible();
+    await expect(page.getByRole('button', { name: '全部发布', exact: true })).toHaveCount(0);
+    const registry = await (await page.request.get('/api/v1/employees/')).json() as { id: string; name: string; owner: string }[];
+    const mine = registry.find(e => e.name === '订单助手')!;
+    expect(mine.owner).toBe(KNOWLEDGE_HEADER.split('|')[0]);
+    await expect(page.locator(`[data-employee="${mine.id}"]`)).toBeVisible();
 
     const posted = await response<{ task: { id: string; projectId: string } }>(page.request.post('/api/v1/room/messages', { data: {
-      roomId: 'room-1', clientMessageId: 'resize-and-bind-e2e', body: `@${team[0]!.name} Summarize the orders in this folder.`,
+      roomId: 'room-1', clientMessageId: 'own-employee-e2e', body: '@订单助手 Summarize the orders in this folder.',
     } }));
     expect(posted.task.projectId).toBe(projectId);
     const poll = await response<{ events: unknown[] }>(page.request.post('/api/v1/worker-link/poll', {

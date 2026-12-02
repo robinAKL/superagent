@@ -23,6 +23,8 @@ import { companyContext } from '../sop/index.js';
 import { mergeByOverlap, TEAM_SIZE_MAX, TeamPlanError, validateTeamPlan, type PlanRole, type PlanSourceRole, type TeamPlan } from './team-plan.js';
 /** Where a passage comes from: someone's personal knowledge, a group's, or a company source. */
 export type KnowledgeScope = 'personal' | 'group' | 'company';
+/** How many digital employees one member may create for themselves. */
+export const MAX_OWN_EMPLOYEES = 10;
 export interface KnowledgeDeps {
   repo: KnowledgeRepository;
   plugins?: Record<string, KnowledgeSourcePlugin>;
@@ -754,6 +756,27 @@ export class KnowledgeService {
       const role = { id: id(), key: `manual-${id()}`, kind: 'employee' as const, origin: 'manual' as const, name, description, evidence: [], humanLocked: true, deleted: false, ...(prompt ? { prompt } : {}) };
       s.recommendations.push(role);
       return this.publishRoles(s, ctx, [role.id]);
+    });
+  }
+  /**
+   * A member creates their own digital employee, on the computer where they installed Link: they answer for it. Names
+   * are unique in the company (people @mention employees by name); a member keeps at most MAX_OWN_EMPLOYEES.
+   */
+  async createOwnEmployee(ctx: UserContext, input: Record<string, unknown>) {
+    if (!this.deps.organization) throw new KnowledgeError('organization_unavailable', '数字员工服务暂不可用。', 503);
+    const name = bounded(input.name, 40, '员工名称').replace(/\s+/g, ' ').trim();
+    const description = bounded(input.duty, 2000, '职责').trim();
+    if (/[@\x00-\x1f]/.test(name)) throw new KnowledgeError('invalid_input', '员工名称不能包含 @ 或控制字符。');
+    return this.deps.repo.transact(ctx, s => {
+      const employees = Object.values(s.organization?.employees ?? {});
+      if (employees.filter(e => e.owner === ctx.userId).length >= MAX_OWN_EMPLOYEES) throw new KnowledgeError('too_many_employees', `每人最多 ${MAX_OWN_EMPLOYEES} 名数字员工。`, 409);
+      if (employees.some(e => e.name.trim().toLowerCase() === name.toLowerCase())) throw new KnowledgeError('name_taken', '公司里已经有同名的数字员工，换一个名字。', 409);
+      const role = { id: id(), key: `link-${id()}`, kind: 'employee' as const, origin: 'manual' as const, name, description, evidence: [], humanLocked: true, deleted: false };
+      s.recommendations.push(role);
+      const published = this.publishRoles(s, ctx, [role.id]).published[0]!;
+      s.organization!.employees[role.id]!.owner = ctx.userId;
+      this.deps.organization!.setOwner?.(published.employeeId, ctx.userId);
+      return { employeeId: published.employeeId, name, duty: description };
     });
   }
   /**

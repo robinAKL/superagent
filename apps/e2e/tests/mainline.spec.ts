@@ -53,17 +53,19 @@ test('main line: knowledge → employee and tool → SOP → trigger → approva
   });
 
   let employeeId = '';
-  await test.step('analysis recommends the employee and the tool from the cited policy', async () => {
+  await test.step('analysis finds the role and the tool in the cited policy; the employee is created by a person', async () => {
     await json(page.request.post('/api/v1/knowledge/analyses', { data: {} }));
     await json(page.request.post('/__test/knowledge/advance', { data: {} })); // the worker tick, driven by the test
     await expect.poll(async () => (await overview(page)).analyses.at(-1)?.status).toBe('completed');
     const recs = (await overview(page)).recommendations;
-    const role = recs.find((r) => r.kind === 'employee' && r.name === '财务专员')!;
+    // P6: analysis never proposes digital employees; the role in the policy is a business object of the ontology.
+    expect(recs.some((r) => r.kind === 'employee')).toBe(false);
+    const role = recs.find((r) => r.kind === 'object' && r.name === '财务专员')!;
     const tool = recs.find((r) => r.kind === 'tool' && r.name === '付款登记')!;
     expect(role.evidence.length).toBeGreaterThan(0);
     expect(tool.evidence.length).toBeGreaterThan(0);
 
-    // the owner turns the recommendations into a real employee and tool (creation grants nothing by itself)
+    // a person creates the employee for that role, and the tool below (creation grants nothing by itself)
     employeeId = (await json<{ id: string }>(page.request.post('/api/v1/employees/', { data: { name: role.name, duty: role.description, prompt: role.description, source: 'recommended' } }))).id;
     await json(page.request.post(`/api/v1/employees/${employeeId}/pause`));
     expect((await json<{ status: string }>(page.request.post(`/api/v1/employees/${employeeId}/resume`))).status).toBe('online');

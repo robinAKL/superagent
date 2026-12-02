@@ -5,6 +5,11 @@ import { mountKnowledgeMcp } from './mcp.js';
 import { answerFromMcp } from './mcp-answer.js';
 export const knowledgeModule: FastifyPluginAsync<{ deps?: KnowledgeDeps }> = async (app, opts) => {
   const service = opts.deps ? new KnowledgeService(opts.deps) : null;
+  // Link creates digital employees through the workers module; the organization record lives here.
+  if (service) {
+    const { ownEmployees } = await import('../workers/own-employee.js');
+    ownEmployees.create = (user, input) => service.createOwnEmployee(user, { name: input.name, duty: input.duty });
+  }
   await app.register(async mcp => { mountKnowledgeMcp(mcp, service); });
   app.addHook('preHandler', async (req, reply) => { if (!service && !req.routeOptions.url?.endsWith('/status')) return reply.code(503).send({ error: 'knowledge_unavailable', message: '企业知识存储尚未配置。' }); });
   app.get('/status', async () => ({ module: 'knowledge', implemented: true, configured: !!service }));

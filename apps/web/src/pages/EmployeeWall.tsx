@@ -91,7 +91,8 @@ export function EmployeeWall({ employees, hasDraft, onManage }: { employees: Wal
         <a className="btn quiet" href="#tools">{t('toolsPage')}</a>
         <a className="btn quiet" href="#brain?tab=sop">{t('workflowsPage')}</a>
         <a className="btn" href="#employees?add=1">{t('addEmployee')}</a>
-        <a className="btn quiet" href={hasDraft ? '#employees?view=draft' : '#knowledge?view=analysis'}>{t(hasDraft ? 'reviewDraft' : 'suggestRoles')}</a>
+        {/* Employees come from Link, not from knowledge analysis: only an old draft still waiting is linked. */}
+        {hasDraft ? <a className="btn quiet" href="#employees?view=draft">{t('reviewDraft')}</a> : null}
       </div>
     </div>
     {/* A table, not a card wall: one row per employee, the facts in columns, the duty on one line. */}

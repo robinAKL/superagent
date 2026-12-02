@@ -871,7 +871,12 @@ function registerDocumentRoutes(app: import('fastify').FastifyInstance): void {
 
   app.get('/documents', async (req, reply) => {
     const roomId = roomOf((req.query as { roomId?: string }).roomId);
-    if (!roomState.current.canSee(roomId, viewerFrom(req.headers, req.user))) return reply.code(404).send({ error: 'room_not_found' });
+    if (!roomState.current.canSee(roomId, viewerFrom(req.headers, req.user))) {
+      // Every company has the company room and its page asks for the room's files: someone not in it sees none (not an
+      // error the page shows). Any other room someone is not in reads as missing.
+      if (roomId === DEFAULT_ROOM_ID) return { documents: [], maxBytes: MAX_DOCUMENT_BYTES };
+      return reply.code(404).send({ error: 'room_not_found' });
+    }
     // The room's files are the ones shared in the conversation; an upload not sent yet is only in its author's composer.
     const files = (await documentStore().list(tenantOf(req), roomId)).filter((doc) => doc.messageId !== null);
     return { documents: files.map(documentView), maxBytes: MAX_DOCUMENT_BYTES };

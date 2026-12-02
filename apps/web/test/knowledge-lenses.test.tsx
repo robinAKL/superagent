@@ -107,7 +107,8 @@ describe('employee wall', () => {
     expect(html).toContain('在线');
     // The owner moved to the manage drawer (UX plan: the team table is employee, status, computer, tools).
     expect(html).not.toContain('dev-owner');
-    expect(render('en', <EmployeeWall hasDraft={false} employees={[]} />)).toContain('href="#knowledge?view=analysis"');
+    // Employees come from Link (P6): with no old draft waiting, the wall does not send people to knowledge analysis.
+    expect(render('en', <EmployeeWall hasDraft={false} employees={[]} />)).not.toContain('href="#knowledge?view=analysis"');
   });
 });
 

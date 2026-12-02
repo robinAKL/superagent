@@ -13,7 +13,8 @@ describe('end-to-end SOP drafts vs knowledge rules', () => {
     expect(prompt).toContain('at most 3 end-to-end workflows');
     expect(prompt).toContain('Do not emit a sop for a rule');
     expect(prompt).toContain('object drafts');
-    expect(prompt).toContain('Propose employees after the workflows exist');
+    expect(prompt).toContain('Never propose digital employees');
+    expect(prompt).not.toContain('Propose employees after the workflows exist');
   });
 
   it('turns fragment SOPs into objects and keeps at most three long workflows', () => {
