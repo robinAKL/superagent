@@ -1,8 +1,9 @@
-import { readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { basename, dirname, isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { launchAgent, launchCodexWithApprovals, projectDirectory } from './agent.mjs';
 import { DEFAULT_POLICY, cleanPolicy, decide, describe, mcpToolsByServer, parseMcpList } from './policy.mjs';
@@ -79,8 +80,26 @@ const STATE_TEMP_SUFFIX = '.tmp';
 const MAX_REPORTED_DIRECTORY = 512;
 const STATE_RENAME_RETRY_MS = [0, 15, 30, 60, 120, 240];
 
+/**
+ * A group's folder name as Super Agent sent it, made safe for this computer: no path separators, reserved characters
+ * or Windows device names, at most 40 characters. Empty when nothing usable is left.
+ */
+export function safeFolder(name) {
+  // eslint-disable-next-line no-control-regex
+  const clean = String(name ?? '').normalize('NFC').replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/^[. ]+|[. ]+$/g, '').slice(0, 40).trim();
+  return /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(clean) ? '' : clean;
+}
+
+/** Where Link keeps the groups' folders when the configuration names none: SuperAgent in the person's home folder. */
+export function defaultWorkspaceRoot() {
+  return join(homedir(), 'SuperAgent');
+}
+
 export class WorkerLink {
   #active = null;
+  /** Under this folder Link makes groups\<group> for each group its employees work in (their tasks run there). */
+  #workspaceRoot;
   #state;
   #projects;
   #api;
@@ -126,6 +145,7 @@ export class WorkerLink {
       || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error('Configure a trusted HTTPS endpoint.');
     if (!isAbsolute(config.stateFile) || !token) throw new Error('Configure an absolute stateFile and SUPERAGENT_WORKER_TOKEN.');
     this.#stateFile = config.stateFile;
+    this.#workspaceRoot = typeof config.workspaceRoot === 'string' && isAbsolute(config.workspaceRoot) ? config.workspaceRoot : defaultWorkspaceRoot();
     this.#projects = new Map(Object.entries(config.projects ?? {}));
     for (const project of this.#projects.values()) {
       if (!CLIENTS.includes(project.agent) || !isAbsolute(project.executable)) {
@@ -213,9 +233,14 @@ export class WorkerLink {
     const mcpServers = withMcpTools(this.#mcpServers, this.#state.mcpTools);
     // Each client with where it stands and whether a project folder here uses it (several can be connected).
     const clients = this.#clients?.map((client) => ({ ...client, connected: projects.some((project) => project.agent === client.agent) }));
+    const groupFolders = Object.entries(this.#state.groupFolders ?? {})
+      .filter(([, directory]) => typeof directory === 'string' && directory.length <= MAX_REPORTED_DIRECTORY)
+      .map(([roomId, directory]) => ({ roomId, directory }));
     return {
       projects, agents: [...new Set(projects.map(project => project.agent))], ...(mcpServers ? { mcpServers } : {}), ...(clients ? { clients } : {}),
       ...(this.#version ? { linkVersion: this.#version } : {}),
+      ...(this.#workspaceRoot.length <= MAX_REPORTED_DIRECTORY ? { workspaceRoot: this.#workspaceRoot } : {}),
+      ...(groupFolders.length ? { groupFolders } : {}),
     };
   }
 
@@ -446,20 +471,50 @@ export class WorkerLink {
     return { url: `http://127.0.0.1:${port}/room-docs`, secret, close: () => { server.close(); server.closeAllConnections(); } };
   }
 
+  /** The group a wake names, checked: its id, and a folder name safe for this computer (the id when none is left). */
+  static #groupOf(payload) {
+    const room = payload?.room;
+    if (!room || typeof room !== 'object' || typeof room.id !== 'string' || !/^[\w-]{1,64}$/.test(room.id)) return undefined;
+    return { id: room.id, folder: safeFolder(room.folder) || room.id };
+  }
+
+  /**
+   * The folder a job runs in. A group's task runs in that group's folder under the workspace root, made the first
+   * time; its path is remembered and reported so people see where the group's work is. Any other task runs in the
+   * employee's own project folder.
+   */
+  #workdir(job, project) {
+    if (!job.room) return project;
+    const base = join(this.#workspaceRoot, 'groups');
+    const folder = join(base, job.room.folder);
+    const inside = relative(base, folder);
+    if (!inside || inside.startsWith('..') || isAbsolute(inside)) throw new Error('Group folder is outside the workspace root.');
+    mkdirSync(folder, { recursive: true });
+    const directory = realpathSync(folder);
+    const known = this.#state.groupFolders ??= {};
+    if (known[job.room.id] !== directory) {
+      known[job.room.id] = directory;
+      void this.#save().catch(() => {});
+    }
+    return { ...project, directory };
+  }
+
   #wake(event) {
     const { roomTaskId, projectId, prompt } = event.payload ?? {};
+    const room = WorkerLink.#groupOf(event.payload);
     const attempt = Number.isSafeInteger(event.payload?.attempt) && event.payload.attempt > 0 ? event.payload.attempt : 0;
     if (typeof roomTaskId !== 'string' || !roomTaskId || typeof projectId !== 'string' || typeof prompt !== 'string'
       || !prompt.trim() || prompt.length > 32_000) return;
     const known = this.#state.jobs.find((job) => job.id === roomTaskId);
     if (!known) {
-      this.#state.jobs.push({ id: roomTaskId, projectId, prompt, status: 'queued', attempt });
+      this.#state.jobs.push({ id: roomTaskId, projectId, prompt, status: 'queued', attempt, ...(room ? { room } : {}) });
       return;
     }
     // Super Agent sends the same task again (resumed or retried) with a higher attempt: run it once more. A copy of
     // a wake already taken, or one for a task still queued or running here, changes nothing.
     if (attempt <= (known.attempt ?? 0) || known.status === 'queued' || known.status === 'reporting' || this.#active?.job === known) return;
     Object.assign(known, { projectId, prompt, status: 'queued', attempt });
+    if (room) known.room = room; else delete known.room;
     delete known.outcome;
   }
 
@@ -573,7 +628,7 @@ export class WorkerLink {
       let approvals = null;
       let updates = () => Promise.resolve();
       try {
-        const project = projectDirectory(this.#projects, job.projectId);
+        const project = this.#workdir(job, projectDirectory(this.#projects, job.projectId));
         const progressMessages = new Set();
         // A run's updates reach the room in the order they happened: "Agent started." must never land after the
         // failure or result that followed it, or the task would look as if it were running again.

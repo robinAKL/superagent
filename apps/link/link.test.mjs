@@ -42,6 +42,7 @@ async function fixture(t, agent = 'codex', options = {}) {
   const log = join(directory, 'agent-arguments.log');
   const config = { endpoint: 'http://127.0.0.1', stateFile, projects: { p1: { directory, executable, agent } } };
   if (options.launchWithApprovals) config.projects.p1.approvals = 'room';
+  if (options.workspaceRoot) config.workspaceRoot = options.workspaceRoot;
   const events = [];
   const requests = [];
   const control = { refuseDispatch: false, pollFailures: 0, pollTimeouts: 0, browserOpened: [], browserSignIns: [], authAgents: [], mcpLogins: [], clientSetups: [], runEvents: [], logged: [] };
@@ -99,7 +100,8 @@ async function fixture(t, agent = 'codex', options = {}) {
     save: async (state) => writeFile(stateFile, JSON.stringify(state)),
     childPid: async () => Number(await readFile(join(directory, 'child-pid.log'), 'utf8')),
     requests, control,
-    wake: (seq, prompt, projectId = 'p1', attempt) => events.push({ seq, kind: 'wake', payload: { roomTaskId: 'task1', projectId, prompt, ...(attempt ? { attempt } : {}) } }),
+    wake: (seq, prompt, projectId = 'p1', attempt, room) => events.push({ seq, kind: 'wake', payload: { roomTaskId: 'task1', projectId, prompt, ...(attempt ? { attempt } : {}), ...(room ? { room } : {}) } }),
+    directory,
     cancel: (seq) => events.push({ seq, kind: 'cancel', payload: { roomTaskId: 'task1' } }),
     mcpLogin: (seq, server) => events.push({ seq, kind: 'mcp_login', payload: { server } }),
     clientSetup: (seq, agent, action) => events.push({ seq, kind: 'client_setup', payload: { agent, action } }),
@@ -706,4 +708,46 @@ test('the heartbeat gives each project folder by its full path, so the workspace
   assert.ok(isAbsolute(project.directory), project.directory);
   assert.ok(project.directory.startsWith(tmpdir()), project.directory);
   assert.equal(project.name, basename(project.directory));
+});
+
+test("a group's task runs in that group's own folder under the workspace root, made the first time and reported", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'superagent-root-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const f = await fixture(t, 'codex', { workspaceRoot: root, discover: async () => [] });
+  f.wake(1, 'Update the home page', 'p1', undefined, { id: 'room-2', name: '官网改版', folder: '官网改版' });
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  // The fake agent writes where it ran: in the group's folder, not in the employee's project folder.
+  const folder = join(root, 'groups', '官网改版');
+  const [run] = (await readFile(join(folder, 'agent-arguments.log'), 'utf8')).trim().split(/\r?\n/).map((line) => JSON.parse(line));
+  assert.equal(run.prompt.endsWith('Update the home page'), true);
+  await assert.rejects(readFile(join(f.directory, 'agent-arguments.log'), 'utf8'));
+  assert.deepEqual((await f.state()).groupFolders, { 'room-2': folder });
+
+  const shutdown = new AbortController();
+  f.control.stopAfterPoll = async () => { shutdown.abort(); return true; };
+  await f.make().start(shutdown.signal);
+  const heartbeat = f.requests.find(({ path, body }) => path.endsWith('/heartbeat') && body.capabilities);
+  assert.equal(heartbeat.body.capabilities.workspaceRoot, root);
+  assert.deepEqual(heartbeat.body.capabilities.groupFolders, [{ roomId: 'room-2', directory: folder }]);
+});
+
+test('a group folder name cannot leave the workspace root, and a task with no group runs in the project folder', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'superagent-root-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const f = await fixture(t, 'codex', { workspaceRoot: root });
+  f.wake(1, 'Sneaky', 'p1', undefined, { id: 'room-3', name: 'x', folder: '../../outside' });
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  // "../../outside" is cleaned to a plain name inside groups\.
+  await readFile(join(root, 'groups', 'outside', 'agent-arguments.log'), 'utf8');
+
+  const g = await fixture(t, 'codex', { workspaceRoot: root });
+  g.wake(1, 'Company work');
+  const other = g.make();
+  await other.poll(undefined, 0);
+  await other.runNext();
+  assert.equal((await g.args())[0].prompt.endsWith('Company work'), true);
 });

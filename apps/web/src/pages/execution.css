@@ -666,3 +666,10 @@
 .room-tl-when legend { font-size: 14px; color: var(--color-muted); margin-bottom: var(--space-2xs); }
 .room-tl-new { justify-self: start; }
 .room-kb-share { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+
+/* Where a computer keeps the groups' work (Link's workspace root and one folder per group). */
+.workspace-folders { display: grid; gap: var(--space-2xs); margin: var(--space-xs) 0; }
+.workspace-folders .helper { margin: 0; }
+.workspace-folder-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 13px; }
+.workspace-folder-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-sm); align-items: baseline; }
+.workspace-folder-list small { color: var(--color-muted); overflow-wrap: anywhere; }

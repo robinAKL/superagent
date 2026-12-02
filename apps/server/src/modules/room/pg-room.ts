@@ -82,6 +82,7 @@ interface RoomRow {
   archived_at: Date | string | null;
   milestones?: unknown;
   mcp_shares?: unknown;
+  folder?: string | null;
 }
 
 function jsonList<T>(value: unknown): T[] {
@@ -165,7 +166,7 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
       tenantId, room.id, room.name, room.purpose,
       room.employeeIds === null ? null : JSON.stringify(room.employeeIds), JSON.stringify(people),
       room.createdByUserId, room.createdAt, room.archivedAt,
-      JSON.stringify(room.milestones ?? []), JSON.stringify(room.mcpShares ?? []),
+      JSON.stringify(room.milestones ?? []), JSON.stringify(room.mcpShares ?? []), room.folder ?? null,
     ]);
   }
   for (const member of snapshot.members) {
@@ -205,6 +206,7 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
     archivedAt: iso(row.archived_at),
     milestones: jsonList<Milestone>(row.milestones),
     mcpShares: jsonList<McpShare>(row.mcp_shares),
+    ...(row.folder ? { folder: row.folder } : {}),
   }));
   const seq = messages.rows.reduce((max, row) => Math.max(max, Number(row.seq)), 0);
   return {

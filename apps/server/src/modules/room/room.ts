@@ -225,6 +225,18 @@ export interface RoomInfo {
   milestones?: Milestone[];
   /** Platform MCP sources people in the group shared with it: the group's Super Agent looks things up through them. */
   mcpShares?: McpShare[];
+  /**
+   * The name of the group's folder on its employees' computers (Link makes groups\<folder> under its workspace root).
+   * Chosen once from the name when the group is made, unique in the company; renaming the group does not move it.
+   */
+  folder?: string;
+}
+
+/** A folder name from a group's name: safe on Windows, macOS and Linux, at most 40 characters. */
+export function folderName(name: string, fallback: string): string {
+  const clean = name.normalize('NFC').replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[. ]+|[. ]+$/g, '').slice(0, 40).trim();
+  const reserved = /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(clean);
+  return !clean || reserved ? fallback : clean;
 }
 
 /** A deadline on a group's timeline. */
@@ -492,6 +504,7 @@ export class CommandRoom {
         archivedAt: info.id === DEFAULT_ROOM_ID ? null : info.archivedAt ?? null,
         milestones: (info.milestones ?? []).map((item) => ({ ...item })),
         mcpShares: (info.mcpShares ?? []).map((item) => ({ ...item })),
+        ...(info.folder ? { folder: info.folder } : {}),
       });
     }
     return room;
@@ -575,8 +588,12 @@ export class CommandRoom {
     const members = idList(input.memberUserIds, MAX_ROOM_PEOPLE) ?? [];
     let n = this.rooms.size + 1;
     while (this.rooms.has(`room-${n}`)) n++;
+    const id = `room-${n}`;
+    const taken = new Set([...this.rooms.values()].map((item) => (item.folder ?? item.id).toLowerCase()));
+    const base = folderName(name, id);
     const room: RoomInfo = {
-      id: `room-${n}`, name, purpose, employeeIds, createdByUserId: viewer.userId, createdAt: this.now().toISOString(), archivedAt: null,
+      id, name, purpose, employeeIds, createdByUserId: viewer.userId, createdAt: this.now().toISOString(), archivedAt: null,
+      folder: taken.has(base.toLowerCase()) ? `${base}-${id}` : base,
     };
     this.rooms.set(room.id, room);
     this.members.set(room.id, new Set([viewer.userId, ...members]));

@@ -105,6 +105,16 @@ export interface WorkerCapabilities {
   browser?: BrowserMode;
   /** The Link release on this computer, reported by Link 0.1.19 and later (from the desktop tray's version). */
   linkVersion?: string;
+  /** Where Link keeps the groups' folders on this computer (default %USERPROFILE%\SuperAgent). Reported, shown only. */
+  workspaceRoot?: string;
+  /** The folder Link made on this computer for each group its employees work in (group tasks run there). */
+  groupFolders?: GroupFolder[];
+}
+
+/** One group's folder on a Link computer. */
+export interface GroupFolder {
+  roomId: string;
+  directory: string;
 }
 
 export const BROWSER_MODES = ['visible', 'background'] as const;
@@ -282,6 +292,15 @@ export function cleanCapabilities(value: unknown): WorkerCapabilities {
   if (allowProjects) out.allowProjects = allowProjects;
   if (BROWSER_MODES.includes(raw.browser as BrowserMode)) out.browser = raw.browser as BrowserMode;
   if (typeof raw.linkVersion === 'string' && /^\d+\.\d+\.\d+[\w.+-]{0,16}$/.test(raw.linkVersion)) out.linkVersion = raw.linkVersion;
+  const workspaceRoot = cleanDirectory(raw.workspaceRoot);
+  if (workspaceRoot) out.workspaceRoot = workspaceRoot;
+  if (Array.isArray(raw.groupFolders)) {
+    out.groupFolders = raw.groupFolders.flatMap((entry: unknown) => {
+      const { roomId, directory } = (entry && typeof entry === 'object' ? entry : {}) as Partial<GroupFolder>;
+      const clean = cleanDirectory(directory);
+      return typeof roomId === 'string' && /^[\w-]{1,64}$/.test(roomId) && clean ? [{ roomId, directory: clean }] : [];
+    }).slice(0, 64);
+  }
   return out;
 }
 
