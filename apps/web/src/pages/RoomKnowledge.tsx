@@ -1,0 +1,124 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../api';
+import type { Lang } from '../i18n';
+import { readBase64 } from './RoomFiles';
+
+/**
+ * Knowledge beside the conversation: this group's knowledge (everyone and every digital employee in the group reads
+ * it) and my own (I, the digital employees I answer for and Super Agent read it). Other people's employees reach my
+ * material only when my employee shares it in a group or I put it here. Lists and rules come from /knowledge/library.
+ */
+export interface LibraryItem { id: string; title: string; version: string; addedBy: string | null; addedAt: string | null; chunks: number; canRemove: boolean }
+interface Library { scope: 'personal' | 'room'; roomId: string | null; items: LibraryItem[]; parsing: Array<{ id: string; name: string; status: string }> }
+
+const ACCEPT = '.txt,.md,.markdown,.csv,.json,.pdf,.docx,.xlsx,.xlsm,.pptx';
+const MAX_BYTES = 20 * 1024 * 1024;
+
+const COPY = {
+  en: {
+    group: 'Group knowledge', groupHelp: 'Everyone in this group and its digital employees can search it. Super Agent uses it to explain work.',
+    companyGroup: 'Company knowledge', companyHelp: 'Everyone in the company and every digital employee can search it. Only managers add to it.',
+    mine: 'My knowledge', mineHelp: 'Only you, the digital employees you are responsible for, and Super Agent can search it. To give it to others, share it in a group.',
+    add: 'Add a file', adding: 'Adding…', remove: 'Remove', empty: 'Nothing here yet.', parsing: 'Reading…', failed: 'Could not add the file.',
+    tooBig: 'The file is larger than 20 MB.', unsupported: 'This kind of file cannot be read here yet. Try TXT, Markdown or CSV.', removeAsk: 'Remove “{name}” from the knowledge base?',
+    by: 'added by {who}', you: 'you',
+  },
+  zh: {
+    group: '群知识库', groupHelp: '群里的人和群里的数字员工都能检索；Super Agent 派活时用它给员工讲需求。',
+    companyGroup: '公司知识库', companyHelp: '全公司的人和数字员工都能检索；只有管理员可以添加。',
+    mine: '我的知识库', mineHelp: '只有你、你负责的数字员工和 Super Agent 能检索。想给别人看，请在群里分享或传到群知识库。',
+    add: '添加文件', adding: '添加中…', remove: '删除', empty: '还没有资料。', parsing: '正在读取…', failed: '没有添加成功。',
+    tooBig: '文件超过 20 MB。', unsupported: '这种文件暂时不能在这里读取，请用 TXT、Markdown 或 CSV。', removeAsk: '把「{name}」从知识库删除？',
+    by: '{who} 添加', you: '我',
+  },
+} as const;
+
+function copyFor(lang: Lang) { return COPY[lang === 'en' ? 'en' : 'zh']; }
+
+function errorText(code: string | undefined, t: ReturnType<typeof copyFor>): string {
+  if (code === 'unsupported_file' || code === 'parser_unavailable' || code === 'unreadable_file') return t.unsupported;
+  return t.failed;
+}
+
+function Shelf({ title, help, roomId, canAdd, viewerId, lang }: { title: string; help: string; roomId: string | null; canAdd: boolean; viewerId: string | null; lang: Lang }) {
+  const t = copyFor(lang);
+  const [library, setLibrary] = useState<Library | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const picker = useRef<HTMLInputElement | null>(null);
+  const query = roomId ? `?roomId=${encodeURIComponent(roomId)}` : '';
+
+  const load = useCallback(async () => {
+    const res = await api<Library & { error?: string }>(`/api/v1/knowledge/library${query}`).catch(() => null);
+    setLibrary(res && res.status < 300 ? res.body : { scope: roomId ? 'room' : 'personal', roomId, items: [], parsing: [] });
+  }, [query, roomId]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function add(files: FileList | null) {
+    const file = files?.[0];
+    if (!file) return;
+    if (file.size > MAX_BYTES) { setError(t.tooBig); return; }
+    setBusy(true);
+    setError(null);
+    try {
+      const base64 = await readBase64(file);
+      const res = await api<{ error?: string }>('/api/v1/knowledge/local-materials', {
+        method: 'POST', body: JSON.stringify({ name: file.name, base64, ...(roomId ? { roomId } : {}) }),
+      });
+      if (res.status >= 300) setError(errorText(res.body.error, t));
+      await load();
+    } catch {
+      setError(t.failed);
+    } finally {
+      setBusy(false);
+      if (picker.current) picker.current.value = '';
+    }
+  }
+
+  async function remove(item: LibraryItem) {
+    if (!window.confirm(t.removeAsk.replace('{name}', item.title))) return;
+    const res = await api<{ error?: string }>(`/api/v1/knowledge/library/${encodeURIComponent(item.id)}`, { method: 'DELETE' }).catch(() => null);
+    if (!res || res.status >= 300) setError(t.failed);
+    await load();
+  }
+
+  return (
+    <section className="room-kb-shelf" data-kb={roomId ? 'room' : 'personal'}>
+      <header>
+        <h3>{title}</h3>
+        {canAdd ? (
+          <>
+            <input ref={picker} type="file" accept={ACCEPT} hidden onChange={(event) => void add(event.target.files)} />
+            <button type="button" className="btn" disabled={busy} onClick={() => picker.current?.click()}>{busy ? t.adding : t.add}</button>
+          </>
+        ) : null}
+      </header>
+      <p className="helper">{help}</p>
+      {error ? <p className="warn" role="alert">{error}</p> : null}
+      {library === null ? <p className="helper">…</p> : library.items.length === 0 && library.parsing.length === 0 ? <p className="room-kb-empty">{t.empty}</p> : (
+        <ul className="room-kb-list">
+          {library.parsing.map((job) => <li key={job.id} className="is-parsing"><span>{job.name}</span><small>{t.parsing}</small></li>)}
+          {library.items.map((item) => (
+            <li key={item.id}>
+              <span className="room-kb-title">{item.title}</span>
+              <small>{roomId && item.addedBy ? t.by.replace('{who}', item.addedBy === viewerId ? t.you : item.addedBy) : null}</small>
+              {item.canRemove ? <button type="button" className="exec-link" onClick={() => void remove(item)}>{t.remove}</button> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** The knowledge tab: the group's shelf (the company room's for everyone, added to by managers), then mine. */
+export function RoomKnowledge({ roomId, isCompanyRoom, owner, viewerId, lang }: { roomId: string; isCompanyRoom: boolean; owner: boolean; viewerId: string | null; lang: Lang }) {
+  const t = copyFor(lang);
+  return (
+    <div className="room-kb">
+      <Shelf key={`room-${roomId}`} title={isCompanyRoom ? t.companyGroup : t.group} help={isCompanyRoom ? t.companyHelp : t.groupHelp}
+        roomId={roomId} canAdd={!isCompanyRoom || owner} viewerId={viewerId} lang={lang} />
+      <Shelf key="personal" title={t.mine} help={t.mineHelp} roomId={null} canAdd viewerId={viewerId} lang={lang} />
+    </div>
+  );
+}

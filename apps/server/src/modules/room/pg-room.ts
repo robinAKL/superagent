@@ -1,5 +1,5 @@
 import type { ResultEvidence, ResultHold, ResultVerification } from './result-gate.js';
-import type { MessageAttachment, MessageKind, PromptSnapshot, RoomInfo, RoomSnapshot, RoomTask, TaskContract } from './room.js';
+import { cleanBrief, type MessageAttachment, type MessageKind, type PromptSnapshot, type RoomInfo, type RoomSnapshot, type RoomTask, type TaskBrief, type TaskContract } from './room.js';
 import {
   LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL, LOAD_ROOMS_SQL, UPSERT_ROOM_SQL,
   LOAD_MESSAGES_SQL,
@@ -55,6 +55,7 @@ interface TaskContext {
   contract?: TaskContract | null;
   runId?: string | null;
   watch?: RoomTask['watch'];
+  brief?: TaskBrief | null;
 }
 
 const KINDS = new Set<MessageKind>(['message', 'reply', 'report', 'review', 'cancel', 'hold', 'resume', 'contract', 'nudge']);
@@ -143,6 +144,7 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
         contract: task.contract,
         runId: task.runId,
         watch: task.watch ?? null,
+        brief: task.brief ?? null,
       } satisfies TaskContext),
     ]);
   }
@@ -234,6 +236,7 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
         contract: context.contract ?? null,
         runId: context.runId ?? null,
         watch: context.watch ?? null,
+        brief: cleanBrief(context.brief),
       };
     }),
     members: [...byRoom.entries()].map(([roomId, userIds]) => ({ roomId, userIds })),

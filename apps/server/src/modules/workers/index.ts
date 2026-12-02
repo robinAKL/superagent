@@ -2,7 +2,7 @@ import { isLinkAgent } from '@superagent/shared';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { enterTenant } from '../../tenancy.js';
 import { createHash } from 'node:crypto';
-import { documentView, flushRoom, roomState, shareWorkerFile } from '../room/index.js';
+import { documentView, flushRoom, roomState, shareWorkerFile, taskKnowledgeRead, taskKnowledgeSearch } from '../room/index.js';
 import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
 import { DEFAULT_ROOM_ID, type RoomTask } from '../room/room.js';
 import { runtimeState } from '../runtime/index.js';
@@ -845,11 +845,27 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
 
   app.post('/room-documents/:action', { bodyLimit: Math.ceil(MAX_DOCUMENT_BYTES / 3) * 4 + 64 * 1024 }, async (req, reply) => {
     const { action } = req.params as { action: string };
-    const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown };
-    if (!['list', 'read', 'download', 'upload'].includes(action)) return reply.code(404).send({ error: 'not_found' });
+    const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown };
+    if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read'].includes(action)) return reply.code(404).send({ error: 'not_found' });
     const worker = req.worker!;
     const task = await documentTask(worker, body.roomTaskId);
     if (!task) return reply.code(404).send({ error: 'task_not_found' });
+    // The knowledge base as this task's employee may read it: its owner's own knowledge, the task's group, company
+    // sources open to its owner. Never another person's personal knowledge.
+    if (action === 'knowledge-search') {
+      if (typeof body.query !== 'string' || !body.query.trim()) return reply.code(400).send({ error: 'missing_query' });
+      const hits = await taskKnowledgeSearch(task, body.query).catch(() => null);
+      return hits ? { results: hits } : reply.code(503).send({ error: 'knowledge_unavailable' });
+    }
+    if (action === 'knowledge-read') {
+      if (typeof body.documentId !== 'string' || typeof body.version !== 'string') return reply.code(400).send({ error: 'missing_document' });
+      try {
+        const doc = await taskKnowledgeRead(task, body.documentId, body.version);
+        return doc ?? reply.code(503).send({ error: 'knowledge_unavailable' });
+      } catch {
+        return reply.code(404).send({ error: 'document_not_found' });
+      }
+    }
     try {
       if (action === 'list') {
         const files = (await documentStore().list(worker.tenantId, task.roomId)).filter((doc) => doc.messageId !== null);

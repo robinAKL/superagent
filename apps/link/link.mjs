@@ -413,7 +413,7 @@ export class WorkerLink {
     const expected = Buffer.from('Bearer ' + secret);
     const server = createServer(async (req, res) => {
       const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-      const op = /^\/room-docs\/(list|read|download|upload)$/.exec(req.url ?? '')?.[1];
+      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read)$/.exec(req.url ?? '')?.[1];
       const given = Buffer.from(String(req.headers.authorization ?? ''));
       if (req.method !== 'POST' || !op) return reply(404, {});
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, {});
@@ -431,6 +431,8 @@ export class WorkerLink {
         ...(typeof body?.offset === 'number' ? { offset: body.offset } : {}),
         ...(typeof body?.name === 'string' ? { name: body.name } : {}),
         ...(typeof body?.base64 === 'string' ? { base64: body.base64 } : {}),
+        ...(typeof body?.query === 'string' ? { query: body.query.slice(0, 200) } : {}),
+        ...(typeof body?.version === 'string' ? { version: body.version.slice(0, 200) } : {}),
         roomTaskId: job.id,
       };
       try {

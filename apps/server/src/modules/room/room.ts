@@ -96,6 +96,57 @@ export interface RoomTask {
   runId: string | null;
   /** What Super Agent, as the room's project manager, tracks about this task (see supervise()). */
   watch?: TaskWatch | null;
+  /** What Super Agent tells the employee besides the work: what the requirement means, and what the company knows. */
+  brief?: TaskBrief | null;
+}
+
+/** A passage from the company's knowledge that bears on a task, with where it came from. */
+export interface KnowledgeNote {
+  title: string;
+  quote: string;
+  locator: string;
+  /** personal: the employee's owner's own knowledge, shown to nobody else. group / company: as their sources allow. */
+  scope?: 'personal' | 'group' | 'company';
+}
+
+/**
+ * A task as one person sees it. Passages from someone's personal knowledge stay between that person and their digital
+ * employee: everyone else (owners included) sees the task without them.
+ */
+export function taskForViewer<T extends Pick<RoomTask, 'assigneeUserId' | 'brief'>>(task: T, viewerId: string): T {
+  if (!task.brief?.knowledge.some((note) => note.scope === 'personal') || task.assigneeUserId === viewerId) return task;
+  const knowledge = task.brief.knowledge.filter((note) => note.scope !== 'personal');
+  return { ...task, brief: knowledge.length || task.brief.explanation ? { explanation: task.brief.explanation, knowledge } : null };
+}
+
+/**
+ * Super Agent's briefing for the employee: the requirement explained (goal, what done looks like, context from the
+ * conversation) and the company knowledge it found for the work. The employee reads it with the task; it is never the
+ * work itself.
+ */
+export interface TaskBrief {
+  explanation: string | null;
+  knowledge: KnowledgeNote[];
+}
+
+const MAX_BRIEF = 2000;
+const MAX_NOTES = 4;
+const MAX_QUOTE = 600;
+
+/** A brief as it is kept: bounded text, at most a few passages, nothing empty. Null when there is nothing to say. */
+export function cleanBrief(brief: Partial<TaskBrief> | null | undefined): TaskBrief | null {
+  if (!brief) return null;
+  const explanation = typeof brief.explanation === 'string' && brief.explanation.trim() ? brief.explanation.trim().slice(0, MAX_BRIEF) : null;
+  const knowledge = (Array.isArray(brief.knowledge) ? brief.knowledge : [])
+    .filter((note): note is KnowledgeNote => !!note && typeof note.quote === 'string' && note.quote.trim().length > 0)
+    .slice(0, MAX_NOTES)
+    .map((note) => ({
+      title: String(note.title ?? '').slice(0, 200),
+      quote: note.quote.trim().slice(0, MAX_QUOTE),
+      locator: String(note.locator ?? '').slice(0, 300),
+      ...(note.scope === 'personal' || note.scope === 'group' || note.scope === 'company' ? { scope: note.scope } : {}),
+    }));
+  return explanation || knowledge.length ? { explanation, knowledge } : null;
 }
 
 /** Super Agent's notes on an open task: since when it has been in its current state, retries and reminders. */
@@ -212,7 +263,7 @@ export interface PostInput {
    * Super Agent's reading of a message that names nobody: hand it to this employee as this work, or answer it.
    * Only a roster employee the author may assign is used; everything else still goes through the checks below.
    */
-  understood?: { employeeId: string; work: string } | { answer: string } | null;
+  understood?: { employeeId: string; work: string; brief?: string } | { answer: string } | null;
   /** Store the message now and answer later through answerDeferred() (Super Agent is still reading it). */
   defer?: boolean;
   /**
@@ -294,6 +345,7 @@ function withDefaults(task: RoomTask): RoomTask {
     contract: task.contract ? { ...task.contract } : null,
     runId: task.runId ?? null,
     watch: task.watch ? { ...task.watch } : null,
+    brief: cleanBrief(task.brief),
   };
 }
 
@@ -721,6 +773,8 @@ export class CommandRoom {
       hold: null,
       contract: null,
       runId: null,
+      // Super Agent's explanation of what the person wants, when it read the message and chose the employee itself.
+      brief: routed && understood && 'brief' in understood ? cleanBrief({ explanation: understood.brief ?? null, knowledge: [] }) : null,
     };
     this.tasks.push(task);
     message.taskIds = original ? [original.id, task.id] : [task.id];
@@ -1200,16 +1254,46 @@ export class CommandRoom {
       .join('\n');
   }
 
-  /** The text Link runs for a task, with the team board as context. Only this task is the work. */
+  /**
+   * Adds what Super Agent learned for this task (company knowledge found for it), keeping its explanation. Returns
+   * false when the task is gone or already closed.
+   */
+  addBrief(taskId: string, tenantId: string, brief: Partial<TaskBrief>): boolean {
+    const task = this.tasks.find((item) => item.id === taskId && item.tenantId === tenantId);
+    if (!task || !OPEN.has(task.status)) return false;
+    task.brief = cleanBrief({
+      explanation: brief.explanation ?? task.brief?.explanation ?? null,
+      knowledge: brief.knowledge ?? task.brief?.knowledge ?? [],
+    });
+    return true;
+  }
+
+  /**
+   * The text Link runs for a task. The work comes first; then the group it belongs to, Super Agent's explanation of
+   * the requirement and the company knowledge that bears on it, the shared files, and the group's other open tasks as
+   * context. Only this task is the work.
+   */
   dispatchPrompt(task: RoomTask): string {
     const board = this.boardFor(task);
     const files = this.taskFiles(task);
-    const attached = files.length
-      ? `\n\n附件（指挥室共享文件，用 room_document_read 读取、room_document_download 下载）：\n${files.map((file) => `- ${file.name}（documentId: ${file.id}）`).join('\n')}`
-      : '';
+    const room = this.rooms.get(task.roomId);
+    const parts = [task.title];
+    if (room && room.id !== DEFAULT_ROOM_ID) {
+      parts.push(`所在群：「${room.name}」${room.purpose ? `。这个群负责：${room.purpose}` : ''}`);
+    }
+    const brief = cleanBrief(task.brief);
+    if (brief?.explanation) parts.push(`Super Agent 的需求说明（帮助你理解要做什么，不是额外的任务）：\n${brief.explanation}`);
+    if (brief?.knowledge.length) {
+      parts.push(`公司知识库里与这件事相关的内容（仅供参考，以实际情况为准）：\n${brief.knowledge
+        .map((note) => `- ${note.title ? `《${note.title}》` : ''}${note.quote.replace(/\s+/g, ' ')}${note.locator ? `（出处：${note.locator}）` : ''}`).join('\n')}`);
+    }
+    if (files.length) {
+      parts.push(`附件（指挥室共享文件，用 room_document_read 读取、room_document_download 下载）：\n${files.map((file) => `- ${file.name}（documentId: ${file.id}）`).join('\n')}`);
+    }
+    const prompt = parts.join('\n\n');
     return board
-      ? `${task.title}${attached}\n\n---\n你在做的是 ${taskCode(task)}，只做这一个任务。下面是指挥室看板上其他未完成的任务，仅供了解团队进度，不要去做：\n${board}`
-      : task.title + attached;
+      ? `${prompt}\n\n---\n你在做的是 ${taskCode(task)}，只做这一个任务。下面是群里看板上其他未完成的任务，仅供了解团队进度，不要去做：\n${board}`
+      : prompt;
   }
 
   /** Files sent with the message that created this task, and with the messages of the tasks it follows up. */

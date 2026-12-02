@@ -1,6 +1,6 @@
 import type { UserContext } from '@superagent/shared';
 import { Pool, type PoolClient } from 'pg';
-import { emptyState, itemSignature, positionedChunks, selectedItem, type Evidence, type KnowledgeState, type OrganizationRecord } from './domain.js';
+import { emptyState, itemSignature, positionedChunks, principalsOf, selectedItem, type Evidence, type KnowledgeState, type OrganizationRecord } from './domain.js';
 import { appendPgAudit, auditDiff, auditSnapshot } from './audit.js';
 import type { AuditEntry } from '../audit/audit.js';
 export interface SearchHit extends Evidence { title: string; score: number }
@@ -67,9 +67,9 @@ export class PgKnowledgeRepository implements KnowledgeRepository {
     const escaped = query.replace(/[\\%_]/g, '\\$&');
     const r = await this.pool.query<{ source_id: string; source_version: string; start_offset: number; end_offset: number; content: string; locator: string; title: string; score: number }>(`SELECT source_id,source_version,start_offset,end_offset,content,locator,title,
       (ts_rank_cd(search_vector,plainto_tsquery('simple',$4))+similarity(content,$4))::float8 AS score
-      FROM knowledge_chunks WHERE tenant_id=$1 AND $2=ANY(principals) AND project_ids <@ $3::text[]
+      FROM knowledge_chunks WHERE tenant_id=$1 AND principals && $2::text[] AND project_ids <@ $3::text[]
       AND (search_vector @@ plainto_tsquery('simple',$4) OR content ILIKE $5 ESCAPE '\\' OR content % $4)
-      ORDER BY score DESC,source_id,start_offset LIMIT $6`, [ctx.tenantId, ctx.userId, ctx.projectScopes, query, `%${escaped}%`, limit]);
+      ORDER BY score DESC,source_id,start_offset LIMIT $6`, [ctx.tenantId, principalsOf(ctx), ctx.projectScopes, query, `%${escaped}%`, limit]);
     return r.rows.map(r => ({ sourceId: r.source_id, version: r.source_version, start: r.start_offset, end: r.end_offset, quote: r.content, locator: r.locator, title: r.title, score: r.score }));
   }
 }
@@ -83,6 +83,7 @@ export class MemoryKnowledgeRepository implements KnowledgeRepository {
     const work = this.pending.then(async () => { const state = await this.read(ctx), before=auditSnapshot(state), result = await change(state); this.tenants.set(ctx.tenantId, state); this.auditEntries.push(...auditDiff(before,auditSnapshot(state)).map(e=>({...e,tenantId:ctx.tenantId,actor:ctx.userId}))); return structuredClone(result); }); this.pending = work.catch(() => undefined); return work;
   }
   async search(ctx: UserContext, query: string, limit: number): Promise<SearchHit[]> {
-    return indexableChunks(await this.read(ctx)).filter(c => c.principals.includes(ctx.userId) && c.projectIds.every(p => ctx.projectScopes.includes(p)) && c.quote.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, limit).map(c => ({ ...c, score: 1 }));
+    const principals = principalsOf(ctx);
+    return indexableChunks(await this.read(ctx)).filter(c => c.principals.some(p => principals.includes(p)) && c.projectIds.every(p => ctx.projectScopes.includes(p)) && c.quote.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, limit).map(c => ({ ...c, score: 1 }));
   }
 }

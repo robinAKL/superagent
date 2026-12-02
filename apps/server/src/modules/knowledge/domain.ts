@@ -60,7 +60,33 @@ export interface AnalysisRun {
   mcpSources?: McpAnalysisSource[]; mcpEvidence?: Evidence[]; focus?: string;
   leaseUntil?: number; leaseToken?: string;
 }
-export interface ConnectionMeta { name: string; audience: string[]; projectIds: string[]; localUpload?: boolean }
+/**
+ * A connection's readers. `audience` holds people (user ids) and groups (`room:<id>`). A local upload is someone's
+ * personal knowledge (audience: that person) or a group's knowledge (audience: the group, `roomId` set).
+ */
+export interface ConnectionMeta { name: string; audience: string[]; projectIds: string[]; localUpload?: boolean; roomId?: string }
+
+/** The principal a group's knowledge is shared with: everyone in the group, as the group's membership is now. */
+export const roomPrincipal = (roomId: string) => `room:${roomId}`;
+
+/**
+ * Who is reading. A person reads as themselves and as each group they are in. A digital employee reads as the person
+ * responsible for it (their personal knowledge) and as the groups it is in: `knowledgeRooms` says which, and then
+ * the person's other groups do not count.
+ */
+export type KnowledgeReader = UserContext & { knowledgeRooms?: readonly string[] };
+
+/** Set by the running app: the groups a person is in (the command room module knows them). */
+export const knowledgeHooks: {
+  roomsOf: (ctx: UserContext) => string[];
+  /** Whether this person may add to and read this group's knowledge. */
+  inRoom: (ctx: UserContext, roomId: string) => boolean;
+} = { roomsOf: () => [], inRoom: () => false };
+
+export function principalsOf(ctx: KnowledgeReader): string[] {
+  const rooms = ctx.knowledgeRooms ?? knowledgeHooks.roomsOf(ctx);
+  return [ctx.userId, ...rooms.map(roomPrincipal)];
+}
 export interface Confirmation { version: string; signature: string; confirmedBy: string; confirmedAt: string }
 export interface Upload { connectionId: string; name: string; text: string; version: string; audience: string[] }
 export interface ParseJob {
@@ -102,7 +128,8 @@ export function selectedItem(scope: Record<string, unknown>, externalId: string,
 }
 export function mayRead(state: KnowledgeState, ctx: UserContext, item: Item, confirmed = true): boolean {
   const conn = state.source.connections.find(c => c.id === item.connectionId), meta = state.connectionMeta[item.connectionId];
-  if (!conn || !meta || !meta.audience.includes(ctx.userId) || conn.status !== 'confirmed' || !selectedItem(conn.scope, item.externalId, conn.pluginId !== 'mcp') || state.disabledPlugins.includes(conn.pluginId) || !item.current || item.status !== 'parsed' || !item.acl?.some(a => a.access === 'read' && a.principal === ctx.userId) || !meta.projectIds.every(p => ctx.projectScopes.includes(p))) return false;
+  const principals = principalsOf(ctx);
+  if (!conn || !meta || !meta.audience.some(p => principals.includes(p)) || conn.status !== 'confirmed' || !selectedItem(conn.scope, item.externalId, conn.pluginId !== 'mcp') || state.disabledPlugins.includes(conn.pluginId) || !item.current || item.status !== 'parsed' || !item.acl?.some(a => a.access === 'read' && principals.includes(a.principal)) || !meta.projectIds.every(p => ctx.projectScopes.includes(p))) return false;
   return !confirmed || state.confirmations[item.id]?.signature === itemSignature(state, item);
 }
 export function signature(state: KnowledgeState, ctx: UserContext): string { return hash(JSON.stringify(state.source.items.filter(i => mayRead(state, ctx, i)).map(i => [i.id, itemSignature(state, i)]).sort())); }
@@ -131,8 +158,12 @@ export function invalidateAnalyses(state: KnowledgeState): void {
   for (const run of state.analyses) if (run.signature !== signature(state, run.actor) && ['queued', 'running', 'completed'].includes(run.status)) run.status = 'stale';
 }
 export function confirmSource(state: KnowledgeState, ctx: UserContext, sourceId: string, version: string): void {
-  requireManager(ctx); const item = sourceOf(state, sourceId);
-  if (!mayRead(state, ctx, item, false)) throw new KnowledgeError('source_denied', '源权限未知、范围不足或连接不可读，确认不能覆盖源权限。', 403);
+  const item = sourceOf(state, sourceId);
+  // Someone's own upload (personal or to a group they were in when it was accepted) is theirs to put in use: no
+  // manager needed. Every other source is confirmed by a manager who can read it.
+  const local = state.connectionMeta[item.connectionId]?.localUpload === true;
+  if (!local) requireManager(ctx);
+  if (local ? !item.current || item.status !== 'parsed' : !mayRead(state, ctx, item, false)) throw new KnowledgeError('source_denied', '源权限未知、范围不足或连接不可读，确认不能覆盖源权限。', 403);
   if (item.version !== version) throw new KnowledgeError('version_changed', '来源版本已变化，请重新核对。', 409);
   state.confirmations[item.id] = { version, signature: itemSignature(state, item), confirmedBy: ctx.userId, confirmedAt: stamp() };
   Object.assign(item, { confirmedVersion: version }); invalidateAnalyses(state);

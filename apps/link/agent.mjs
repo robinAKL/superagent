@@ -116,7 +116,8 @@ const ROOM_TOOL = join(dirname(fileURLToPath(import.meta.url)), 'room-docs-mcp.m
 /** Said before the task, so the client knows the room's shared documents are there for it. */
 export const ROOM_DOCS_HINT = '（SuperAgent Link：指挥室里共享的文档可以用 superagent_room 工具访问：room_documents_list 列出文档，room_document_read 读取文本内容，'
   + 'room_document_download 下载到项目文件夹，room_document_upload 把项目文件夹里的文件上传到指挥室。任务提到附件、资料或文档时先列出并读取；'
-  + '任务里列出的附件就是交办人发来的文件。交付文件（报告、表格等）请上传到指挥室，它会出现在指挥室对话里，并在回报里写明文件名。）';
+  + '任务里列出的附件就是交办人发来的文件。交付文件（报告、表格等）请上传到指挥室，它会出现在指挥室对话里，并在回报里写明文件名。'
+  + '需要背景资料时，用 knowledge_search 查你能看的知识库（你负责人的个人知识、本群知识、公司知识），用 knowledge_read 读全文。）';
 
 /**
  * The room-documents MCP server (room-docs-mcp.mjs) for one task, given the loopback bridge Link opened for it. The
