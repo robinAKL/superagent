@@ -220,7 +220,7 @@ resource pgAdmin 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@2024-
   parent: pg
   name: pgAdminGroupObjectId
   properties: { principalType: 'Group', principalName: pgAdminGroupName, tenantId: subscription().tenantId }
-  // The server rejects an Entra admin change while another child operation is updating it, so this runs last.
+  // The server takes one operation at a time ("ServerIsBusy"): its children are written one after another, this last.
   dependsOn: [pgExtensions, pgDb, pgAllowAzure]
 }
 resource pgExtensions 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2024-08-01' = {
@@ -231,11 +231,13 @@ resource pgExtensions 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@
 resource pgDb 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-01' = {
   parent: pg
   name: 'superagent'
+  dependsOn: [pgExtensions]
 }
 resource pgAllowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = if (!enablePrivateNetworking) {
   parent: pg
   name: 'allow-azure-services'
   properties: { startIpAddress: '0.0.0.0', endIpAddress: '0.0.0.0' }
+  dependsOn: [pgDb]
 }
 
 // ---------- Document Intelligence ----------
@@ -267,6 +269,8 @@ module network 'network.bicep' = if (enablePrivateNetworking) {
     storageId: storage.id
     docIntelId: docIntel.id
   }
+  // Its private endpoint changes the Postgres server too, which takes one operation at a time.
+  dependsOn: [pgAdmin]
 }
 
 // ---------- Container Apps ----------
