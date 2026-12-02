@@ -6,6 +6,7 @@ import { countRunningSopInstances, loadActiveWorkflows, loadSopSnapshot, loadSop
 import { OriginalRequests } from './original-request.js';
 import { CompanyContextStore, contextInput } from './company-context.js';
 import { setSopGraphCheck, SopRuntime, type SopDefinition, type SopGraphContext } from './sop.js';
+import { DEFAULT_ROOM_ID } from '../room/room.js';
 
 setSopGraphCheck((graph, context) => validateSopGraph(graph, context as Parameters<typeof validateSopGraph>[1]));
 
@@ -64,6 +65,28 @@ function resumeFacts(toolId: string, target: string): { sopConfirmed: boolean; t
   return { sopConfirmed, toolUsable };
 }
 
+/**
+ * The workflows in effect now. With a group: that group's own first, then the company-wide ones (the company room
+ * lists the company-wide ones only). Without one: all of them.
+ */
+export async function publishedWorkflows(tenantId: string, roomId?: string) {
+  const now = Date.now();
+  const versions = sopStore ? await loadActiveWorkflows(sopStore, tenantId) : sopState.current.list().flatMap(({ sopId }) => {
+    const active = sopState.current.activePublished(sopId, now);
+    return active ? [active] : [];
+  });
+  const company = roomId === undefined || roomId === DEFAULT_ROOM_ID;
+  const rows = versions.filter(version => version.definition.graph?.nodes.length)
+    .filter(version => roomId === undefined || (company ? !version.definition.roomId : version.definition.roomId === roomId || !version.definition.roomId))
+    .sort((a, b) => Number(!!b.definition.roomId) - Number(!!a.definition.roomId));
+  return rows.map(active => {
+    const { sopId, definition } = active;
+    return { id: active.id, sopId, version: active.number, title: definition.workflow?.title || sopId,
+      completion: definition.workflow?.completion ?? '', requiredFields: definition.requiredFields ?? [],
+      numericField: definition.threshold?.field ?? null, roomId: definition.roomId ?? null };
+  });
+}
+
 export const sopModule: FastifyPluginAsync = async (app) => {
   app.get('/', async () => ({ sops: sopState.current.list() }));
   app.get('/company-context', async (req, reply) => {
@@ -77,20 +100,11 @@ export const sopModule: FastifyPluginAsync = async (app) => {
     const context = await companyContext.current.save(req.user!.tenantId, req.user!.userId, fields, expectedVersion);
     return context ? { context } : reply.code(409).send({ error: 'company_context_changed' });
   });
+  /** Published workflows; with ?roomId= a group's own, then the company-wide ones. */
   app.get('/published', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const now = Date.now();
-    const versions = sopStore ? await loadActiveWorkflows(sopStore, req.user!.tenantId) : sopState.current.list().flatMap(({ sopId }) => {
-      const active = sopState.current.activePublished(sopId, now);
-      return active ? [active] : [];
-    });
-    return { workflows: versions.filter(version => version.definition.graph?.nodes.length).map(active => {
-      const { sopId } = active;
-      const { definition } = active;
-      return { id: active.id, sopId, version: active.number, title: definition.workflow?.title || sopId,
-        completion: definition.workflow?.completion ?? '', requiredFields: definition.requiredFields ?? [],
-        numericField: definition.threshold?.field ?? null };
-    }) };
+    const roomId = typeof (req.query as { roomId?: unknown }).roomId === 'string' ? (req.query as { roomId: string }).roomId : undefined;
+    return { workflows: await publishedWorkflows(req.user!.tenantId, roomId) };
   });
 
   app.get('/original-requests', async () => ({ requests: originalRequestState.current.list() }));

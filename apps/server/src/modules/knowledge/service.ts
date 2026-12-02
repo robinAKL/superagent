@@ -532,8 +532,15 @@ export class KnowledgeService {
     });
     return { answer: scoped.length ? scoped.map(e => `${e.quote}\n[${e.locator}]`).join('\n\n') : '无依据', hits: scoped };
   }
-  async startAnalysis(ctx: UserContext, input: Record<string, unknown> = {}) {
-    requireManager(ctx);
+  async startAnalysis(ctxInput: UserContext, input: Record<string, unknown> = {}) {
+    // A group's analysis reads only that group's knowledge, as someone in it: whoever manages the group may start it.
+    const roomId = input.roomId === undefined || input.roomId === null || input.roomId === '' ? null : bounded(input.roomId, 64, '群');
+    if (roomId !== null && !/^[\w-]{1,64}$/.test(roomId)) throw new KnowledgeError('invalid_input', '群无效。');
+    const manager = ctxInput.roles.some(r => r === 'owner' || r === 'admin');
+    if (roomId === null) requireManager(ctxInput);
+    else if (!manager && !knowledgeHooks.managesRoom(ctxInput, roomId)) throw new KnowledgeError('forbidden', '只有群的管理者或管理员可以分析这个群的资料。', 403);
+    const ctx: UserContext = roomId ? { ...ctxInput, knowledgeRooms: [roomId] } as UserContext : ctxInput;
+    if (roomId && Array.isArray(input.mcpSourceIds) && input.mcpSourceIds.length) throw new KnowledgeError('invalid_input', '群资料分析不读取 MCP 来源。');
     const { enqueue } = this.deps;
     if (!enqueue) throw new KnowledgeError('analysis_unavailable', '分析工作队列暂时不可用。', 503);
     const ids = input.mcpSourceIds ?? [];
@@ -549,9 +556,12 @@ export class KnowledgeService {
         if (!source) throw new KnowledgeError('mcp_analysis_scope_changed', 'MCP 来源已变化，请重新选择。', 409);
         return source;
       });
-      if (!mcpSources.length && !s.source.items.some(i => this.allowed(s, ctx, i))) throw new KnowledgeError('no_evidence', '请添加资料或连接 MCP 来源。', 409);
+      const inScope = (connectionId: string) => (s.connectionMeta[connectionId]?.roomId ?? null) === roomId;
+      if (!mcpSources.length && !s.source.items.some(i => inScope(i.connectionId) && this.allowed(s, ctx, i))) {
+        throw new KnowledgeError('no_evidence', roomId ? '这个群的知识库还没有资料。' : '请添加资料或连接 MCP 来源。', 409);
+      }
       if (s.analyses.some(r => r.actor.userId === ctx.userId && ['queued', 'running'].includes(r.status))) throw new KnowledgeError('analysis_active', '已有分析任务正在运行。', 409);
-      const run = { id: id(), actor: ctx, status: 'queued' as const, stage: 'parse' as const, signature: signature(s, ctx), createdAt: stamp(), error: null, ...(mcpSources.length && { mcpSources }), focus };
+      const run = { id: id(), actor: ctx, status: 'queued' as const, stage: 'parse' as const, signature: signature(s, ctx), createdAt: stamp(), error: null, ...(mcpSources.length && { mcpSources }), focus, ...(roomId ? { roomId } : {}) };
       s.analyses.push(run); return run;
     });
     await enqueue(ctx, run.id); return { id: run.id, status: 'queued', stage: run.stage };

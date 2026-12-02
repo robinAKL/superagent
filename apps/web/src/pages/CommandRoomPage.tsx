@@ -1101,7 +1101,7 @@ function RoomConversation({ roomId, switcher, onViewer }: { roomId: string; swit
             <aside id="room-flows" className="room-sheet" role="dialog" aria-modal="true" aria-label={t('业务流程')}
               onKeyDown={(event) => { if (event.key === 'Escape') setFlowsOpen(false); }}>
               <button type="button" autoFocus className="room-icon-btn room-sheet-close" aria-label={t('关闭')} onClick={() => setFlowsOpen(false)}><Icon name="close" size={16} /></button>
-              <CommandWorkflowPanel defaultOpen />
+              <CommandWorkflowPanel defaultOpen roomId={roomId} />
             </aside>
           </div>
         ) : null}
