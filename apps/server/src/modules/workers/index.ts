@@ -719,6 +719,34 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     return { policies, modes, browser: fresh?.capabilities.browser ?? 'visible' };
   });
 
+  /**
+   * Whose account this computer is paired with, for the tray to show ("账号：张三"): the person who allowed the
+   * pairing, their email and company, and this computer's name. Without the company directory (local dev) the user id.
+   */
+  app.post('/account', async (req) => {
+    const worker = req.worker!;
+    const { tenancyState } = await import('../tenancy/index.js');
+    const account = tenancyState.service ? await tenancyState.service.account(worker.tenantId, worker.createdBy).catch(() => null) : null;
+    return {
+      userId: worker.createdBy,
+      name: account?.name ?? worker.createdBy,
+      email: account?.email ?? null,
+      company: account?.company ?? null,
+      computer: worker.name,
+    };
+  });
+
+  /**
+   * "注销": the person at the computer unpairs it from the tray. The token stops working at once, the same as removing
+   * the computer on the web page; Link then forgets it and can pair again, with this account or another.
+   */
+  app.post('/unpair', async (req, reply) => {
+    const worker = req.worker!;
+    if (!(await workersState.registry.revoke(worker.tenantId, worker.id, workersState.now()))) return reply.code(404).send({ error: 'not_found' });
+    workSignal.notify(workerKey(worker.id));
+    return { id: worker.id, status: 'revoked' };
+  });
+
   /** The tray's switch for the employees' browser on this computer: a window to watch, or the background only. */
   app.post('/browser-mode', async (req, reply) => {
     const worker = req.worker!;

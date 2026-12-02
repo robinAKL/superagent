@@ -111,6 +111,8 @@ namespace SuperAgentLinkTray
 
         private readonly NotifyIcon _tray;
         private readonly ToolStripMenuItem _statusItem;
+        // Whose account this computer is paired with ("账号：张三"), read from Super Agent once connected.
+        private readonly ToolStripMenuItem _accountItem;
         private readonly object _logLock = new object();
         private readonly WindowsFormsSynchronizationContext _uiContext = new WindowsFormsSynchronizationContext();
         private readonly System.Threading.Timer _updateTimer;
@@ -129,7 +131,6 @@ namespace SuperAgentLinkTray
         private ToolStripMenuItem _updateItem;
         private ToolStripMenuItem _checkUpdateItem;
         private ToolStripMenuItem _modeMenu;
-        private ToolStripMenuItem _browserMenu;
         private LinkStatus _status = LinkStatus.Unpaired;
         private int _restartAttempt;
         private Icon _currentIcon;
@@ -164,9 +165,11 @@ namespace SuperAgentLinkTray
             }
 
             _statusItem = new ToolStripMenuItem("Status: Unpaired") { Enabled = false };
+            _accountItem = new ToolStripMenuItem("") { Enabled = false, Visible = false };
             var openRoomItem = new ToolStripMenuItem("Open Command Room / 打开指挥室", null, OnOpenRoom);
             var configureItem = new ToolStripMenuItem("Local clients / 本地客户端（Claude Code、Codex、Cursor、Copilot、Gemini、Qwen）", null, OnConfigureAgent);
-            var repairItem = new ToolStripMenuItem("Re-pair / 重新配对", null, OnRepair);
+            var repairItem = new ToolStripMenuItem("Switch account / 重新绑定（换账号）", null, OnRepair);
+            var signOutItem = new ToolStripMenuItem("Sign out / 注销", null, OnSignOut);
             var logsItem = new ToolStripMenuItem("View Logs / 查看日志", null, OnViewLogs);
             var browserItem = new ToolStripMenuItem("Employee browser - sign in to websites / 员工浏览器（登录网站）", null, OnOpenEmployeeBrowser);
             var exitItem = new ToolStripMenuItem("Exit / 退出", null, OnExit);
@@ -183,23 +186,22 @@ namespace SuperAgentLinkTray
                 _modeMenu.DropDownItems.Add(item);
             }
             _modeMenu.DropDownOpening += (s, e) => RefreshPermissionMode();
-            _browserMenu = new ToolStripMenuItem("Employee browser window / 员工浏览器窗口");
-            _browserMenu.DropDownItems.Add(new ToolStripMenuItem("Show the window / 显示窗口（推荐）", null, (s, e) => SetBrowserMode("visible")) { Tag = "visible" });
-            _browserMenu.DropDownItems.Add(new ToolStripMenuItem("Background only / 在后台运行", null, (s, e) => SetBrowserMode("background")) { Tag = "background" });
-            _browserMenu.DropDownOpening += (s, e) => RefreshBrowserMode();
 
             var menu = new ContextMenuStrip();
             menu.Items.Add(_statusItem);
+            menu.Items.Add(_accountItem);
             menu.Items.Add(_signInItem);
             menu.Items.Add(_updateItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(openRoomItem);
             menu.Items.Add(configureItem);
+            // One browser entry: sign the employees' browser in to websites. Whether it shows a window is set on the web.
             menu.Items.Add(browserItem);
-            menu.Items.Add(_browserMenu);
-            menu.Items.Add(repairItem);
             menu.Items.Add(logsItem);
             menu.Items.Add(_modeMenu);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(repairItem);
+            menu.Items.Add(signOutItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(versionItem);
             menu.Items.Add(_checkUpdateItem);
@@ -340,6 +342,7 @@ namespace SuperAgentLinkTray
             }
 
             _statusItem.Text = "状态: " + label;
+            if (next == LinkStatus.Unpaired || next == LinkStatus.Revoked) _accountItem.Visible = false;
             _tray.Text = "SuperAgent Link - " + label;
             var prev = _currentIcon;
             _currentIcon = BuildStatusIcon(color);
@@ -456,7 +459,7 @@ namespace SuperAgentLinkTray
             if (line.StartsWith("LINK_STATE:", StringComparison.Ordinal))
             {
                 var s = line.Substring("LINK_STATE:".Length).Trim().ToLowerInvariant();
-                if (s == "connected") { _restartAttempt = 0; UpdateStatus(LinkStatus.Connected); MaybeGuideClients(); }
+                if (s == "connected") { _restartAttempt = 0; UpdateStatus(LinkStatus.Connected); RefreshAccount(); MaybeGuideClients(); }
                 else if (s == "reconnecting") UpdateStatus(LinkStatus.Reconnecting);
                 else if (s == "revoked") UpdateStatus(LinkStatus.Revoked);
                 else if (s == "unpaired") UpdateStatus(LinkStatus.Unpaired);
@@ -856,57 +859,6 @@ namespace SuperAgentLinkTray
                         var menuItem = item as ToolStripMenuItem;
                         if (menuItem != null) menuItem.Checked = current != null && (string)menuItem.Tag == current;
                     }
-                }, null);
-            });
-        }
-
-        /** Tick how the employees' browser runs on this computer (a window to watch, or the background). */
-        private void RefreshBrowserMode()
-        {
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                string current = null;
-                try
-                {
-                    var body = WorkerLinkPost("/permissions", "{}");
-                    if (body != null)
-                    {
-                        var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(body);
-                        object value;
-                        current = parsed.TryGetValue("browser", out value) ? Convert.ToString(value) : "visible";
-                    }
-                }
-                catch (Exception ex) { Log("Could not read the browser mode: " + ex.Message); }
-                _uiContext.Post(__ =>
-                {
-                    foreach (ToolStripItem item in _browserMenu.DropDownItems)
-                    {
-                        var menuItem = item as ToolStripMenuItem;
-                        if (menuItem != null) menuItem.Checked = current != null && (string)menuItem.Tag == current;
-                    }
-                }, null);
-            });
-        }
-
-        private void SetBrowserMode(string mode)
-        {
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                string failure = null;
-                try { if (WorkerLinkPost("/browser-mode", "{\"mode\":\"" + mode + "\"}") == null) failure = "这台电脑还没有配对。"; }
-                catch (Exception ex) { failure = ex.Message; }
-                _uiContext.Post(__ =>
-                {
-                    if (failure != null)
-                    {
-                        Log("Could not change the browser mode: " + failure);
-                        Notify("没能切换员工浏览器", failure, ToolTipIcon.Warning);
-                        return;
-                    }
-                    Log("Employee browser set to " + mode);
-                    Notify("员工浏览器：" + (mode == "visible" ? "显示窗口" : "在后台运行"), mode == "visible"
-                        ? "员工用浏览器干活时会弹出窗口，你能看着它操作；锁屏或远程断开时自动转到后台。"
-                        : "员工用浏览器干活时不弹窗口，全部在后台完成。", ToolTipIcon.Info);
                 }, null);
             });
         }
@@ -1572,10 +1524,73 @@ namespace SuperAgentLinkTray
                 _serverUrl = nextUrl;
                 SaveConfiguredServerUrl(_serverUrl);
             }
-            try { if (File.Exists(_tokenPath)) File.Delete(_tokenPath); } catch { }
-            UpdateStatus(LinkStatus.Unpaired);
+            else if (File.Exists(_tokenPath) && MessageBox.Show(
+                "重新绑定会解除这台电脑和当前账号的绑定（" + (_accountName ?? "当前账号") + "），然后打开浏览器，用要绑定的账号登录并点「允许」。\r\n\r\n绑定在这台电脑上的数字员工需要在网页上重新绑定。",
+                "SuperAgent Link", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            ForgetPairing();
             StartLinkProcess(pairMode: true);
         }
+
+        /**
+         * "注销": unpair this computer from the account it is bound to. Super Agent stops accepting its token at once;
+         * Link stops and waits until someone binds it again (重新绑定).
+         */
+        private void OnSignOut(object sender, EventArgs e)
+        {
+            if (!File.Exists(_tokenPath)) { Notify("这台电脑还没有绑定账号", "点「重新绑定」用你的账号绑定。", ToolTipIcon.Info); return; }
+            if (MessageBox.Show(
+                "注销后这台电脑不再为 " + (_accountName ?? "当前账号") + " 干活，绑定在这台电脑上的数字员工会显示未连接。\r\n\r\n之后可以点「重新绑定」用任意账号再次绑定。",
+                "SuperAgent Link", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            ForgetPairing();
+            Notify("已注销", "这台电脑已和账号解除绑定。", ToolTipIcon.Info);
+        }
+
+        /** Tells Super Agent to drop this computer's pairing (best effort), stops Link and forgets the local token. */
+        private void ForgetPairing()
+        {
+            try { WorkerLinkPost("/unpair", "{}"); }
+            catch (Exception ex) { Log("Could not unpair on the server (the token is removed here anyway): " + ex.Message); }
+            StopChild();
+            try { if (File.Exists(_tokenPath)) File.Delete(_tokenPath); } catch { }
+            _accountName = null;
+            UpdateStatus(LinkStatus.Unpaired);
+            Log("Unpaired this computer.");
+        }
+
+        private string _accountName;
+
+        /** Reads whose account this computer is paired with and shows it under the status ("账号：张三 · 公司"). */
+        private void RefreshAccount()
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string name = null, email = null, company = null;
+                try
+                {
+                    var body = WorkerLinkPost("/account", "{}");
+                    if (body != null)
+                    {
+                        var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(body);
+                        object value;
+                        if (parsed.TryGetValue("name", out value) && value != null) name = Convert.ToString(value);
+                        if (parsed.TryGetValue("email", out value) && value != null) email = Convert.ToString(value);
+                        if (parsed.TryGetValue("company", out value) && value != null) company = Convert.ToString(value);
+                    }
+                }
+                catch (Exception ex) { Log("Could not read the paired account: " + ex.Message); }
+                _uiContext.Post(__ =>
+                {
+                    if (string.IsNullOrEmpty(name)) return;
+                    _accountName = name;
+                    var who = name + (string.IsNullOrEmpty(email) || email == name ? "" : "（" + email + "）");
+                    _accountItem.Text = "账号: " + who + (string.IsNullOrEmpty(company) ? "" : " · " + company);
+                    _accountItem.Visible = _status == LinkStatus.Connected || _status == LinkStatus.Reconnecting;
+                    _tray.Text = Truncate("SuperAgent Link - " + name, 63);
+                }, null);
+            });
+        }
+
+        private static string Truncate(string text, int max) { return text.Length <= max ? text : text.Substring(0, max); }
 
         private void OnViewLogs(object sender, EventArgs e)
         {
