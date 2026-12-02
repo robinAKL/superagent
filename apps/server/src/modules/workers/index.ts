@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { documentView, flushRoom, roomState, shareWorkerFile, taskKnowledgeRead, taskKnowledgeSearch } from '../room/index.js';
 import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
 import { DEFAULT_ROOM_ID, type RoomTask } from '../room/room.js';
+import { ownEmployees } from './own-employee.js';
 import { runtimeState } from '../runtime/index.js';
 import { claimTask, deadLetterTask, heartbeatTask, releaseTask, succeedTask, type Queryable } from '../runtime/pg-queue.js';
 import { PgRunEventStore, PgWorkerRegistry, type WorkersDb } from './pg-registry.js';
@@ -496,6 +497,42 @@ export const workersModule: FastifyPluginAsync = async (app) => {
       await dispatchWaitingRoomTasks(user.tenantId, employeeId);
     }
     return { worker: toView(updated, workersState.now()) };
+  });
+
+  /**
+   * A digital employee is born on a computer: the member who paired this Link creates one (name and duty), answers
+   * for it, and it is bound to one of the project folders Link reports. From then on it can be @named and given work.
+   */
+  app.post('/:id/employees', SELF, async (req, reply) => {
+    const user = req.user;
+    if (!user?.tenantId) return reply.code(401).send({ error: 'unauthenticated' });
+    const { id } = req.params as { id: string };
+    const { name, duty, projectId } = (req.body ?? {}) as { name?: unknown; duty?: unknown; projectId?: unknown };
+    if (!UUID_RE.test(id)) return reply.code(404).send({ error: 'not_found' });
+    const registry = workersState.registry;
+    const device = await registry.get(user.tenantId, id);
+    // Only on a computer this person paired themselves: the employee works there, as theirs.
+    if (!device || device.kind !== 'link' || device.revokedAt !== null || device.createdBy !== user.userId) return reply.code(404).send({ error: 'not_found' });
+    const projects = device.capabilities.projects ?? [];
+    const project = typeof projectId === 'string' && projectId ? projects.find((item) => item.id === projectId) : projects.length === 1 ? projects[0] : undefined;
+    if (!project) return reply.code(409).send({ error: projects.length ? 'choose_project' : 'no_project' });
+    if (!ownEmployees.create) return reply.code(503).send({ error: 'employees_unavailable' });
+    let created;
+    try {
+      created = await ownEmployees.create(user, { name, duty });
+    } catch (error) {
+      const code = (error as { code?: unknown }).code, status = (error as { statusCode?: unknown }).statusCode;
+      return reply.code(typeof status === 'number' ? status : 500).send({ error: typeof code === 'string' ? code : 'create_failed', message: error instanceof Error ? error.message : '' });
+    }
+    const pair = { employeeId: created.employeeId, projectId: project.id };
+    // A computer limited to some employees takes this one too: its owner just created it here.
+    if (device.capabilities.allowEmployees?.length) {
+      await registry.patchCapabilities(user.tenantId, id, cleanCapabilities({ allowEmployees: [...device.capabilities.allowEmployees, created.employeeId] }));
+    }
+    const outcome = await registry.bindRoom(user.tenantId, id, { ...pair, remove: false });
+    if (!outcome.ok) return reply.code(201).send({ employee: created, bound: false, error: outcome.error });
+    if (workerStatus(outcome.worker, workersState.now()) !== 'offline') markLinkPresence([created.employeeId], workersState.now());
+    return reply.code(201).send({ employee: created, bound: true, worker: toView(outcome.worker, workersState.now()) });
   });
 
   /** An employee's authorisation on this computer: mode (strict | standard | full), a tool rule, or mail in full mode. */

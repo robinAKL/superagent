@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { useT, type Dict } from '../i18n';
+import { MyComputers, OwnEmployeeForm } from './OwnEmployee';
 
 const TEXT = {
   en: {
@@ -12,7 +13,7 @@ const TEXT = {
     allow: 'Allow',
     deny: 'Deny',
     allowed: 'This computer is connected. Link will store the token on this device; you can close the tab.',
-    next: 'In the Link tray menu, choose Set up local agent. If the command line is missing, Link installs it and opens sign-in, then you bind the project to a digital employee.',
+    next: 'In the Link tray menu, choose Set up local agent and pick the project folder. Then create your digital employee below: it works on this computer and you are responsible for it.',
     manageLink: 'Manage Link devices',
     denied: 'Pairing declined. Link will ask to pair again.',
     expired: 'This code expired. Start Link again to get a new one.',
@@ -22,7 +23,7 @@ const TEXT = {
     signedOut: 'Your sign-in has expired. Reload this page and sign in again.',
     forbidden: 'This account cannot connect computers to this workspace.',
     retrying: 'The server is busy or restarting. Trying again…',
-    memberNext: 'Next, an administrator binds a project on this computer to a digital employee. After that, mention that employee in the Command room to hand it work.',
+    memberNext: 'Once your digital employee is created, mention it in the Command room to hand it work.',
     code: 'Pairing code',
   },
   zh: {
@@ -34,7 +35,7 @@ const TEXT = {
     allow: '允许',
     deny: '拒绝',
     allowed: '此电脑已连接。Link 会把令牌存在本机，可以关闭此页。',
-    next: '在 Link 托盘菜单选择「配置本地 Agent」。如果还没有命令行，Link 会安装并打开登录，然后把项目绑定到数字员工。',
+    next: '在 Link 托盘菜单选择「配置本地 Agent」并选好项目文件夹，然后在下面创建你的数字员工：它在这台电脑上干活，由你负责。',
     manageLink: '管理 Link 设备',
     denied: '已拒绝配对。Link 会再次请求配对。',
     expired: '配对码已过期。请重新打开 Link 获取新码。',
@@ -44,7 +45,7 @@ const TEXT = {
     signedOut: '登录已过期，请刷新页面重新登录。',
     forbidden: '这个账号不能把电脑连接到此工作区。',
     retrying: '服务器正忙或正在重启，正在重试…',
-    memberNext: '接下来由管理员把这台电脑上的项目绑定到数字员工，之后在指挥室 @ 这名员工即可交办任务。',
+    memberNext: '数字员工创建好以后，在指挥室 @ 它就能交办工作。',
     code: '配对码',
   },
 } satisfies Dict<string>;
@@ -146,10 +147,12 @@ export function ConnectComputerPage({ canManage = true }: { canManage?: boolean 
         {pair?.status === 'allowed' ? <>
           <p className="helper">{t('next')}</p>
           {canManage
-            ? <a className="btn primary" href="#settings?link=1">{t('manageLink')}</a>
+            ? <a className="btn" href="#settings?link=1">{t('manageLink')}</a>
             : <p className="helper">{t('memberNext')}</p>}
         </> : null}
       </section>
+      {/* Just paired: create the employee on this computer. Opened without a code: the computers already connected. */}
+      {pair?.status === 'allowed' && pair.workerId ? <OwnEmployeeForm workerId={pair.workerId} /> : !code.trim() ? <MyComputers /> : null}
     </>
   );
 }

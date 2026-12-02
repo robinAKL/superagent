@@ -264,8 +264,8 @@ const TEXT = {
     analyzingBtn: 'Analysis running',
     startAnalysisBtn: 'Start analysis',
     reanalyzeBtn: 'Analyze again',
-    reviewOrgBtn: 'Review suggested employees',
-    orgReadyHint: 'Analysis suggested {roles} roles, {tools} tools and {sops} workflows. Review and confirm them in Digital employees.',
+    reviewOrgBtn: 'Review workflows and tools',
+    orgReadyHint: 'Analysis found {tools} tools, {sops} workflows and {objects} business objects. Review the workflows in Super Agent. Digital employees are created by people on their own computers (Link), not by analysis.',
     analysisSubmittedNotice: 'Analysis job submitted. Progress follows server status.',
     analysisSettings: 'Open model settings',
     analysisSetupRequired: 'Configure a model provider and select a primary model in Settings.',
@@ -520,8 +520,8 @@ const TEXT = {
     analyzingBtn: '分析进行中',
     startAnalysisBtn: '开始分析',
     reanalyzeBtn: '重新分析',
-    reviewOrgBtn: '查看推荐的员工',
-    orgReadyHint: '分析给出了 {roles} 个岗位、{tools} 个工具、{sops} 个流程，到数字员工页审阅并确认。',
+    reviewOrgBtn: '审阅流程与工具',
+    orgReadyHint: '分析给出了 {tools} 个工具、{sops} 个流程、{objects} 个业务对象，到 Super Agent 页审阅流程。数字员工由成员在自己电脑上用 Link 创建，不再由分析生成。',
     analysisSubmittedNotice: '分析任务已提交，进度以服务端状态为准。',
     analysisSettings: '打开模型设置',
     analysisSetupRequired: '请在设置中配置模型供应商并选择主模型。',
@@ -1046,7 +1046,7 @@ export function KnowledgePage() {
   const shownDrafts = dimension ? timedDrafts.filter(draft => dimensionsOf(draft).includes(dimension)) : timedDrafts;
   const draftCount = (kind: string) => liveDrafts.filter(draft => draft.kind === kind).length;
   // The review step follows a finished analysis; a hand-added role alone does not replace "Start analysis".
-  const orgReady = !analysisActive && runs[0]?.status === 'completed' && draftCount('employee') > 0;
+  const orgReady = !analysisActive && runs[0]?.status === 'completed' && draftCount('tool') + draftCount('sop') + draftCount('object') > 0;
   const selectedResourceScope = JSON.stringify({ scope: selectedResource?.scope, projects: selectedResource?.projectIds });
   useEffect(() => { setReadOnlyAcknowledged(false); }, [selectedPlugin, selectedResource?.id, selectedResourceScope]);
 
@@ -1413,10 +1413,10 @@ export function KnowledgePage() {
           <div className="knowledge-actions">
             <button className={`btn ${orgReady ? '' : 'primary'}`} disabled={!!busy || analysisActive || (!confirmedCount && !mcpSourceIds.length) || !!analysisBlock || !overview.canConfirm}
               onClick={() => void startAnalysis()}>{busy === 'analysis' ? t('submitting') : analysisActive ? t('analyzingBtn') : t(orgReady ? 'reanalyzeBtn' : 'startAnalysisBtn')}</button>
-            {orgReady ? <a className="btn primary" href="#employees?view=draft">{t('reviewOrgBtn')}</a> : null}
+            {orgReady ? <a className="btn primary" href="#brain?org=1">{t('reviewOrgBtn')}</a> : null}
           </div>
         </div>
-        {orgReady ? <p className="knowledge-notice">{t('orgReadyHint', { roles: draftCount('employee'), tools: draftCount('tool'), sops: draftCount('sop') })}</p> : null}
+        {orgReady ? <p className="knowledge-notice">{t('orgReadyHint', { tools: draftCount('tool'), sops: draftCount('sop'), objects: draftCount('object') })}</p> : null}
         {overview.canConfirm && analysisMessage ? <div className="knowledge-alert knowledge-analysis-status" role="status">
           <p>{analysisMessage}</p>
           {analysisIssue && ANALYSIS_SETTINGS_CODES.has(analysisIssue) ? <a className="btn" href="#settings">{t('analysisSettings')}</a> : null}

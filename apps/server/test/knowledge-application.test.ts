@@ -22,7 +22,8 @@ async function fixture() {
 }
 async function confirmed() { const f = await fixture(); await f.service.confirm(owner, f.item.id, f.item.version); return f; }
 function evidence(s: KnowledgeState): Evidence { const i = s.source.items.find(i => i.current)!, c = s.source.chunks.find(c => c.itemId === i.id && c.text.includes('付款'))!; return { sourceId: i.id, version: i.version, start: c.start, end: c.end, locator: c.locator, quote: c.text }; }
-const proposal = (e: Evidence, name = '应付助理') => [{ key: 'ap-assistant', kind: 'employee', name, description: '核对待付款资料', evidence: [e] }];
+// A knowledge draft from analysis (a tool here: analysis no longer proposes digital employees, see analysis/service.ts).
+const proposal = (e: Evidence, name = '应付助理') => [{ key: 'ap-assistant', kind: 'tool', name, description: '核对待付款资料', evidence: [e] }];
 describe('knowledge application: real source store + transactions', () => {
   it('requires separate connection and version confirmation; preserves blank-line offsets', async () => {
     const f = await fixture(); expect(await f.service.search(owner, '付款')).toEqual({ answer: '无依据', hits: [] });
@@ -282,5 +283,20 @@ const dbUrl = process.env.DATABASE_URL;
     await Promise.all(Array.from({ length: 8 }, () => repo.transact(ctx, s => { s.revision++; })));
     await repo.transact(ctx, s => { s.source.items[0]!.acl = null; invalidateAnalyses(s); }); expect((await service.search(ctx, '付款')).hits).toEqual([]);
     await pool.query('DELETE FROM knowledge_chunks WHERE tenant_id=$1', [ctx.tenantId]); await pool.query('DELETE FROM knowledge_tenants WHERE tenant_id=$1', [ctx.tenantId]);
+  });
+});
+describe('analysis does not make digital employees', () => {
+  it('drops an employee draft the model still returns and keeps the rest (people create employees on Link)', async () => {
+    const f = await confirmed(); let queued = '';
+    const e = evidence(await f.repo.read(owner));
+    const model = { recommend: async () => [
+      { key: 'ap-role', kind: 'employee', name: '应付专员', description: '核对付款', evidence: [e] },
+      { key: 'erp', kind: 'tool', name: 'ERP 付款查询', description: '查询付款状态', evidence: [e] },
+    ] };
+    const service = new KnowledgeService({ repo: f.repo, model, enqueue: async (_ctx, run) => { queued = run; } });
+    await service.startAnalysis(owner); await runAnalysis(f.repo, model, owner, queued);
+    const state = await f.repo.read(owner);
+    expect(state.analyses[0]).toMatchObject({ status: 'completed' });
+    expect(state.recommendations.map(r => [r.kind, r.name])).toEqual([['tool', 'ERP 付款查询']]);
   });
 });

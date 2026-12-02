@@ -106,25 +106,25 @@ export function createKnowledgeFixture(): { deps: KnowledgeDeps; attach(app: Fas
           for (const match of evidence.quote.matchAll(/(角色|工具)：([^；\n]+)；(?:责任|职责)：([^\n]+)/g)) {
             const quote = match[0], start = evidence.start + (match.index ?? 0);
             const source = { ...evidence, start, end: start + quote.length, quote };
-            const kind = match[1] === '角色' ? 'employee' as const : 'tool' as const;
+            // A role named in a document is a business object of the ontology: analysis never proposes employees.
+            const kind = match[1] === '角色' ? 'object' as const : 'tool' as const;
             const name = match[2]!;
             if (!proposals.some(proposal => proposal.key === `${kind}-${digest(name).slice(0, 12)}`)) proposals.push({ key: `${kind}-${digest(name).slice(0, 12)}`, kind, name, description: match[3]! + modelSuffix, evidence: [source] });
           }
         }
         const schema = input.evidence.find(evidence => evidence.locator.includes('@schema '));
-        if (schema && !proposals.some(proposal => proposal.kind === 'employee')) {
-          proposals.push({ key: 'schema-data-analyst', kind: 'employee', name: '数据分析员', description: `理解批准的数据库结构并核对当前事实。${modelSuffix}`, evidence: [{ ...schema }] });
+        if (schema && !proposals.some(proposal => proposal.name === '数据分析员')) {
+          proposals.push({ key: 'schema-data-analyst', kind: 'object', name: '数据分析员', description: `理解批准的数据库结构并核对当前事实。${modelSuffix}`, evidence: [{ ...schema }] });
           proposals.push({ key: 'schema-query-tool', kind: 'tool', name: '只读批次查询', description: `只使用批准的参数化 SELECT 模板；仍为待配置工具草案。${modelSuffix}`, evidence: [{ ...schema }] });
         }
         const handbook = input.evidence.find(evidence => evidence.locator.endsWith('handbook://procedures/returns'));
         const refund = input.evidence.find(evidence => evidence.locator.endsWith('handbook://procedures/refunds'));
         if (handbook && refund) {
-          const role = proposals.find(proposal => proposal.name === '退货专员')?.key;
           proposals.push({
             key: 'returns', kind: 'sop', name: '退货审核流程', description: '核对收货记录后登记退款。', evidence: [handbook, refund],
             workflow: { steps: [
               { key: 'arrived', kind: 'trigger', label: '收到退货', after: [], citations: [1] },
-              { key: 'check', kind: 'employee', label: '核对收货记录', after: ['arrived'], citations: [1], employeeKey: role },
+              { key: 'check', kind: 'employee', label: '核对收货记录', after: ['arrived'], citations: [1] },
               { key: 'record', kind: 'tool', label: '登记退款', after: ['check'], citations: [2] },
             ] },
           });
