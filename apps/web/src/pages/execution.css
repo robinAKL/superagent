@@ -673,3 +673,13 @@
 .workspace-folder-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 13px; }
 .workspace-folder-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-sm); align-items: baseline; }
 .workspace-folder-list small { color: var(--color-muted); overflow-wrap: anywhere; }
+
+/* My console: my computers, what my digital employees may do there, and what waits for my decision. */
+.console-page { display: grid; gap: var(--space-lg); }
+.console-section { display: grid; gap: var(--space-sm); }
+.console-device { display: grid; gap: var(--space-sm); }
+.console-device h4 { margin: var(--space-xs) 0 0; font-size: 14px; color: var(--color-muted); }
+.console-employee { display: grid; gap: var(--space-xs); padding: var(--space-sm); border: 1px solid var(--color-soft-rule); border-radius: var(--radius-sm); }
+.console-new-employee > summary { cursor: pointer; color: var(--color-accent); }
+.console-device > .btn { justify-self: start; }
+.topbar-console[aria-current="page"] { color: var(--color-accent); }

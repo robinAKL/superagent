@@ -12,11 +12,12 @@ import { WorkInboxPage } from './pages/WorkInboxPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { EmployeesPage } from './pages/EmployeesPage';
 import { ConnectComputerPage } from './pages/ConnectComputerPage';
+import { ConsolePage } from './pages/ConsolePage';
 import { LangSwitch, useT, type Dict } from './i18n';
 
 type NavGroupId = 'daily' | 'build';
 type NavItemId = 'room' | 'work' | 'calendar' | 'employees' | 'knowledge' | 'settings';
-type PageId = NavItemId | 'tools' | 'brain' | 'connect';
+type PageId = NavItemId | 'tools' | 'brain' | 'connect' | 'console';
 type NavItem = { id: NavItemId };
 
 /**
@@ -31,9 +32,9 @@ const NAV: { group: NavGroupId; items: NavItem[] }[] = [
 /** Pages that left the menu keep their routes and light up the destination they now belong to. */
 // The super agent page now holds workflows, which belong to the team (UX plan step 6); its company profile moved to settings.
 const PARENT: Partial<Record<PageId, NavItemId>> = { tools: 'employees', brain: 'employees' };
-const PAGES: readonly PageId[] = ['room', 'work', 'calendar', 'employees', 'knowledge', 'settings', 'tools', 'brain', 'connect'];
+const PAGES: readonly PageId[] = ['room', 'work', 'calendar', 'employees', 'knowledge', 'settings', 'tools', 'brain', 'connect', 'console'];
 
-type ShellKey = `group.${NavGroupId}` | `nav.${NavItemId}` | 'menu' | 'signOut' | 'language' | 'noRole' | 'company';
+type ShellKey = `group.${NavGroupId}` | `nav.${NavItemId}` | 'menu' | 'signOut' | 'language' | 'noRole' | 'company' | 'console';
 
 const TEXT: Dict<ShellKey> = {
   en: {
@@ -47,6 +48,7 @@ const TEXT: Dict<ShellKey> = {
     'nav.settings': 'Admin settings',
     menu: 'Main menu',
     signOut: 'Sign out',
+    console: 'My console',
     noRole: 'Your account has no Super Agent role yet, so there is nothing you can open here. Ask an administrator to assign you a role (Owner, Admin, Employee or Reviewer) for this app, then sign out and back in.',
     language: 'Language',
     company: 'Company',
@@ -62,6 +64,7 @@ const TEXT: Dict<ShellKey> = {
     'nav.settings': '管理设置',
     menu: '主菜单',
     signOut: '退出',
+    console: '我的控制台',
     noRole: '你的账号还没有 Super Agent 角色，所以这里暂时没有可用的内容。请联系管理员为你分配此应用的角色（所有者、管理员、员工或审核人），然后退出并重新登录。',
     language: '语言',
     company: '公司',
@@ -143,6 +146,8 @@ function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
   const allowed = new Set<PageId>(nav.flatMap(g => g.items.map(i => i.id)));
   for (const [child, parent] of Object.entries(PARENT)) if (allowed.has(parent)) allowed.add(child as PageId);
   allowed.add('connect');
+  // Everyone has their own console: their computers and the digital employees they answer for (P4).
+  allowed.add('console');
   // A page the menu does not offer this role falls back to the command room, as before.
   const page: PageId = allowed.has(requested) ? requested : 'room';
   const current = PARENT[page] ?? page;
@@ -156,6 +161,7 @@ function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
     tools: () => <ToolsPage />,
     brain: () => <SuperAgentPage />,
     connect: () => <ConnectComputerPage canManage={canManage(roles)} />,
+    console: () => <ConsolePage />,
   };
   return (
     <>
@@ -178,6 +184,7 @@ function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
               {me.memberships.map((m) => <option key={m.tenantId} value={m.tenantId}>{m.name}</option>)}
             </select>
           ) : null}
+          <a className="btn quiet topbar-console" href="#console" aria-current={page === 'console' ? 'page' : undefined}>{t('console')}</a>
           <LangSwitch label={t('language')} />
           {user.mode === 'entra' ? (
             <span className="who">

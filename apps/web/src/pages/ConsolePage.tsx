@@ -1,0 +1,145 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '../api';
+import { useT, type Dict } from '../i18n';
+import { LinkRunLog } from './LinkRunLog';
+import { LocalClients } from './LocalClients';
+import { LINK_INSTALLER_URL, type LinkDevice } from './link-devices';
+import { OwnEmployeeForm } from './OwnEmployee';
+import { PermissionMode, ToolRules, type PermissionModeName } from './PermissionMode';
+import { WorkerApprovals } from './WorkerApprovals';
+import { WorkspaceFolders } from './WorkspaceFolders';
+
+/**
+ * My console (P4): everything about the computers I connected and the digital employees I am responsible for, in one
+ * place. What each employee may do on my computer (up to the company's limit), the requests waiting for my yes or no,
+ * the local clients, the run log, the groups' folders, and taking a computer off. The server decides every action.
+ */
+const TEXT = {
+  en: {
+    title: 'My console', lead: 'Your computers and the digital employees working on them. Everything here applies to your own computers only.',
+    approvals: 'Waiting for your decision', limit: 'Company limit', limitHelp: 'The most a digital employee may do without asking, on any computer in the company.',
+    computers: 'My computers', none: 'You have not connected a computer yet.', download: 'Download Link', connect: 'Connect a computer',
+    employees: 'Digital employees on this computer', noEmployees: 'No digital employee works here yet.', newEmployee: 'Create a digital employee here',
+    revoke: 'Disconnect this computer', revokeAsk: 'Disconnect “{name}”? Link on it stops taking work until it is paired again.', failed: 'Could not save. Try again.',
+    st_registered: 'Online', st_live: 'Working', st_waiting_auth: 'Needs sign-in', st_offline: 'Offline', st_revoked: 'Disconnected',
+    strict: 'Strict', standard: 'Standard', full: 'Allow all',
+  },
+  zh: {
+    title: '我的控制台', lead: '你连接的电脑，以及在上面干活的数字员工。这里的设置只作用于你自己的电脑。',
+    approvals: '等你决定的请求', limit: '公司权限上限', limitHelp: '公司里任何电脑上，数字员工不经询问最多能做到哪一步。',
+    computers: '我的电脑', none: '你还没有连接电脑。', download: '下载 Link', connect: '连接电脑',
+    employees: '在这台电脑上的数字员工', noEmployees: '这台电脑上还没有数字员工。', newEmployee: '在这台电脑上创建数字员工',
+    revoke: '断开这台电脑', revokeAsk: '断开「{name}」？断开后这台电脑上的 Link 不再接活，需要重新配对。', failed: '没有保存成功，请重试。',
+    st_registered: '在线', st_live: '工作中', st_waiting_auth: '需要登录', st_offline: '离线', st_revoked: '已断开',
+    strict: '严格', standard: '标准', full: '全部放行',
+  },
+} satisfies Dict<string>;
+
+type Device = LinkDevice & { createdBy?: string; revokedAt?: number | null };
+interface Roster { viewer?: { userId: string }; employees?: Array<{ id: string; name: string; duty: string }> }
+interface Policy { policy: { maxMode: PermissionModeName }; canSet: boolean }
+
+export function ConsolePage() {
+  const t = useT(TEXT);
+  const [devices, setDevices] = useState<Device[] | null>(null);
+  const [roster, setRoster] = useState<Roster | null>(null);
+  const [policy, setPolicy] = useState<Policy | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const [workers, people, cap] = await Promise.all([
+      api<{ workers?: Device[] }>('/api/v1/workers').catch(() => null),
+      api<Roster>('/api/v1/room/roster').catch(() => null),
+      api<Policy>('/api/v1/workers/policy').catch(() => null),
+    ]);
+    setRoster(people?.body ?? {});
+    const me = people?.body.viewer?.userId;
+    // A manager's list has every computer: the console is only about the ones this person connected.
+    setDevices((workers?.body.workers ?? []).filter((device) => device.kind === 'link' && device.revokedAt === null && (!device.createdBy || device.createdBy === me)));
+    if (cap && cap.status === 200) setPolicy(cap.body);
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  async function setLimit(maxMode: PermissionModeName) {
+    const res = await api<Policy>('/api/v1/workers/policy', { method: 'PUT', body: JSON.stringify({ maxMode }) }).catch(() => null);
+    if (!res || res.status !== 200) { setError(t('failed')); return; }
+    setError(null);
+    await load();
+  }
+
+  async function revoke(device: Device) {
+    if (!window.confirm(t('revokeAsk').replace('{name}', device.name))) return;
+    const res = await api(`/api/v1/workers/${encodeURIComponent(device.id)}/revoke`, { method: 'POST', body: '{}' }).catch(() => null);
+    setError(!res || res.status >= 300 ? t('failed') : null);
+    await load();
+  }
+
+  const maxMode = policy?.policy.maxMode ?? 'full';
+  const names = new Map((roster?.employees ?? []).map((employee) => [employee.id, employee.name]));
+  return (
+    <div className="console-page">
+      <header className="page-head">
+        <div>
+          <h1>{t('title')}</h1>
+          <p>{t('lead')}</p>
+        </div>
+      </header>
+      {error ? <p className="warn" role="alert">{error}</p> : null}
+
+      <section className="panel console-section" aria-labelledby="console-limit">
+        <h2 id="console-limit" className="h2">{t('limit')}</h2>
+        <p className="helper">{t('limitHelp')}</p>
+        <div className="chip-row" role="group" aria-label={t('limit')} data-company-limit={maxMode}>
+          {(['strict', 'standard', 'full'] as const).map((mode) => (
+            <button key={mode} type="button" className="chip" aria-pressed={maxMode === mode} disabled={!policy?.canSet}
+              onClick={() => { if (mode !== maxMode) void setLimit(mode); }}>{t(mode)}</button>
+          ))}
+        </div>
+      </section>
+
+      <section className="console-section" aria-labelledby="console-approvals">
+        <h2 id="console-approvals" className="h2">{t('approvals')}</h2>
+        <WorkerApprovals />
+      </section>
+
+      <section className="console-section" aria-labelledby="console-computers">
+        <h2 id="console-computers" className="h2">{t('computers')}</h2>
+        {devices === null ? <p className="helper">…</p> : devices.length === 0 ? (
+          <div className="panel state-empty">
+            <p>{t('none')}</p>
+            <div className="setup-actions">
+              <a className="btn primary" href={LINK_INSTALLER_URL}>{t('download')}</a>
+              <a className="btn" href="#connect">{t('connect')}</a>
+            </div>
+          </div>
+        ) : devices.map((device) => {
+          const bound = [...new Set((device.capabilities.roomAssignments ?? []).map((binding) => binding.employeeId))];
+          return (
+            <article key={device.id} className="panel console-device" data-console-device={device.id}>
+              <div className="link-device-head">
+                <h3>{device.name}</h3>
+                <span className={`link-device-status is-${device.status}`}>{t(`st_${device.status}` as 'st_offline')}</span>
+              </div>
+              <WorkspaceFolders capabilities={device.capabilities} />
+              <h4>{t('employees')}</h4>
+              {bound.length === 0 ? <p className="helper">{t('noEmployees')}</p> : bound.map((employeeId) => (
+                <div key={employeeId} className="console-employee" data-console-employee={employeeId}>
+                  <strong>@{names.get(employeeId) ?? employeeId}</strong>
+                  <PermissionMode device={device} employeeId={employeeId} maxMode={maxMode} onChanged={() => void load()} />
+                  <ToolRules device={device} employeeId={employeeId} onChanged={() => void load()} />
+                </div>
+              ))}
+              <details className="console-new-employee">
+                <summary>{t('newEmployee')}</summary>
+                <OwnEmployeeForm workerId={device.id} />
+              </details>
+              <LocalClients device={device} onChanged={() => void load()} />
+              <LinkRunLog device={device} />
+              <button type="button" className="btn" onClick={() => void revoke(device)}>{t('revoke')}</button>
+            </article>
+          );
+        })}
+      </section>
+    </div>
+  );
+}

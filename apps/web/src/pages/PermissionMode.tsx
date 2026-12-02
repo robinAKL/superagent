@@ -17,6 +17,7 @@ const TEXT = {
     fullHint: 'Everything runs without asking.',
     askEmail: 'Still ask me before sending mail',
     failed: 'Could not change the mode.',
+    aboveLimit: 'Above what the company allows.', limitNote: 'The company allows up to {mode}.',
   },
   zh: {
     label: '授权模式', strict: '严格', standard: '标准', full: '全部放行',
@@ -25,6 +26,7 @@ const TEXT = {
     fullHint: '全部直接执行，不再询问。',
     askEmail: '发邮件前仍然问我',
     failed: '没能切换授权模式。',
+    aboveLimit: '超过了公司允许的上限。', limitNote: '公司最高允许「{mode}」。',
   },
 } satisfies Dict<string>;
 
@@ -32,7 +34,10 @@ export function policyOf(device: LinkDevice | undefined, employeeId: string) {
   return device?.capabilities.permissions?.[employeeId] ?? { mode: 'standard' as PermissionModeName };
 }
 
-export function PermissionMode({ device, employeeId, onChanged }: { device: LinkDevice; employeeId: string; onChanged: () => void }) {
+const RANK: Record<PermissionModeName, number> = { strict: 0, standard: 1, full: 2 };
+
+/** maxMode: the company's limit (P4); modes above it cannot be chosen, and Link runs with the limit when lower. */
+export function PermissionMode({ device, employeeId, onChanged, maxMode = 'full' }: { device: LinkDevice; employeeId: string; onChanged: () => void; maxMode?: PermissionModeName }) {
   const t = useT(TEXT);
   const policy = policyOf(device, employeeId);
   const [mode, setMode] = useState<PermissionModeName>(policy.mode);
@@ -47,6 +52,7 @@ export function PermissionMode({ device, employeeId, onChanged }: { device: Link
       const response = await api(`/api/v1/workers/${encodeURIComponent(device.id)}/permissions`, {
         method: 'POST', body: JSON.stringify({ employeeId, ...change }),
       });
+      if (response.status === 409) { setError(t('aboveLimit')); return; }
       if (response.status !== 200) throw new Error('failed');
       if (change.mode) setMode(change.mode);
       if (change.askEmail !== undefined) setAskEmail(change.askEmail);
@@ -61,12 +67,14 @@ export function PermissionMode({ device, employeeId, onChanged }: { device: Link
   return <div className="permission-mode" data-permission-mode={mode}>
     <div className="chip-row" role="group" aria-label={t('label')}>
       {(['strict', 'standard', 'full'] as const).map((name) => (
-        <button key={name} type="button" className="chip" aria-pressed={mode === name} disabled={busy} onClick={() => { if (name !== mode) void save({ mode: name }); }}>
+        <button key={name} type="button" className="chip" aria-pressed={mode === name} disabled={busy || RANK[name] > RANK[maxMode]}
+          title={RANK[name] > RANK[maxMode] ? t('aboveLimit') : undefined} onClick={() => { if (name !== mode) void save({ mode: name }); }}>
           {t(name)}
         </button>
       ))}
     </div>
     <p className="helper">{t(`${mode}Hint` as 'strictHint')}</p>
+    {maxMode !== 'full' ? <p className="helper" data-limit={maxMode}>{t('limitNote').replace('{mode}', t(maxMode))}</p> : null}
     {mode === 'full' ? <label className="permission-email">
       <input type="checkbox" checked={askEmail} disabled={busy} onChange={(event) => void save({ askEmail: event.target.checked })} />
       {t('askEmail')}

@@ -146,6 +146,8 @@ export interface WorkerView {
   waitingAuthReason: string | null;
   revokedAt: number | null;
   createdAt: number;
+  /** Who paired it: their console lists it as theirs. */
+  createdBy: string;
 }
 
 export interface RegisterInput {
@@ -227,6 +229,7 @@ export function toView(w: WorkerRecord, now: number): WorkerView {
     waitingAuthReason: w.waitingAuthReason,
     revokedAt: w.revokedAt,
     createdAt: w.createdAt,
+    createdBy: w.createdBy,
   };
 }
 
