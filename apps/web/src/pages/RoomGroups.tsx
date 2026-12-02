@@ -37,7 +37,7 @@ const COPY = {
     purpose: 'What this group is for', purposePh: 'The project or line of work. Super Agent reads this to explain the work to employees.',
     employees: 'Digital employees in this group', noEmployees: 'You have no digital employees you can add yet.',
     notYours: 'added by someone else',
-    whoHelp: 'People are not picked here: whoever is responsible for one of these digital employees is in the group, sees it in their console and can talk and hand out work there.',
+    whoHelp: 'People are not picked here: whoever is responsible for one of these digital employees is in the group, finds it in the group list on the left of the command room and can talk and hand out work there.',
     create: 'Create group', save: 'Save', saving: 'Saving…', close: 'Close', archive: 'Archive group',
     archiveConfirm: 'Archive this group? It leaves everyone’s list and takes no new messages. Its history and tasks are kept.',
     allEmployees: 'Every digital employee and everyone in the company is in the company room.',
@@ -51,7 +51,7 @@ const COPY = {
     purpose: '这个群负责什么', purposePh: '项目或事务的说明。Super Agent 会据此向员工解释需求。',
     employees: '群里的数字员工', noEmployees: '你还没有可以拉进群的数字员工。',
     notYours: '由其他人加入',
-    whoHelp: '这里不用选人：负责这些数字员工的人自动在群里，会在自己的控制台看到这个群，可以直接在群里对话、安排任务。',
+    whoHelp: '这里不用选人：负责这些数字员工的人自动在群里，会在指挥室左侧的群列表里看到这个群，可以直接在群里对话、安排任务。',
     create: '建群', save: '保存', saving: '保存中…', close: '关闭', archive: '归档这个群',
     archiveConfirm: '归档这个群？它会从所有人的列表里移除，不再接收新消息；历史消息和任务会保留。',
     allEmployees: '公司总群包含公司里所有数字员工和所有人。',
@@ -219,7 +219,9 @@ export function RoomGroupSheet({ room, viewerId, lang, onClose, onSaved, onArchi
             {(assignable ?? []).map((employee) => (
               <label key={employee.id} className="room-group-check">
                 <input type="checkbox" checked={picked.has(employee.id)} onChange={() => toggle(picked, employee.id, setPicked)} />
-                <span>@{employee.name}</span>{employee.duty ? <small>{employee.duty}</small> : null}
+                <span className="room-group-check-name">@{employee.name}</span>
+                {/* One line of what it does; the whole duty on hover. */}
+                {employee.duty ? <small className="room-group-check-duty" title={employee.duty}>{employee.duty}</small> : null}
               </label>
             ))}
             {others.map((employee) => (

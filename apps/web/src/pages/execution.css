@@ -617,6 +617,10 @@
 .room-group-check { display: flex; align-items: baseline; gap: var(--space-xs); padding: 4px 0; cursor: pointer; }
 .room-group-check input { min-height: 0; }
 .room-group-check small { color: var(--color-muted); font-size: 12px; }
+.room-group-check { align-items: center; min-width: 0; }
+.room-group-check-name { flex: none; white-space: nowrap; }
+/* A long duty stays on one line, cut with an ellipsis; the full text is the tooltip. */
+.room-group-check-duty { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .room-group-check.is-locked { cursor: default; opacity: .75; }
 .room-group-actions { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
 @media (max-width: 800px) { .room-group-current { max-width: 160px; } .room-group-menu { width: min(300px, 90vw); } }
