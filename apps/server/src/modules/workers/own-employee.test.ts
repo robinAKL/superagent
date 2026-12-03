@@ -52,9 +52,9 @@ it('a member creates a digital employee on their own computer: it is theirs, bou
   expect(employee.name).toBe('开发小助手');
   const device = await workersState.registry.get(TENANT, id);
   expect(device?.capabilities.roomAssignments).toEqual([{ employeeId: employee.employeeId, projectId: 'proj-site' }]);
-  // The member who created it answers for it: it is on their roster, not on someone else's.
-  expect(roomState.current.roster({ userId: 'user-dev', roles: ['employee'], projectScopes: [] }).map((e) => e.name)).toEqual(['开发小助手']);
-  expect(roomState.current.roster({ userId: 'user-ops', roles: ['employee'], projectScopes: [] })).toEqual([]);
+  // The member who created it answers for it; colleagues see it and can hand it work too.
+  expect(roomState.current.roster({ userId: 'user-dev', roles: ['employee'], projectScopes: [] }).map((e) => [e.name, e.ownerUserId])).toEqual([['开发小助手', 'user-dev']]);
+  expect(roomState.current.roster({ userId: 'user-ops', roles: ['employee'], projectScopes: [] }).map((e) => e.name)).toEqual(['开发小助手']);
   const posted = roomState.current.post({ roomId: 'room-1', tenantId: TENANT, authorUserId: 'user-dev', authorRoles: ['employee'], body: '@开发小助手 修首页', clientMessageId: 'm1' });
   expect(posted.task?.employeeId).toBe(employee.employeeId);
   await a.close();

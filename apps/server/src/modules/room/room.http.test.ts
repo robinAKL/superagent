@@ -264,7 +264,7 @@ it('roster, cancel and review answer by who is asking; a task someone cannot see
   expect(all.json().employees.map((employee: { id: string }) => employee.id)).toEqual(['emp-sales', 'emp-ops']);
   const mine = await app.inject({ method: 'GET', url: '/api/v1/room/roster', headers: sales });
   expect(mine.json().viewer.owner).toBe(false);
-  expect(mine.json().employees.map((employee: { id: string }) => employee.id)).toEqual(['emp-sales']);
+  expect(mine.json().employees.map((employee: { id: string }) => employee.id)).toEqual(['emp-sales', 'emp-ops']); // everyone sees the whole team
 
   const posted = await app.inject({
     method: 'POST', url: '/api/v1/room/messages', headers: owner,
@@ -488,7 +488,7 @@ it('"测试，请忽略", thanks and "收到" get a short fixed reply: the model
   const app = Fastify();
   await app.register(roomModule, { prefix: '/api/v1/room' });
   const send = async (body: string, id: string) => (await app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } })).json();
-  for (const [body, reply] of [['测试，请忽略', '好的，这条不用处理。'], ['test', '好的，这条不用处理。'], ['请忽略', '好的，这条不用处理。'], ['谢谢！', '不客气。'], ['收到', '好的。'], ['你好', '你好。']] as const) {
+  for (const [body, reply] of [['测试，请忽略', '好的，这条不用处理。'], ['test', '好的，这条不用处理。'], ['请忽略', '好的，这条不用处理。'], ['谢谢！', '不客气。'], ['收到', '好的。'], ['你好', '你好！']] as const) {
     const sent = await send(body, `s-${body}`);
     expect(sent.task).toBeNull();
     expect(sent.reply.body).toContain(reply);

@@ -67,19 +67,17 @@ it('people in a group see its whole conversation and board; others see nothing o
   assert.deepEqual(room.listRooms(sales).map((item) => item.id), [DEFAULT_ROOM_ID, group.id]);
 });
 
-it('someone who is not an owner starts groups with, and changes, only the employees they answer for', () => {
+it('anyone starts a group with any of the company\'s digital employees, and the creator changes it', () => {
   const room = new CommandRoom(employees);
-  // Any employee may start a group, but only with the digital employees they answer for.
   assert.equal(room.canCreateRoom(stranger), true);
-  const { room: own } = room.createRoom(stranger, { name: '我的组' }, 't');
-  assert.deepEqual(own.employeeIds, []);
-  assert.throws(() => room.createRoom(stranger, { name: 'x', employeeIds: ['emp-dev'] }, 't'), /forbidden/);
-  assert.throws(() => room.createRoom(dev, { name: 'x', employeeIds: ['emp-sales'] }, 't'), /forbidden/);
+  const { room: own } = room.createRoom(stranger, { name: '我的组', employeeIds: ['emp-dev', 'emp-sales'] }, 't');
+  assert.deepEqual(own.employeeIds, ['emp-dev', 'emp-sales']);
+  // Whoever answers for an employee in it is in the group too.
+  assert.ok(room.listRooms(dev).some((item) => item.id === own.id));
 
   const { room: group } = room.createRoom(dev, { name: '开发组', employeeIds: ['emp-dev'] }, 't');
-  // An owner adds someone else's employee; the creator's edit keeps it.
   room.updateRoom(owner, group.id, { employeeIds: ['emp-dev', 'emp-ops'] });
-  const edited = room.updateRoom(dev, group.id, { employeeIds: [] });
+  const edited = room.updateRoom(dev, group.id, { employeeIds: ['emp-ops'] });
   assert.deepEqual(edited.employeeIds, ['emp-ops']);
   // Someone who did not start it cannot change it.
   assert.throws(() => room.updateRoom(ops, group.id, { name: '改名' }), /forbidden/);
@@ -155,16 +153,20 @@ it('groups over HTTP: create, list, post, refuse outsiders and archived groups',
   await app.close();
 });
 
-it('people in a group hand work to any of its digital employees; the company room keeps each to their own', () => {
+it('people hand work to any digital employee: all of them in the company room, the group\'s own in a group', () => {
   const room = new CommandRoom(employees);
   const { room: group } = room.createRoom(owner, { name: '项目C', employeeIds: ['emp-dev', 'emp-ops'] }, 't');
   // user-ops is in the group because they answer for 运营员工; they may ask 开发员工 too.
   expect(room.roster(ops, group.id).map((employee) => employee.id).sort()).toEqual(['emp-dev', 'emp-ops']);
   const task = post(room, group.id, ops, '@开发员工 修一下首页', 'p1').task!;
   expect(task).toMatchObject({ employeeId: 'emp-dev', assigneeUserId: 'user-dev', createdByUserId: 'user-ops' });
-  // Not in the company room: there each person still names only their own.
-  expect(room.roster(ops, DEFAULT_ROOM_ID).map((employee) => employee.id)).toEqual(['emp-ops']);
-  expect(post(room, DEFAULT_ROOM_ID, ops, '@开发员工 修一下首页', 'p2').task).toBeNull();
+  // The company room has every employee, for everyone; the task still goes to the employee's owner.
+  expect(room.roster(ops, DEFAULT_ROOM_ID).map((employee) => employee.id).sort()).toEqual(employees.map((employee) => employee.id).sort());
+  expect(post(room, DEFAULT_ROOM_ID, ops, '@开发员工 修一下首页', 'p2').task).toMatchObject({ employeeId: 'emp-dev', assigneeUserId: 'user-dev' });
+  // A group's employees only: someone not in it cannot be handed work there.
+  const { room: small } = room.createRoom(owner, { name: '小组', employeeIds: ['emp-ops'] }, 't');
+  room.updateRoom(owner, small.id, { memberUserIds: ['user-ops'] });
+  expect(post(room, small.id, ops, '@开发员工 修一下首页', 'p3').task).toBeNull();
   // Someone outside the group names nobody there.
   expect(room.roster(stranger, group.id)).toEqual([]);
 });
