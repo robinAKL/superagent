@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Browser / sandbox image variant (APP_ROLE=browser). Runs only as an on-demand Container Apps Job.
 # Base image ships Chromium and its system dependencies; pin the tag to the playwright version in package-lock.
 FROM node:22-slim AS build
@@ -6,7 +7,7 @@ COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --prefer-offline --no-audit --no-fund
 COPY packages packages
 COPY apps/server apps/server
 RUN npm run build -w @superagent/shared && npm run build -w @superagent/server
