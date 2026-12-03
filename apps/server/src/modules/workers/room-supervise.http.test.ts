@@ -34,7 +34,7 @@ it('Super Agent resumes a task whose computer came back: the same task goes to L
   const progress = (id: string, body: string) => app.inject({ method: 'POST', url: `/link/room-tasks/${id}/progress`, headers: auth, payload: { body } });
 
   const task = (await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body: '@Analyst 检查本地 worker 是否在线', clientMessageId: 'c1' } })).json().task;
-  expect(await wakes()).toEqual([{ roomTaskId: task.id, projectId, prompt: '检查本地 worker 是否在线', attempt: 0 }]);
+  expect(await wakes()).toEqual([{ roomTaskId: task.id, projectId, prompt: expect.stringMatching(/^检查本地 worker 是否在线\n\n/), attempt: 0 }]);
   expect((await progress(task.id, '正在处理任务…')).statusCode).toBe(200);
 
   // The employee is paused (its computer may still poll): the task waits, and nothing is sent meanwhile.
@@ -47,7 +47,7 @@ it('Super Agent resumes a task whose computer came back: the same task goes to L
   employee.status = 'active';
   expect(await superviseRoom()).toBe(1);
   // A re-send has its own run id, so a Link that remembers every id it ran (v0.1.4) still runs it.
-  expect(await wakes()).toEqual([{ roomTaskId: `${task.id}~r1`, projectId, prompt: '检查本地 worker 是否在线', attempt: 1 }]);
+  expect(await wakes()).toEqual([{ roomTaskId: `${task.id}~r1`, projectId, prompt: expect.stringMatching(/^检查本地 worker 是否在线\n\n/), attempt: 1 }]);
   const messages = (await app.inject({ method: 'GET', url: '/room/messages?roomId=room-1' })).json().messages as { body: string; kind: string }[];
   expect(messages.at(-1)).toMatchObject({ kind: 'resume' });
   expect(messages.at(-1)!.body).toContain('同一个任务，没有新建');
@@ -139,7 +139,7 @@ it('a resumed task made under an old binding goes to the employee’s current bi
   employee.status = 'active';
   await superviseRoom();
   const events = (await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + token }, payload: { waitMs: 0 } })).json().events;
-  expect(events.map((event: { payload: Record<string, unknown> }) => event.payload)).toEqual([{ roomTaskId: `${task.id}~r1`, projectId: 'project-new', prompt: '列出项目文件', attempt: 1 }]);
+  expect(events.map((event: { payload: Record<string, unknown> }) => event.payload)).toEqual([{ roomTaskId: `${task.id}~r1`, projectId: 'project-new', prompt: expect.stringMatching(/^列出项目文件\n\n/), attempt: 1 }]);
 });
 
 it('"全部重试" sends every open task again at once and says what happened, task by task', async () => {
@@ -169,8 +169,8 @@ it('"全部重试" sends every open task again at once and says what happened, t
   const wakes = (await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + token }, payload: { waitMs: 0 } })).json().events
     .map((event: { payload: Record<string, unknown> }) => event.payload);
   expect(wakes).toEqual([
-    { roomTaskId: made.id, projectId, prompt: '列出项目文件', attempt: 0 },
-    { roomTaskId: `${made.id}~r1`, projectId, prompt: '列出项目文件', attempt: 1 },
+    { roomTaskId: made.id, projectId, prompt: expect.stringMatching(/^列出项目文件\n\n/), attempt: 0 },
+    { roomTaskId: `${made.id}~r1`, projectId, prompt: expect.stringMatching(/^列出项目文件\n\n/), attempt: 1 },
   ]);
   // The run's report lands on the task.
   const report = await app.inject({ method: 'POST', url: `/link/room-tasks/${encodeURIComponent(`${made.id}~r1`)}/report`, headers: { authorization: 'Bearer ' + token }, payload: { body: '目录：a, b' } });

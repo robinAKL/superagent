@@ -54,7 +54,7 @@ it('assigns once to the bound device while offline and accepts only its report',
     const received = (await poll(target.token)).json();
     expect(received.events).toHaveLength(1);
     expect(received.events[0]).toMatchObject({
-      kind: 'wake', payload: { roomTaskId: task.id, projectId, prompt: 'Review the repository' },
+      kind: 'wake', payload: { roomTaskId: task.id, projectId, prompt: expect.stringMatching(/^Review the repository\n\n/) },
     });
 
     const progress = await app.inject({
@@ -74,7 +74,8 @@ it('assigns once to the bound device while offline and accepts only its report',
     await writeFile(executable, `
       let prompt = '';
       for await (const chunk of process.stdin) prompt += chunk;
-      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: prompt + ' complete.' } }));
+      // The task is the prompt's first line; what follows is context for the agent.
+      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: prompt.split(String.fromCharCode(10))[0] + ' complete.' } }));
     `);
     const runtimeSource = new URL('../../../../link/', import.meta.url);
     // Every Link module, like the installer does, so a new helper module never breaks this copy.
