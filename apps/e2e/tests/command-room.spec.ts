@@ -251,6 +251,24 @@ test('a new room has no tasks; greetings, questions and discussion only get a re
   await expect(drawer(page).locator('[data-snapshot]')).toContainText('提示词第 1 版');
   await expect(drawer(page).locator('[data-evidence]')).toContainText('还没有回报。');
   await drawer(page).getByRole('button', { name: '关闭' }).click();
+  await expect(drawer(page)).toHaveCount(0);
+  // The drawer closes like a side sheet: a click outside it, or Escape; Close stays in view while it scrolls.
+  await taskCards(page).first().click();
+  await drawer(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(drawer(page).getByRole('button', { name: '关闭' })).toBeInViewport();
+  await stream(page).click({ position: { x: 8, y: 8 } });
+  await expect(drawer(page)).toHaveCount(0);
+  await taskCards(page).first().click();
+  await page.keyboard.press('Escape');
+  await expect(drawer(page)).toHaveCount(0);
+  // Something half-written in it keeps it open.
+  await taskCards(page).first().click();
+  await drawer(page).getByLabel('写验收契约').fill('必须列出三家供应商');
+  await stream(page).click({ position: { x: 8, y: 8 } });
+  await expect(drawer(page)).toBeVisible();
+  await drawer(page).getByLabel('写验收契约').fill('');
+  await drawer(page).getByRole('button', { name: '关闭' }).click();
+  await expect(drawer(page)).toHaveCount(0);
 
   // Shift+Enter is a new line and sends nothing; Enter sends both lines as one message
   const before = await stream(page).locator('[data-message]').count();

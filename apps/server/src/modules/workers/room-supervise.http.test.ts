@@ -69,6 +69,18 @@ it('Super Agent resumes a task whose computer came back: the same task goes to L
   expect(failed.statusCode).toBe(200);
   expect(failed.json().duplicate).toBeUndefined();
   expect(roomState.current.task(task.id, { userId: 'owner', roles: ['owner'], projectScopes: [] }).waitingReason).toBe('执行失败');
+
+  // T-23: the record of where the task was sent is cleared (a re-send that reached no computer). The current run on
+  // the employee's own bound computer still reports, and its result is taken; a replaced run is still refused.
+  await workersState.registry.releaseRoomDispatch(tenantId, task.id);
+  const report = await app.inject({ method: 'POST', url: `/link/room-tasks/${task.id}~r1/report`, headers: auth, payload: { body: '检查完成：worker 在线。' } });
+  expect(report.statusCode).toBe(200);
+  expect(roomState.current.task(task.id, { userId: 'owner', roles: ['owner'], projectScopes: [] }).status).not.toBe('running');
+  expect((await progress(task.id, '旧的运行')).json().error).toBe('run_replaced');
+  // A computer that is not bound to the employee is not heard.
+  const other = await registerWorker(workersState.registry, { tenantId, name: 'Other', kind: 'link', createdBy: 'owner', capabilities: {} }, Date.now());
+  const stranger = await app.inject({ method: 'POST', url: `/link/room-tasks/${task.id}~r1/progress`, headers: { authorization: 'Bearer ' + other.token }, payload: { body: 'x' } });
+  expect(stranger.statusCode).toBe(404);
   void worker;
 });
 

@@ -928,22 +928,27 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
       return reply.code(400).send({ error: 'bad_report' });
     }
     if (!(await stillValid(worker, workersState.now()))) return reply.code(401).send({ error: 'bad_worker_token' });
-    if (!(await workersState.registry.hasRoomDispatch(worker.tenantId, worker.id, id))) {
+    const bound = (task: RoomTask) => workerMayRun(worker, task) && !!worker.capabilities.roomAssignments?.some(assignment =>
+      assignment.employeeId === task.employeeId && assignment.projectId === task.projectId,
+    );
+    const current = roomState.current.listTasks({ userId: 'system', roles: ['owner'], projectScopes: [] }).find((item) => item.id === id);
+    const currentRun = current !== undefined && runId === roomRunId(id, sendNumber(current));
+    // Normally only the computer the task was sent to may answer for it. A re-send clears that record first; when the
+    // re-send then reached no computer, the run still working on the employee's own bound computer would have its
+    // result thrown away as "task_not_found" (T-23). That bound computer is still heard for the task.
+    const ownComputer = current !== undefined && current.tenantId === worker.tenantId && bound(current);
+    if (!(await workersState.registry.hasRoomDispatch(worker.tenantId, worker.id, id)) && !ownComputer) {
       return reply.code(404).send({ error: 'task_not_found' });
     }
     const digest = createHash('sha256').update(body).digest('hex');
     // Updates belong to the run that sent them. A run Super Agent has since replaced (it was retried or resumed) may
     // still deliver late, for instance after its computer timed out and sent again: that must not be counted as the
     // current run's word, or the current run's own identical update would be taken for a repeat and dropped.
-    const current = roomState.current.listTasks({ userId: 'system', roles: ['owner'], projectScopes: [] }).find((item) => item.id === id);
-    if (current && runId !== roomRunId(id, sendNumber(current))) return reply.code(409).send({ error: 'run_replaced' });
+    if (current && !currentRun) return reply.code(409).send({ error: 'run_replaced' });
     let message;
     try {
       message = roomState.current.updateFromWorker(
-        id, worker.tenantId, body, 'worker-' + action + ':' + runId + ':' + digest, action === 'report',
-        task => workerMayRun(worker, task) && !!worker.capabilities.roomAssignments?.some(assignment =>
-          assignment.employeeId === task.employeeId && assignment.projectId === task.projectId,
-        ),
+        id, worker.tenantId, body, 'worker-' + action + ':' + runId + ':' + digest, action === 'report', bound,
       );
     } catch (error) {
       const reason = (error as Error).message;

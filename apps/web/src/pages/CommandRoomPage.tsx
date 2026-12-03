@@ -617,6 +617,29 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   const [supplementHelp, setSupplementHelp] = useState('');
   const [contractDraft, setContractDraft] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<{ taskId: string; data: TaskOutcome | null } | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  // The task drawer closes like a side sheet: a click anywhere outside it, or Escape. Opening another task, a dialog
+  // over the page, or something half-written in the drawer (a report, a supplement, a contract) keeps it open.
+  useEffect(() => {
+    if (!openTaskId) return;
+    const writing = () => Boolean(reportDraft.trim() || supplementDraft.trim() || (contractDraft ?? '').trim());
+    const away = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || !target.isConnected || drawerRef.current?.contains(target)) return;
+      if (target.closest('[data-task], [data-open-task], [role="dialog"], .room-sheet-backdrop')) return;
+      if (writing()) return;
+      setContractDraft(null);
+      setOpenTaskId(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('[role="dialog"]') || writing()) return;
+      setContractDraft(null);
+      setOpenTaskId(null);
+    };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', escape); };
+  }, [openTaskId, reportDraft, supplementDraft, contractDraft]);
   const [notice, setNotice] = useState('');
   const [sending, setSending] = useState(false);
   const [acting, setActing] = useState(false);
@@ -1485,8 +1508,8 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
           )}
         </aside>
         {openTask && may ? (
-          <aside className="panel exec-drawer" aria-label={t('任务详情')} data-task-detail={openTask.id}>
-            <div className="exec-pane-head">
+          <aside ref={drawerRef} className="panel exec-drawer" aria-label={t('任务详情')} data-task-detail={openTask.id}>
+            <div className="exec-pane-head exec-drawer-head">
               <h2>{t('任务详情')}</h2>
               <button type="button" onClick={() => openTaskDrawer(null)}>{t('关闭')}</button>
             </div>
