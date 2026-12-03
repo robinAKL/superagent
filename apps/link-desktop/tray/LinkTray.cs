@@ -1137,7 +1137,7 @@ namespace SuperAgentLinkTray
                     form.TopMost = true;
                     // The default WinForms font has no Chinese glyphs; Windows then mixes fallback fonts per character.
                     form.Font = new Font("Microsoft YaHei UI", 9F);
-                    intro.Text = "Super Agent 通过这台电脑上的客户端干活，选任一个即可，也可以连接多个。每个客户端三步：安装 → 登录 → 选项目文件夹（连到指挥室）。点按钮即可，登录在弹出的窗口或浏览器里完成。";
+                    intro.Text = "Super Agent 通过这台电脑上的客户端干活，选任一个即可，也可以连接多个。安装并登录后，会自动连到默认工作区（用户文件夹\\SuperAgent\\workspace），各群的文件夹在旁边的 groups 里。";
                     intro.SetBounds(12, 10, 496, 62);
                     rows.SetBounds(12, 76, 496, 318);
                     rows.AutoScroll = true;
@@ -1162,15 +1162,20 @@ namespace SuperAgentLinkTray
                             if (!"ready".Equals(choice["state"]))
                             {
                                 var signedIn = await InstallAndSignIn(serializer, setupScript, choice, status);
-                                status.Text = AgentLabel(id) + " 已可以使用。最后选一个项目文件夹。";
+                                status.Text = AgentLabel(id) + " 已可以使用，正在连接默认工作区。";
                                 choice = signedIn ?? choice;
                                 object executable;
                                 if (signedIn != null && signedIn.TryGetValue("executable", out executable) && executable is string) choice["executable"] = executable;
                             }
-                            if (ConnectFolder(choice, replaceProjectId))
+                            // Its first folder is the default workspace, without asking; "更换" and "添加另一个文件夹" let the
+                            // person pick one.
+                            var first = replaceProjectId == null && !ConfiguredAgents().ContainsKey(id);
+                            var defaultFolder = first ? DefaultWorkspaceFolder() : null;
+                            if (ConnectFolder(choice, replaceProjectId, defaultFolder))
                             {
                                 changed = true;
-                                status.Text = AgentLabel(id) + (replaceProjectId != null ? " 的文件夹已更换，绑定的员工跟着换过去了。" : " 已连接。可以继续连接其他客户端，或点「完成」。");
+                                status.Text = AgentLabel(id) + (replaceProjectId != null ? " 的文件夹已更换，绑定的员工跟着换过去了。"
+                                    : first ? " 已连接到默认工作区：" + defaultFolder : " 已连接。可以继续连接其他客户端，或点「完成」。");
                             }
                         }
                         catch (Exception ex)
@@ -1200,10 +1205,10 @@ namespace SuperAgentLinkTray
                             line.Text = AgentLabel(id) + "\r\n" + ("missing".Equals(state) ? "未安装"
                                 : "signed-out".Equals(state) ? "已安装，还没登录"
                                 : connected ? "已连接 " + folders.Count + " 个项目文件夹："
-                                : "已登录，还没连接项目文件夹");
+                                : "已登录，还没连接工作区");
                             var button = new Button();
                             button.SetBounds(322, top + 8, 152, 32);
-                            button.Text = "missing".Equals(state) ? "安装并登录" : "signed-out".Equals(state) ? "登录" : connected ? "添加另一个文件夹" : "选择项目文件夹";
+                            button.Text = "missing".Equals(state) ? "安装并登录" : "signed-out".Equals(state) ? "登录" : connected ? "添加另一个文件夹" : "连接默认工作区";
                             var selected = choice;
                             button.Click += async (s2, ev2) => await act(selected, null);
                             rows.Controls.Add(line);
@@ -1250,6 +1255,20 @@ namespace SuperAgentLinkTray
                         try
                         {
                             await render();
+                            var connectedNow = ConfiguredAgents();
+                            var linked = new List<string>();
+                            foreach (var choice in choices)
+                            {
+                                var agent = choice["agent"] as string;
+                                if (!"ready".Equals(choice["state"]) || connectedNow.ContainsKey(agent)) continue;
+                                try { if (ConnectFolder(choice, null, DefaultWorkspaceFolder())) { changed = true; linked.Add(AgentLabel(agent)); } }
+                                catch (Exception ex) { Log("Could not connect " + agent + " to the default workspace: " + ex.Message); }
+                            }
+                            if (linked.Count > 0)
+                            {
+                                status.Text = string.Join("、", linked.ToArray()) + " 已连接到默认工作区：" + DefaultWorkspaceFolder();
+                                await render();
+                            }
                             if (autoAgent == null) return;
                             // Opened from the web: a client with no folder yet goes straight to choosing one. One that
                             // already has folders just shows them, so the person picks Change or Add here instead of
@@ -1291,7 +1310,7 @@ namespace SuperAgentLinkTray
          * can be worked on by Claude Code and by Codex. With replaceProjectId, that entry's folder is changed in place:
          * it keeps its project id, so the employee bound to it in the workspace keeps working, now in the new folder.
          */
-        private bool ConnectFolder(Dictionary<string, object> client, string replaceProjectId = null)
+        private bool ConnectFolder(Dictionary<string, object> client, string replaceProjectId = null, string useDirectory = null)
         {
             var serializer = new JavaScriptSerializer();
             var configPath = Path.Combine(_dataDir, "link-runtime.json");
@@ -1303,6 +1322,7 @@ namespace SuperAgentLinkTray
                 ? (Dictionary<string, object>)rawProjects : new Dictionary<string, object>();
             using (var folder = new FolderBrowserDialog())
             {
+                string selected = useDirectory;
                 Dictionary<string, object> replaced = null;
                 if (replaceProjectId != null)
                 {
@@ -1317,16 +1337,22 @@ namespace SuperAgentLinkTray
                     : "Choose the folder " + AgentLabel(client["agent"] as string) + " can work in / 选择它可以使用的项目文件夹";
                 // A dedicated folder is what we recommend, so the person can make one right here.
                 folder.ShowNewFolderButton = true;
+                // The default workspace needs no question: it is made here and used as it is.
+                if (selected != null) Directory.CreateDirectory(selected);
+                else
+                {
                 if (folder.ShowDialog() != DialogResult.OK) return false;
-                if (string.Equals(Path.GetPathRoot(folder.SelectedPath), folder.SelectedPath, StringComparison.OrdinalIgnoreCase))
+                selected = folder.SelectedPath;
+                if (string.Equals(Path.GetPathRoot(selected), selected, StringComparison.OrdinalIgnoreCase))
                 {
                     MessageBox.Show("Choose a project folder inside the drive. / 请选择磁盘下的项目文件夹。", "SuperAgent Link");
                     return false;
                 }
-                if (IsUserProfileRoot(folder.SelectedPath) && MessageBox.Show(
-                    "你选的是整个用户文件夹：\r\n" + folder.SelectedPath + "\r\n\r\n在「标准」授权下，Codex 的沙盒读不了这个文件夹本身，任务会因 Access denied 失败；而且它包含 AppData 和各种登录信息。建议新建一个专用文件夹。\r\n\r\n仍然使用这个文件夹吗？",
+                if (IsUserProfileRoot(selected) && MessageBox.Show(
+                    "你选的是整个用户文件夹：\r\n" + selected + "\r\n\r\n在「标准」授权下，Codex 的沙盒读不了这个文件夹本身，任务会因 Access denied 失败；而且它包含 AppData 和各种登录信息。建议新建一个专用文件夹。\r\n\r\n仍然使用这个文件夹吗？",
                     "SuperAgent Link", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return false;
+                }
                 string projectId = null;
                 Dictionary<string, object> project = null;
                 if (replaced != null)
@@ -1341,7 +1367,7 @@ namespace SuperAgentLinkTray
                         var saved = entry.Value as Dictionary<string, object>;
                         object directory, agent;
                         if (saved != null && saved.TryGetValue("directory", out directory) && saved.TryGetValue("agent", out agent)
-                            && string.Equals(directory as string, folder.SelectedPath, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(directory as string, selected, StringComparison.OrdinalIgnoreCase)
                             && Equals(agent, client["agent"]))
                         {
                             duplicate = entry.Key;
@@ -1355,7 +1381,7 @@ namespace SuperAgentLinkTray
                     var saved = entry.Value as Dictionary<string, object>;
                     object directory, agent;
                     if (saved != null && saved.TryGetValue("directory", out directory) && saved.TryGetValue("agent", out agent)
-                        && string.Equals(directory as string, folder.SelectedPath, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(directory as string, selected, StringComparison.OrdinalIgnoreCase)
                         && Equals(agent, client["agent"]))
                     {
                         projectId = entry.Key;
@@ -1364,7 +1390,7 @@ namespace SuperAgentLinkTray
                     }
                 }
                 if (project == null) project = new Dictionary<string, object>();
-                project["directory"] = folder.SelectedPath;
+                project["directory"] = selected;
                 project["agent"] = client["agent"];
                 project["executable"] = client["executable"];
                 projects[projectId ?? Guid.NewGuid().ToString()] = project;
@@ -1375,6 +1401,28 @@ namespace SuperAgentLinkTray
                 else File.Move(temporary, configPath);
                 return true;
             }
+        }
+
+        /**
+         * The employees' default workspace: "workspace" under Link's workspace root (the configured one, else SuperAgent in
+         * the person's home folder). Groups' folders sit beside it, under "groups".
+         */
+        private string DefaultWorkspaceFolder()
+        {
+            string root = null;
+            try
+            {
+                var configPath = Path.Combine(_dataDir, "link-runtime.json");
+                if (File.Exists(configPath))
+                {
+                    var config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(configPath));
+                    object value;
+                    if (config != null && config.TryGetValue("workspaceRoot", out value) && value is string && Path.IsPathRooted((string)value)) root = (string)value;
+                }
+            }
+            catch (Exception ex) { Log("Could not read the workspace root: " + ex.Message); }
+            if (root == null) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "SuperAgent");
+            return Path.Combine(root, "workspace");
         }
 
         private static bool IsUserProfileRoot(string path)
