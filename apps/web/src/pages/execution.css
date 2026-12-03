@@ -595,7 +595,6 @@
 .room .exec-message .room-tag { font-size: 11px; }
 .room .exec-message .room-task-ref-meta, .room .exec-message .room-task-ref-who { font-size: 12px; }
 .room .room-composer-bar > span { font-size: 12px; }
-@media (max-width: 560px) { .room .room-composer-bar { flex-wrap: wrap; } }
 .room .exec-task .room-task-code, .room .exec-task .room-task-state { font-size: 12px; }
 .room .room-task-group.is-done .outcome-message-card { font-size: 13px; }
 
@@ -821,5 +820,34 @@
 @media (min-width: 801px) {
   .room-list-owner { display: block; margin-left: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+/* ---- Phone room bar and composer (T-23). Only below 801px: the desktop one-row bar above is untouched. ---- */
+@media (max-width: 800px) {
+  /* Row 1: the group's name and purpose on the left (each one line, cut with … if long), Workflows on the right.
+     Row 2: the filter chips in one sideways-scrolling line. Row 3: search. Nothing can push past the bar's edges. */
+  .room .page-head.room-head { flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); padding-top: var(--space-xs); min-width: 0; }
+  .room .room-head .room-title-row { flex: 1 1 0; min-width: 0; max-width: none; gap: var(--space-xs); }
+  .room .room-head .room-title { flex: 0 1 auto; min-width: 0; }
+  .room .room-head .room-title-name { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+  .room .room-head .room-title-purpose { font-size: 12px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+  .room .room-head .room-group-settings { flex: none; width: 30px; height: 30px; min-height: 0; }
+  .room .room-head .page-head-actions { flex: none; width: auto; margin-left: 0; flex-wrap: nowrap; gap: var(--space-xs); }
+  .room .room-head .page-head-actions .btn { min-height: 32px; padding: 0 10px; white-space: nowrap; }
+  .room .room-head .room-faces { margin-right: 0; }
+  /* Filters take their own full line; the chips wrap as whole chips and the search fills the last line. */
+  .room .room-head .room-filters { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .room .room-head .room-filters .room-search { flex: 1 1 100%; }
+
+  /* Composer: File, @ Mention and Send stay on one line with their words whole. The Enter / Shift+Enter hint is a
+     keyboard tip, so on a phone it is hidden rather than squeezed into two lines. */
+  .room .room-composer-bar { flex-wrap: nowrap; }
+  .room .room-composer-bar > span { display: none; }
+  .room .room-composer-bar > button { flex: none; white-space: nowrap; }
+  .room .room-composer-bar > .room-send { margin-left: auto; }
+}
+@media (max-width: 560px) {
+  /* The member faces are also in the Members tab; on a phone the group name needs the room more. */
+  .room .room-head .room-faces { display: none; }
+}
+
 /* My messages: a quieter gold tint so the task card inside reads first. */
 .room .exec-message[data-mine="yes"] { background: color-mix(in srgb, var(--color-accent) 5%, var(--color-paper-2)); border-color: color-mix(in srgb, var(--color-accent) 18%, var(--color-soft-rule)); }
