@@ -1036,7 +1036,7 @@ export class CommandRoom {
       if (small) return noTask(small);
       if (asksAvailability(body)) return noTask(this.availability(author, input.roomId));
       if (understood && 'answer' in understood && understood.answer.trim()) return noTask(understood.answer.trim());
-      if (isExternalAction(body)) return noTask('这是对外动作。请先补充具体对象（收件人或单号）、内容和依据，再 @数字员工，我才会建任务。');
+      if (isExternalAction(body)) return noTask('这是付款类动作。请先补充具体对象（收款方或单号）、金额和依据，再 @数字员工，我才会建任务。');
       const names = this.roster(author, input.roomId).filter((item) => item.status !== 'paused').slice(0, 3).map((item) => `@${item.name}`);
       return noTask(names.length
         ? `我还没读懂要交给谁。要派活请点名一位数字员工，例如 ${names.join('、')}，再说要做的事。`
@@ -1059,7 +1059,7 @@ export class CommandRoom {
     const chatSmallTalk = this.isDirect(input.roomId) && !original && !this.namesEmployee(input.body, input.roomId) ? smallTalkReply(work) : null;
     if (chatSmallTalk) return noTask(chatSmallTalk);
     if (!input.systemWork && needsParameters(work)) {
-      return noTask('这是对外动作。请先补充具体对象（收件人或单号）、内容和依据，我再交给数字员工。');
+      return noTask('这是付款类动作。请先补充具体对象（收款方或单号）、金额和依据，我再交给数字员工。');
     }
 
     const brief = routed && understood && 'brief' in understood ? cleanBrief({ explanation: understood.brief ?? null, knowledge: [] }) : null;
@@ -1109,7 +1109,7 @@ export class CommandRoom {
     if (!picks.length) return null;
     if (this.outsideProject(input, null)) return noTask('这超出了你的项目范围，我不会创建这个任务。');
     const doable = picks.filter((item) => input.systemWork || !needsParameters(item.work));
-    if (!doable.length) return noTask('这是对外动作。请先补充具体对象（收件人或单号）、内容和依据，我再交给数字员工。');
+    if (!doable.length) return noTask('这是付款类动作。请先补充具体对象（收款方或单号）、金额和依据，我再交给数字员工。');
     const tasks = doable.map((item, index) =>
       this.makeTask(message, input, item.employee, item.work, cleanBrief({ explanation: item.brief ?? null, knowledge: [] }), null, index));
     message.taskIds = tasks.map((task) => task.id);
@@ -1462,7 +1462,7 @@ export class CommandRoom {
         if (task.hold) remind(30, `${code}「${shortTitle(task.title)}」在等企业负责人授权工具 ${task.hold.toolId}，授权后我会让 @${name} 继续。`);
         // An outward action is never sent to a computer from the room. Say so instead of leaving it "in progress"
         // with nothing happening (T-450 sat there silently, its employee shown as queued).
-        else if (task.status === 'assigned') remind(10, `${code}「${shortTitle(task.title)}」被判定为对外动作（发送、付款、下单等），按规则不会派给 @${name} 的电脑执行，所以一直没有开始。如果它其实不需要对外动作，请在任务上取消，再重新交办，说明里不要包含发送、付款、下单等要求。`);
+        else if (task.status === 'assigned') remind(10, `${code}「${shortTitle(task.title)}」被判定为付款类动作（付款、支付、转账、汇款），按规则要先批准，不会直接派给 @${name} 的电脑执行，所以一直没有开始。到「待我处理」批准；如果它其实不需要付款，请在任务上取消，再重新交办，说明里不要包含付款要求。`);
         continue;
       }
       if (task.status === 'waiting' && task.waitingReason === WAITING_CONNECTION) {

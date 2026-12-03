@@ -186,7 +186,7 @@ test('a new room has no tasks; greetings, questions and discussion only get a re
   await expect(stream(page).locator('[data-kind="reply"]').last()).toContainText(sales.name);
   await say(page, '我们希望把售后做得更好');
   await expect(stream(page)).toContainText('我还没读懂要交给谁');
-  await say(page, '请发送邮件给客户'); // an outward action with nobody named: ask first
+  await say(page, '请给供应商付款'); // a payment with nobody named: ask first
   await expect(stream(page)).toContainText('请先补充具体对象');
   await expect(taskCards(page)).toHaveCount(0);
   expect(await tasksOf(page, OWNER)).toEqual([]);
@@ -808,9 +808,10 @@ test('the conversation pane is wider than the task board at 1440 and 1024; the b
     }
     expect(boardBox!.width).toBeGreaterThanOrEqual(320);
     expect(boardBox!.width).toBeLessThanOrEqual(360);
-    // The composer starts at two lines so the conversation keeps the height, and grows with the draft.
+    // The composer starts at one line so the conversation keeps the height (#285), and grows with the draft.
     const empty = await draft(page).evaluate((el) => el.getBoundingClientRect().height);
-    expect(empty).toBeGreaterThanOrEqual(48);
+    expect(empty).toBeGreaterThanOrEqual(32);
+    expect(empty).toBeLessThan(48);
     await draft(page).fill(['一', '二', '三', '四', '五'].join('\n'));
     expect(await draft(page).evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(empty + 40);
     await draft(page).fill('');
