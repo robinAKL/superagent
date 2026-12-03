@@ -318,7 +318,7 @@
 .room-pending-file small { color: var(--color-muted); white-space: nowrap; }
 .room-pending-file button { display: grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
 .room-pending-file button:hover { background: var(--color-paper-3); }
-.room .room-side-tabs { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-start; gap: var(--space-2xs); }
+.room .room-side-tabs { display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-end; justify-content: flex-start; gap: var(--space-2xs); }
 .room-side-tabs > button { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--color-muted); padding: 0 var(--space-xs) 4px; cursor: pointer; font: inherit; }
 .room-side-tabs > button h2 { margin: 0; color: inherit; }
 .room-side-tabs > button[aria-selected='true'] { color: var(--color-ink); border-bottom-color: var(--color-accent); }
