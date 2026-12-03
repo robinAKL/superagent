@@ -7,7 +7,6 @@ import { CommandWorkflowPanel } from './CommandWorkflowPanel';
 import { WorkerApprovals } from './WorkerApprovals';
 import { Icon } from '../components/Icon';
 import { RichText } from '../components/RichText';
-import { GettingStarted } from '../components/GettingStarted';
 import { McpSignIn } from './McpSignIn';
 import { RoomKnowledge } from './RoomKnowledge';
 import { RoomTimeline } from './RoomTimeline';
@@ -665,7 +664,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   const scroller = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
   const input = useRef<HTMLTextAreaElement | null>(null);
-  // The composer starts at two lines and grows with the draft up to a third of the screen.
+  // The composer starts at one line and grows with the draft up to a third of the screen.
   useLayoutEffect(() => {
     const el = input.current;
     if (!el) return;
@@ -1153,10 +1152,17 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
 
   return (
     <section className="exec-room room" aria-label={t('Agent Room 指挥室')} data-view={viewer ? (viewer.owner ? 'owner' : 'employee') : 'loading'}>
-      {/* One line of header: the conversation gets the height. Workflows open as a sheet over the page. */}
       <div className="page-head room-head">
         {switcher}
-        {/* The conversation's filters sit on the title row, so the conversation keeps that height. */}
+        <div className="page-head-actions room-head-actions">
+          <span className="room-faces" aria-label={`${t('成员')} ${employees.length + 1}`}>
+            <span className="room-face is-agent" aria-hidden="true">SA</span>
+            {/* Decorative: the initial is drawn by CSS from data-initials, so a name never reads as page text. */}
+            {employees.slice(0, 4).map((employee) => <span key={employee.id} className="room-face" aria-hidden="true" data-initials={initials(employee.name)} />)}
+          </span>
+          {viewer?.owner ? <button type="button" className="btn" aria-expanded={flowsOpen} aria-controls="room-flows" onClick={() => setFlowsOpen((open) => !open)}><Icon name="flow" /><span>{t('业务流程')}</span></button> : null}
+          {viewer ? <button type="button" className="btn primary" onClick={() => { startWith('@'); setMentionOpen(true); }}>{t('+ 新任务')}</button> : null}
+        </div>
         {messages.length > 0 ? (
           <div className="room-filters" role="toolbar" aria-label={t('筛选对话')}>
             {([['all', '全部'], ['tasks', '任务消息'], ['reports', '交付'], ['progress', '进度'], ['mine', '我发的']] as const).map(([key, label]) => (
@@ -1173,18 +1179,8 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
             </label>
           </div>
         ) : null}
-        <div className="page-head-actions room-head-actions">
-          <span className="room-faces" aria-label={`${t('成员')} ${employees.length + 1}`}>
-            <span className="room-face is-agent" aria-hidden="true">SA</span>
-            {/* Decorative: the initial is drawn by CSS from data-initials, so a name never reads as page text. */}
-            {employees.slice(0, 4).map((employee) => <span key={employee.id} className="room-face" aria-hidden="true" data-initials={initials(employee.name)} />)}
-          </span>
-          {viewer?.owner ? <button type="button" className="btn" aria-expanded={flowsOpen} aria-controls="room-flows" onClick={() => setFlowsOpen((open) => !open)}><Icon name="flow" /><span>{t('业务流程')}</span></button> : null}
-          {viewer ? <button type="button" className="btn primary" onClick={() => { startWith('@'); setMentionOpen(true); }}>{t('+ 新任务')}</button> : null}
-        </div>
       </div>
       {viewer?.owner ? <>
-        <GettingStarted compact />
         {/* A connection on an employee's computer that needs signing in: one click opens it there, steps follow. */}
         <McpSignIn />
         {flowsOpen ? (
@@ -1290,6 +1286,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
               <PendingFiles files={pendingFiles} onRemove={removePendingFile} />
               <textarea
                 id="room-draft"
+                rows={1}
                 ref={input}
                 value={draft}
                 disabled={!viewer}
@@ -1445,7 +1442,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                         <button type="button" className="outcome-message-card" data-outcome="summary-message" data-task={task.id} data-status={task.status}
                           aria-current={openTaskId === task.id ? 'true' : undefined}
                           onClick={() => { if (task.messageId) jumpTo(task.messageId); setOpenTaskId(task.id); }}>
-                          <Icon name="check" size={14} /><span className="sr-only">{taskStatusLabel(task, lang)}</span><span>{taskCode(task)}</span> {task.title}
+                          <Icon name="check" size={14} /><span className="sr-only">{taskStatusLabel(task, lang)}</span><span>{taskCode(task)}</span> <span className="room-done-title">{task.title}</span>
                         </button>
                       </li>
                     ))}

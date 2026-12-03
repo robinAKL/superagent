@@ -15,20 +15,18 @@ const HREF: Record<StepId, string> = {
 
 const TEXT = {
   en: {
-    title: 'Getting started: {n} of 6 done', hide: 'Hide', show: 'Show the steps',
+    title: 'Setup checklist ({n}/{total})',
     model: 'Connect a model', company: 'Describe the company and its boundaries', knowledge: 'Add materials to the knowledge base',
     link: 'Install Link on a computer and sign in', employee: 'Create a digital employee on that computer', result: 'Get the first result back',
-    go: 'Go', done: 'Done', resultHint: 'Mention an employee below and ask for a piece of work.', next: 'Next: {step}',
+    go: 'Go', done: 'Done', resultHint: 'Mention a digital employee in the command room to assign a task.',
   },
   zh: {
-    title: '开始使用：已完成 {n} / 6 步', hide: '收起', show: '展开步骤',
+    title: '配置清单（{n}/{total}）',
     model: '连接模型', company: '填写企业信息与工作边界', knowledge: '往知识库添加资料',
     link: '在电脑上安装 Link 并登录', employee: '在这台电脑上创建数字员工', result: '收到第一份结果',
-    go: '去完成', done: '已完成', resultHint: '在下方 @ 一名员工，交给它一件事。', next: '下一步：{step}',
+    go: '去完成', done: '已完成', resultHint: '在指挥室 @ 一名数字员工，给它分配任务。',
   },
 };
-
-const HIDDEN_KEY = 'superagent.gettingStarted.folded';
 
 async function json<T>(path: string): Promise<T | null> {
   try {
@@ -58,16 +56,9 @@ export async function readSetupState(): Promise<Record<StepId, boolean> | null> 
   };
 }
 
-/**
- * `compact` (the command room): one slim line with the next step until the person opens the list, so the conversation
- * keeps the window's height. A choice the person made (open or folded) is remembered either way.
- */
-export function GettingStarted({ compact = false }: { compact?: boolean } = {}) {
+export function GettingStarted() {
   const t = useT(TEXT);
   const [state, setState] = useState<Record<StepId, boolean> | null>(null);
-  const [folded, setFolded] = useState(() => {
-    try { const saved = localStorage.getItem(HIDDEN_KEY); return saved === null ? compact : saved === '1'; } catch { return compact; }
-  });
   useEffect(() => {
     let stop = false;
     void readSetupState().then(next => { if (!stop) setState(next); });
@@ -77,28 +68,15 @@ export function GettingStarted({ compact = false }: { compact?: boolean } = {}) 
   const done = ORDER.filter(step => state[step]).length;
   if (done === ORDER.length) return null;
   const next = ORDER.find(step => !state[step])!;
-  const fold = (value: boolean) => {
-    setFolded(value);
-    try { localStorage.setItem(HIDDEN_KEY, value ? '1' : '0'); } catch { /* not remembered */ }
-  };
-  return <section className={`getting-started${compact ? ' is-compact' : ''}`} aria-labelledby="getting-started-title">
-    <div className="getting-started-head">
-      <h2 id="getting-started-title">{t('title', { n: done })}</h2>
-      {folded && compact ? <span className="getting-started-next">
-        {t('next', { step: t(next) })}
-        {next === 'result' ? null : <a className="getting-started-link" href={HREF[next]}>{t('go')}</a>}
-      </span> : null}
-      <button type="button" className="btn quiet small" aria-expanded={!folded} aria-controls="getting-started-steps" onClick={() => fold(!folded)}>
-        {t(folded ? 'show' : 'hide')}
-      </button>
-    </div>
-    {folded ? null : <ol id="getting-started-steps" className="getting-started-steps">
+  return <details className="getting-started">
+    <summary>{t('title', { n: done, total: ORDER.length })}</summary>
+    <ol className="getting-started-steps">
       {ORDER.map(step => <li key={step} data-step={step} data-done={state[step] ? 'yes' : undefined} aria-current={step === next ? 'step' : undefined}>
         <span className="getting-started-name">{t(step)}</span>
         {state[step] ? <span className="status is-good">{t('done')}</span>
-          : step === next ? (step === 'result' ? <span className="helper">{t('resultHint')}</span> : <a className="btn small" href={HREF[step]}>{t('go')}</a>)
+          : step === next ? (step === 'result' ? <a className="getting-started-link" href={HREF.result}>{t('resultHint')}</a> : <a className="btn small" href={HREF[step]}>{t('go')}</a>)
           : <a className="getting-started-link" href={HREF[step]}>{t('go')}</a>}
       </li>)}
-    </ol>}
-  </section>;
+    </ol>
+  </details>;
 }

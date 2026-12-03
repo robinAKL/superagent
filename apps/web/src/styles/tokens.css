@@ -1,19 +1,19 @@
-/* Hallmark · checked: 2026-11-23 · genre: modern-minimal (inferred) · scope: app · brand kept: INNOPRO dark paper, gold accent, DM Sans
- * floor: tokens for every colour, overflow-x clip, instant focus, reduced motion · structural: see the Super Agent UX plan
- * built: the project · redesign: full (app screens, stepwise) · v2.0.0 */
-/* Design tokens reused from the accepted v12 prototype (innopro-proposal/ui-system.css). */
+/* Hallmark · genre: modern-minimal · scope: app · brand: INNOPRO · redesign: restyle */
+/* Layered charcoal surfaces, champagne text and gold for active controls. */
 :root {
-  --color-paper: #101214;
-  --color-paper-2: #171a1e;
-  --color-paper-3: #1f2329;
-  --color-well: #252a31;
-  --color-ink: #edf0f3;
-  --color-muted: #adb5c0;
-  --color-subtle: #9aa4b1;
-  --color-rule: #343a43;
-  --color-soft-rule: #2a3038;
+  color-scheme: dark;
+  --color-paper: #202124;
+  --color-paper-2: #27282c;
+  --color-paper-3: #2e3034;
+  --color-well: #36373c;
+  --color-ink: #f2eee6;
+  --color-muted: #c2bcb1;
+  --color-subtle: #aea89e;
+  --color-rule: #525156;
+  --color-soft-rule: #3c3d42;
   --color-accent: #d6b574;
-  --color-accent-ink: #151310;
+  --color-accent-ink: #24201a;
+  --color-accent-hover: #e3c489;
   --color-focus: #e9cb92;
   --color-success: #8bc5a0;
   --color-warning: #e2bd78;
@@ -25,9 +25,9 @@
   --color-danger-fill-hover: rgba(153, 27, 27, 0.55);
   --color-danger-ink: #fecaca;
   /* Overlays and elevation on the dark paper. */
-  --color-backdrop: rgba(5, 6, 8, 0.65);
-  --color-shadow: rgba(5, 6, 8, 0.35);
-  --color-shadow-soft: rgba(5, 6, 8, 0.13);
+  --color-backdrop: rgba(19, 19, 22, 0.65);
+  --color-shadow: rgba(19, 19, 22, 0.35);
+  --color-shadow-soft: rgba(19, 19, 22, 0.13);
   /* Entity types in the ontology and SOP graphs: one hue per type. */
   --color-type-tool: #8fb4d9;
   --color-type-employee: #c9a2e0;
