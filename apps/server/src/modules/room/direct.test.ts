@@ -60,7 +60,7 @@ it('what the person says in a chat goes to its employee as if it were @mentioned
   assert.equal(post(room, chat.id, me, '@销售员工 整理询价', 'd-4').task?.employeeId, 'emp-dev');
 });
 
-it('a chat is the person\'s own; whoever answers for the employee sees the work given to it', () => {
+it('a chat is between the person and the one the employee stands for; nobody else reads it', () => {
   const room = new CommandRoom(employees);
   const chat = room.openDirect(me, 'emp-sales');
   const task = post(room, chat.id, me, '整理本周询价', 'p-1').task!;
@@ -69,18 +69,47 @@ it('a chat is the person\'s own; whoever answers for the employee sees the work 
   const report = room.updateFromWorker(task.id, 't', '询价已整理好', 'worker-1', true, () => true);
 
   // The person reads all of it.
-  assert.deepEqual(room.eventsAfter(chat.id, 0, me).map((message) => message.id).includes(report.id), true);
-  assert.ok(room.eventsAfter(chat.id, 0, me).some((message) => message.id === smallTalk.message.id));
-  // The employee's person sees the task and its report, not the small talk.
+  assert.ok(room.eventsAfter(chat.id, 0, me).some((message) => message.id === report.id));
+  // Talking to a digital employee is talking to the person it stands for: they read all of it too.
   assert.ok(room.canSee(chat.id, sales));
   const theirs = room.eventsAfter(chat.id, 0, sales).map((message) => message.id);
-  assert.ok(theirs.includes(task.messageId) && theirs.includes(report.id));
-  assert.ok(!theirs.includes(smallTalk.message.id));
+  assert.ok(theirs.includes(task.messageId) && theirs.includes(report.id) && theirs.includes(smallTalk.message.id));
   // Nobody else, not even an owner of the company, reads the chat.
   assert.equal(room.canSee(chat.id, dev), false);
   assert.equal(room.canSee(chat.id, owner), false);
   assert.deepEqual(room.eventsAfter(chat.id, 0, owner), []);
   assert.equal(room.lastMessage(chat.id, me)?.preview, '询价已整理好');
+});
+
+it('the person an employee stands for sees chats started with it, with what is new, and answers as themselves', () => {
+  const room = new CommandRoom(employees);
+  const chat = room.openDirect(me, 'emp-sales');
+  assert.deepEqual(room.incomingChats(sales).map((item) => item.id), [chat.id]);
+  assert.deepEqual(room.incomingChats(me), []);
+  assert.deepEqual(room.incomingChats(dev), []);
+  // Their own chat with their own employee is not "incoming".
+  room.openDirect(sales, 'emp-sales');
+  assert.equal(room.incomingChats(sales).length, 1);
+
+  const asked = post(room, chat.id, me, '整理本周询价', 'i-1');
+  // What the other person wrote is new for the employee's person, not for the writer.
+  assert.deepEqual(room.othersSeqs(chat.id, sales), [asked.message.seq]);
+  assert.deepEqual(room.othersSeqs(chat.id, me), []);
+  assert.deepEqual(room.othersSeqs(chat.id, dev), []);
+  // Super Agent's notes are not someone talking to you: not counted, not the preview.
+  const hello = post(room, chat.id, me, '你好', 'i-0');
+  assert.ok(hello.reply);
+  assert.deepEqual(room.othersSeqs(chat.id, sales), [asked.message.seq, hello.message.seq]);
+  assert.equal(room.lastMessage(chat.id, sales, true)?.preview, '你好');
+
+  // The person answers in the chat as themselves: no task for their own employee, no Super Agent reply.
+  const answer = post(room, chat.id, sales, '收到，我下午看一下报价', 'i-2');
+  assert.equal(answer.task, null);
+  assert.equal(answer.reply, null);
+  assert.ok(room.isOwnerReply(chat.id, 'user-sales'));
+  assert.equal(room.isOwnerReply(chat.id, 'user-me'), false);
+  assert.deepEqual(room.othersSeqs(chat.id, me), [answer.message.seq]);
+  assert.equal(room.listTasks(sales, chat.id).length, 1);
 });
 
 beforeEach(() => {
@@ -114,7 +143,16 @@ it('chats over HTTP: list every employee, open a chat, talk, and keep others out
   expect(sent.json().task).toMatchObject({ employeeId: 'emp-sales', title: '整理本周询价', roomId: chat.id });
 
   const after = (await app.inject({ method: 'GET', url: '/api/v1/room/direct', headers: ME })).json();
-  expect(after.chats[0]).toMatchObject({ roomId: chat.id, last: { preview: '整理本周询价' } });
+  expect(after.chats[0]).toMatchObject({ roomId: chat.id, last: { preview: '整理本周询价' }, others: [] });
+  // The person emp-sales stands for sees the chat come in, with the message as new.
+  const SALES = { 'x-user-id': 'user-sales', 'x-roles': 'employee' };
+  const incoming = (await app.inject({ method: 'GET', url: '/api/v1/room/direct', headers: SALES })).json().incoming;
+  expect(incoming).toEqual([expect.objectContaining({ roomId: chat.id, fromUserId: 'user-me', employee: expect.objectContaining({ id: 'emp-sales' }), others: [sent.json().message.seq] })]);
+  // They answer as themselves: kept as said, no task, no Super Agent reply.
+  const answer = await app.inject({ method: 'POST', url: '/api/v1/room/messages', headers: SALES, payload: { roomId: chat.id, body: '收到，我来看', clientMessageId: 'h-3' } });
+  expect(answer.statusCode).toBe(200);
+  expect(answer.json()).toMatchObject({ task: null, reply: null });
+  expect((await app.inject({ method: 'GET', url: '/api/v1/room/direct', headers: ME })).json().chats[0].others).toEqual([answer.json().message.seq]);
   // The group list does not carry chats.
   expect((await app.inject({ method: 'GET', url: '/api/v1/room/rooms', headers: ME })).json().rooms.map((room: { id: string }) => room.id)).toEqual(['room-1']);
   expect((await app.inject({ method: 'GET', url: `/api/v1/room/rooms/${chat.id}`, headers: ME })).json().room.direct).toEqual({ employeeId: 'emp-sales' });

@@ -435,6 +435,16 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     await flushRoom();
     return posted;
   }
+  // The person a digital employee stands for, answering in someone's chat with it: their words, nothing to read.
+  if (room.isOwnerReply(body.roomId, viewer.userId)) {
+    const posted = room.post({
+      roomId: body.roomId, tenantId, authorUserId: viewer.userId, authorRoles: viewer.roles, authorProjectScopes: viewer.projectScopes,
+      body: body.body, clientMessageId: body.clientMessageId, attachments,
+    });
+    if (!posted.duplicate && attachments.length) await documentStore().attach(tenantId, attachments.map((file) => file.id), posted.message.id);
+    await flushRoom();
+    return posted;
+  }
   // A question about a numbered task is answered from the task, not read by the model.
   const roomId = body.roomId;
   const names = (text: string) => room.namesEmployee(text, roomId);
@@ -852,8 +862,22 @@ function registerRoomRoutes(app: import('fastify').FastifyInstance): void {
           employee: { id: employee.id, name: employee.name, duty: employee.duty ?? '', status: employee.status, ownerUserId: employee.ownerUserId },
           roomId: chat?.id ?? null,
           last: chat ? room.lastMessage(chat.id, viewer) : null,
+          // The page counts what is newer than it last showed (its own seen mark), as for groups.
+          others: chat ? room.othersSeqs(chat.id, viewer) : [],
         };
       }),
+      // Chats other people started with a digital employee this person stands for: someone is talking to them.
+      incoming: room.incomingChats(viewer).map((chat) => {
+        const employee = room.roomEmployees(chat.id)[0];
+        return {
+          roomId: chat.id,
+          fromUserId: chat.createdByUserId,
+          employee: employee ? { id: employee.id, name: employee.name, duty: employee.duty ?? '', status: employee.status, ownerUserId: employee.ownerUserId } : null,
+          // What someone said there (Super Agent's notes left out): the notice shows their words.
+          last: room.lastMessage(chat.id, viewer, true),
+          others: room.othersSeqs(chat.id, viewer),
+        };
+      }).filter((chat) => chat.employee !== null),
     };
   });
 
