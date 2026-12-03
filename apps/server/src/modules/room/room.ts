@@ -917,12 +917,7 @@ export class CommandRoom {
 
     // Work Super Agent started itself names the employee in its note ("交给 @员工") but carries the work separately:
     // the work it carries is the task, never the note.
-    // A message that @mentions an employee is still read by Super Agent when it can: "@开发 你在吗" or "@开发 你觉得呢" is
-    // talk, not work. Its reply stands; its task goes to the employee the message named.
-    const heard = mentions.length && !original && !input.systemWork ? input.understood ?? null : null;
-    if (heard && 'answer' in heard && heard.answer.trim()) return noTask(heard.answer.trim());
-    const understood = (input.systemWork && !original) || (!mentions.length && !original) ? input.understood ?? null
-      : heard && 'employeeId' in heard && mentions.some((item) => item.id === heard.employeeId) ? heard : null;
+    const understood = (input.systemWork && !original) || (!mentions.length && !original) ? input.understood ?? null : null;
     const routed = understood && 'employeeId' in understood
       ? this.roster(author, input.roomId).find((item) => item.id === understood.employeeId) ?? null
       : null;
@@ -1856,12 +1851,7 @@ export class CommandRoom {
 状态：${state}；负责：@${employee}。${OPEN.has(task.status) ? this.nextStep(task) : ''}${summary}`;
   }
 
-  /** The ids of the digital employees a message @mentions, in order. */
-  mentionedEmployees(body: string, roomId?: string): string[] {
-    return this.resolveMentions(body, roomId).mentions.map((employee) => employee.id);
-  }
-
-  /** Whether a message names a digital employee with @. */
+  /** Whether a message names a digital employee with @, so the room can skip reading it with the model. */
   namesEmployee(body: string, roomId?: string): boolean {
     return this.resolveMentions(body, roomId).mentions.length > 0;
   }
