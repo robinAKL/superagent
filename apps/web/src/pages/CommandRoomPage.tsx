@@ -11,7 +11,7 @@ import { GettingStarted } from '../components/GettingStarted';
 import { McpSignIn } from './McpSignIn';
 import { RoomKnowledge } from './RoomKnowledge';
 import { RoomTimeline } from './RoomTimeline';
-import { chooseRoom, DEFAULT_ROOM_ID, markSeen, presenceLabel, rememberedRoom, rememberRoom, RoomGroupSheet, RoomList, roomLabel, standsFor, type DirectChat, type RoomGroup } from './RoomGroups';
+import { chooseRoom, DEFAULT_ROOM_ID, markSeen, presenceLabel, type IncomingChat, rememberedRoom, rememberRoom, RoomGroupSheet, RoomList, roomLabel, standsFor, type DirectChat, type RoomGroup } from './RoomGroups';
 import { memberLabel } from './EmployeeOwner';
 import { api } from '../api';
 import {
@@ -489,22 +489,26 @@ export function CommandRoomPage() {
   const [viewerId, setViewerId] = useState<string | null>(null);
   /** Every digital employee, with this person's one-to-one chat with it once there is one. */
   const [chats, setChats] = useState<DirectChat[]>([]);
+  /** Chats other people started with a digital employee this person stands for. */
+  const [incoming, setIncoming] = useState<IncomingChat[]>([]);
   /** The company's people by id, to say whom each digital employee stands for. */
   const [owners, setOwners] = useState<ReadonlyMap<string, string>>(new Map());
 
   const loadRooms = useCallback(async (select?: string) => {
     const [res, direct] = await Promise.all([
       api<{ rooms?: RoomGroup[]; canCreate?: boolean }>('/api/v1/room/rooms').catch(() => null),
-      api<{ chats?: DirectChat[] }>('/api/v1/room/direct').catch(() => null),
+      api<{ chats?: DirectChat[]; incoming?: IncomingChat[] }>('/api/v1/room/direct').catch(() => null),
     ]);
     if (!res || res.status >= 300 || !res.body.rooms) return;
     const list = res.body.rooms;
     const people = direct && direct.status < 300 && Array.isArray(direct.body.chats) ? direct.body.chats : [];
     setRooms(list);
+    const asking = direct && direct.status < 300 && Array.isArray(direct.body.incoming) ? direct.body.incoming : [];
     setChats(people);
+    setIncoming(asking);
     setCanCreate(res.body.canCreate === true);
     // A chat can be the open conversation too.
-    const open = [...list, ...people.filter((chat) => chat.roomId).map((chat) => ({ id: chat.roomId! }))];
+    const open = [...list, ...people.filter((chat) => chat.roomId).map((chat) => ({ id: chat.roomId! })), ...asking.map((chat) => ({ id: chat.roomId }))];
     setCurrent((previous) => chooseRoom(open, select ?? previous));
   }, []);
 
@@ -519,7 +523,8 @@ export function CommandRoomPage() {
   // an employee handed over).
   const askedOwners = useRef(new Set<string>());
   useEffect(() => {
-    const unknown = chats.map((item) => item.employee.ownerUserId).filter((id) => id && !owners.has(id) && !askedOwners.current.has(id));
+    const unknown = [...chats.map((item) => item.employee.ownerUserId), ...incoming.map((item) => item.fromUserId)]
+      .filter((id) => id && !owners.has(id) && !askedOwners.current.has(id));
     if (!unknown.length) return;
     for (const id of unknown) askedOwners.current.add(id);
     // Not cancelled when the list refreshes meanwhile: the answer is still the newest directory.
@@ -527,7 +532,7 @@ export function CommandRoomPage() {
       if (res.status >= 300 || !Array.isArray(res.body.members)) return;
       setOwners(new Map(res.body.members.map((member) => [member.userId, memberLabel(member)])));
     }, () => undefined);
-  }, [chats, owners]);
+  }, [chats, incoming, owners]);
   useEffect(() => { if (rooms.length) rememberRoom(current); }, [current, rooms.length]);
   // The list keeps up with the other groups' conversations (previews and unread dots), as a chat app does.
   useEffect(() => {
@@ -537,6 +542,8 @@ export function CommandRoomPage() {
 
   const room = rooms.find((item) => item.id === current) ?? null;
   const chat = room ? null : chats.find((item) => item.roomId === current) ?? null;
+  const asked = room || chat ? null : incoming.find((item) => item.roomId === current) ?? null;
+  const askedBy = asked ? owners.get(asked.fromUserId) ?? asked.fromUserId : '';
   // The open group's name on the conversation's title row, with its settings for whoever manages it. A chat shows the
   // digital employee, the person it stands for, and whether it is online.
   const title = chat ? (
@@ -550,6 +557,14 @@ export function CommandRoomPage() {
         <small className="room-title-purpose">
           {standsFor(chat, owners, viewerId, lang)} · {presenceLabel(chat.employee.status, lang)}{chat.employee.duty ? ` · ${chat.employee.duty}` : ''}
         </small>
+      </h2>
+    </div>
+  ) : asked ? (
+    <div className="room-title-row room-title-direct" data-room={current} data-incoming-chat={asked.roomId}>
+      <span className="room-list-avatar is-person" aria-hidden="true">{[...askedBy.trim()][0] ?? '?'}</span>
+      <h2 className="room-title">
+        <span className="room-title-name">{askedBy}</span>
+        <small className="room-title-purpose">{(lang === 'en' ? 'Talking to your digital employee {employee}. You answer as yourself.' : '在和你的数字员工 {employee} 私聊。你在这里回复，是你本人在说话。').replace('{employee}', asked.employee.name)}</small>
       </h2>
     </div>
   ) : room ? (
@@ -566,10 +581,10 @@ export function CommandRoomPage() {
     </div>
   ) : null;
   return <div className="room-shell">
-    <RoomList rooms={rooms} chats={chats} owners={owners} viewerId={viewerId} current={current} canCreate={canCreate} lang={lang}
+    <RoomList rooms={rooms} chats={chats} incoming={incoming} owners={owners} viewerId={viewerId} current={current} canCreate={canCreate} lang={lang}
       onSelect={(roomId) => setCurrent(roomId)} onOpenChat={(employeeId) => void openChat(employeeId)} onCreate={() => setSheet('create')} />
     <RoomConversation key={current} roomId={current} switcher={title} onViewer={setViewerId}
-      direct={chat ? { name: chat.employee.name, owner: standsFor(chat, owners, viewerId, lang) } : null} />
+      direct={chat ? { name: chat.employee.name, owner: standsFor(chat, owners, viewerId, lang) } : asked ? { name: asked.employee.name, owner: '', from: askedBy } : null} />
     {sheet ? (
       <RoomGroupSheet room={sheet === 'edit' ? room : null} viewerId={viewerId} lang={lang} onClose={() => setSheet(null)}
         onSaved={(saved) => { setSheet(null); void loadRooms(saved.id); }}
@@ -583,7 +598,9 @@ export function CommandRoomPage() {
  * to that employee without an @, and its replies and reports come back the same way they do in a group.
  */
 function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
-  roomId: string; switcher: ReactNode; onViewer?: (userId: string | null) => void; direct?: { name: string; owner: string } | null;
+  roomId: string; switcher: ReactNode; onViewer?: (userId: string | null) => void;
+  /** A chat with a digital employee; `from` is set when someone else started it with one this person stands for. */
+  direct?: { name: string; owner: string; from?: string } | null;
 }) {
   const [roster, setRoster] = useState<Roster | null>(null);
   const [offline, setOffline] = useState(false);
@@ -1195,8 +1212,10 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
               roster && viewer && direct ? (
                 <div className="room-welcome" data-direct-welcome>
                   <span className="room-avatar room-avatar-lg" aria-hidden="true">{initials(direct.name)}</span>
-                  <h3>{t('和 {name} 私聊').replace('{name}', direct.name)}</h3>
-                  <p className="exec-empty">{t('{name} {owner}。直接说要做的事，不用 @，它会在电脑上做完并回复你。').replace('{name}', direct.name).replace('{owner}', direct.owner)}</p>
+                  <h3>{t('和 {name} 私聊').replace('{name}', direct.from ?? direct.name)}</h3>
+                  <p className="exec-empty">{direct.from
+                    ? t('{from} 还没说话。TA 找你的数字员工 {name} 时，这里会提示有新消息。').replace('{from}', direct.from).replace('{name}', direct.name)
+                    : t('{name} {owner}。直接说要做的事，不用 @，它会在电脑上做完并回复你。').replace('{name}', direct.name).replace('{owner}', direct.owner)}</p>
                 </div>
               ) : roster && viewer ? (
                 <div className="room-welcome">
@@ -1299,7 +1318,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                   event.preventDefault();
                   void sendDraft();
                 }}
-                placeholder={followupTask ? t('写下要追问的内容，原任务的员工和上下文会带上。') : direct ? t('发消息给 {name}…').replace('{name}', direct.name) : t('发消息，或 @数字员工…')}
+                placeholder={followupTask ? t('写下要追问的内容，原任务的员工和上下文会带上。') : direct?.from ? t('以你本人的身份回复 {name}…').replace('{name}', direct.from) : direct ? t('发消息给 {name}…').replace('{name}', direct.name) : t('发消息，或 @数字员工…')}
               />
               {mentionOpen ? (
                 <div className="exec-mentions" id="room-mentions" role="listbox" aria-label={t('选择数字员工')}>

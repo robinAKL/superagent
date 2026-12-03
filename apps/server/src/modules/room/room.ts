@@ -588,6 +588,45 @@ export class CommandRoom {
   }
 
   /** This person's one-to-one chats, by employee id (only the chats they started; archived ones are left out). */
+  /** Whether this person answers for the chat's digital employee (the real person it stands for). */
+  private answersFor(room: RoomInfo, viewer: Viewer): boolean {
+    const employeeId = room.direct?.employeeId;
+    return Boolean(employeeId && this.employees().some((employee) => employee.id === employeeId && employee.ownerUserId === viewer.userId));
+  }
+
+  /**
+   * Chats other people started with a digital employee this person answers for: someone talking to their employee is
+   * talking to them, so these show in their list with what is new.
+   */
+  incomingChats(viewer: Viewer): RoomInfo[] {
+    return [...this.rooms.values()]
+      .filter((room) => room.direct && !room.archivedAt && room.createdByUserId !== viewer.userId && this.answersFor(room, viewer))
+      .map(copyRoom);
+  }
+
+  /**
+   * The seqs of the newest messages in a room this person can see that someone else said (for unread counts), newest
+   * last. Super Agent's own notes are not counted: a count says someone is talking to you.
+   */
+  othersSeqs(roomId: string, viewer: Viewer, limit = 99): number[] {
+    if (!this.canSeeRoom(roomId, viewer)) return [];
+    const seqs: number[] = [];
+    for (let i = this.messages.length - 1; i >= 0 && seqs.length < limit; i--) {
+      const message = this.messages[i]!;
+      if (message.roomId === roomId && message.authorUserId !== viewer.userId && message.authorUserId !== 'super-agent' && this.canSeeMessage(message, viewer)) seqs.push(message.seq);
+    }
+    return seqs.reverse();
+  }
+
+  /**
+   * The person a chat's employee stands for, writing in someone else's chat with it: they answer as themselves. Their
+   * message is kept as said, never read as work for their own employee.
+   */
+  isOwnerReply(roomId: string, authorUserId: string): boolean {
+    const room = this.rooms.get(roomId);
+    return Boolean(room?.direct && room.createdByUserId !== authorUserId && this.answersFor(room, { userId: authorUserId, roles: [], projectScopes: [] }));
+  }
+
   directChats(viewer: Viewer): Map<string, RoomInfo> {
     const chats = new Map<string, RoomInfo>();
     for (const room of this.rooms.values()) {
@@ -920,6 +959,7 @@ export class CommandRoom {
     this.byClientId.set(key, message);
     // Files with no words: shared in the conversation, nothing for Super Agent to answer.
     if (!input.body.trim() && message.attachments?.length) return { message, reply: null, task: null, duplicate: false };
+    if (this.isOwnerReply(input.roomId, input.authorUserId)) return { message, reply: null, task: null, duplicate: false };
     if (input.defer) {
       // Stored now so the person sees it sent; Super Agent's answer follows through answerDeferred().
       this.deferred.set(message.id, input);
@@ -1765,11 +1805,13 @@ export class CommandRoom {
    * The newest message this person can see in a group, for the group list: where it stands (its seq, to sort by
    * and to tell what is unread) and a one-line preview. Null when nothing is visible yet.
    */
-  lastMessage(roomId: string, viewer: Viewer): { seq: number; author: string; preview: string } | null {
+  lastMessage(roomId: string, viewer: Viewer, people = false): { seq: number; author: string; preview: string } | null {
     if (!this.canSeeRoom(roomId, viewer)) return null;
     for (let i = this.messages.length - 1; i >= 0; i--) {
       const message = this.messages[i]!;
       if (message.roomId !== roomId || !this.canSeeMessage(message, viewer)) continue;
+      // `people`: what a person (or the employee's report) said, not Super Agent's notes.
+      if (people && message.authorUserId === 'super-agent') continue;
       const text = message.body.replace(/\s+/g, ' ').trim();
       const files = message.attachments?.map((file) => file.name).join('、');
       return { seq: message.seq, author: message.authorUserId, preview: (text || (files ? `[文件] ${files}` : '')).slice(0, 80) };
@@ -1814,8 +1856,9 @@ export class CommandRoom {
    */
   private sharesGroup(roomId: string, viewer: Viewer): boolean {
     const room = this.rooms.get(roomId);
-    // In a chat only the person who talks there reads all of it.
-    if (room?.direct) return !room.archivedAt && this.members.get(roomId)?.has(viewer.userId) === true;
+    // A chat is read whole by the person who talks there and by the person the employee stands for (its owner): what
+    // is said to a digital employee is said to them.
+    if (room?.direct) return !room.archivedAt && (this.members.get(roomId)?.has(viewer.userId) === true || this.answersFor(room, viewer));
     return Boolean(room && room.id !== DEFAULT_ROOM_ID && !room.archivedAt && this.inGroup(roomId, viewer));
   }
 

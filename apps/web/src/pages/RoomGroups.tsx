@@ -37,6 +37,20 @@ export interface DirectChat {
   employee: { id: string; name: string; duty: string; status: string; ownerUserId: string };
   roomId: string | null;
   last: { seq: number; author: string; preview: string } | null;
+  /** The seqs of the newest messages there that someone else wrote: what is newer than this browser's seen mark is unread. */
+  others?: number[];
+}
+
+/**
+ * A chat someone else started with a digital employee this person stands for (/api/v1/room/direct `incoming`).
+ * Talking to their employee is talking to them: it shows with a flashing count until they open it.
+ */
+export interface IncomingChat {
+  roomId: string;
+  fromUserId: string;
+  employee: DirectChat['employee'];
+  last: DirectChat['last'];
+  others: number[];
 }
 
 interface Assignable { id: string; name: string; duty: string; status: string; ownerUserId: string }
@@ -46,6 +60,7 @@ const COPY = {
     groups: 'Groups', company: 'Company room', newGroup: 'New group', settings: 'Group settings', switchTo: 'Switch group',
     listTitle: 'Command room', searchGroups: 'Search groups and employees', noMessages: 'No messages yet', superAgent: 'Super Agent', noMatch: 'Nothing matches.', unread: 'New messages',
     groupChats: 'Groups', directChats: 'Digital employees', standsFor: 'Represents {owner}', chatWith: 'Chat with {name}',
+    incoming: 'Messages for you', toEmployee: 'to {employee}', newCount: '{n} new', fromChat: '{from} is talking to {employee}',
     online: 'Online', offline: 'Offline', paused: 'Paused', unconnected: 'Not connected', you: '(you)',
     createTitle: 'New group', editTitle: 'Group settings', name: 'Name', namePh: 'e.g. Website redesign',
     purpose: 'What this group is for', purposePh: 'The project or line of work. Super Agent reads this to explain the work to employees.',
@@ -62,6 +77,7 @@ const COPY = {
     groups: '群', company: '公司总群', newGroup: '新建群', settings: '群设置', switchTo: '切换群',
     listTitle: '指挥室', searchGroups: '搜索群或数字员工', noMessages: '还没有消息', superAgent: '超级智能体', noMatch: '没有匹配的群或数字员工。', unread: '有新消息',
     groupChats: '群聊', directChats: '数字员工', standsFor: '代表 {owner}', chatWith: '和 {name} 私聊',
+    incoming: '找我的消息', toEmployee: '找 {employee}', newCount: '{n} 条新消息', fromChat: '{from} 在和 {employee} 私聊',
     online: '在线', offline: '离线', paused: '已暂停', unconnected: '未连接电脑', you: '（我）',
     createTitle: '新建群', editTitle: '群设置', name: '群名称', namePh: '例如：官网改版',
     purpose: '这个群负责什么', purposePh: '项目或事务的说明。Super Agent 会据此向员工解释需求。',
@@ -265,8 +281,27 @@ export function seenSeq(roomId: string): number {
   try { return Number(localStorage.getItem(SEEN_KEY + roomId) ?? 0) || 0; } catch { return 0; }
 }
 
+/** Fired on window when a conversation was read, so unread counts elsewhere on the page (the top bar) update at once. */
+export const SEEN_EVENT = 'superagent:room-seen';
+
 export function markSeen(roomId: string, seq: number): void {
-  try { if (seq > seenSeq(roomId)) localStorage.setItem(SEEN_KEY + roomId, String(seq)); } catch { /* private mode */ }
+  try {
+    if (seq <= seenSeq(roomId)) return;
+    localStorage.setItem(SEEN_KEY + roomId, String(seq));
+    window.dispatchEvent(new Event(SEEN_EVENT));
+  } catch { /* private mode */ }
+}
+
+/** How many of a conversation's messages by other people are newer than this browser last showed. */
+export function unreadCount(roomId: string | null, others: readonly number[] | undefined): number {
+  if (!roomId || !others?.length) return 0;
+  const seen = seenSeq(roomId);
+  return others.filter((seq) => seq > seen).length;
+}
+
+/** A count as a badge shows it. */
+export function countLabel(n: number): string {
+  return n > 99 ? '99+' : String(n);
 }
 
 /** The groups in the order a chat app lists them: the company room first, then the most recently active. */
@@ -315,8 +350,8 @@ export function chatMatches(chat: Pick<DirectChat, 'employee'>, owners: Readonly
  * one-to-one. Each row has its avatar, name, the newest message and a dot when there is something new; the open one is
  * marked. The search finds both. A new group starts from the + button.
  */
-export function RoomList({ rooms, chats = [], owners = new Map(), viewerId = null, current, canCreate, lang, onSelect, onOpenChat, onCreate }: {
-  rooms: RoomGroup[]; chats?: DirectChat[]; owners?: ReadonlyMap<string, string>; viewerId?: string | null;
+export function RoomList({ rooms, chats = [], incoming = [], owners = new Map(), viewerId = null, current, canCreate, lang, onSelect, onOpenChat, onCreate }: {
+  rooms: RoomGroup[]; chats?: DirectChat[]; incoming?: IncomingChat[]; owners?: ReadonlyMap<string, string>; viewerId?: string | null;
   current: string; canCreate: boolean; lang: Lang;
   onSelect: (roomId: string) => void; onOpenChat?: (employeeId: string) => void; onCreate: () => void;
 }) {
@@ -325,6 +360,8 @@ export function RoomList({ rooms, chats = [], owners = new Map(), viewerId = nul
   const wanted = query.trim().toLowerCase();
   const shown = listOrder(rooms).filter((room) => !wanted || roomLabel(room, lang).toLowerCase().includes(wanted) || room.purpose.toLowerCase().includes(wanted));
   const people = chatOrder(chats).filter((chat) => chatMatches(chat, owners, wanted));
+  const asking = chatOrder(incoming).filter((chat) => !wanted || chatMatches(chat, owners, wanted)
+    || (owners.get(chat.fromUserId) ?? chat.fromUserId).toLowerCase().includes(wanted));
   return (
     <aside className="room-list" aria-label={t.groups}>
       <div className="room-list-head">
@@ -340,6 +377,33 @@ export function RoomList({ rooms, chats = [], owners = new Map(), viewerId = nul
         <input type="search" value={query} placeholder={t.searchGroups} onChange={(event) => setQuery(event.target.value)} />
       </label>
       <div className="room-list-scroll">
+        {asking.length ? <h2 className="room-list-section">{t.incoming}</h2> : null}
+        {asking.length ? (
+          <ul className="room-list-items" role="listbox" aria-label={t.incoming}>
+            {asking.map((chat) => {
+              const from = owners.get(chat.fromUserId) ?? chat.fromUserId;
+              const face = avatar({ id: chat.fromUserId, name: from, isDefault: false });
+              const open = chat.roomId === current;
+              const count = open ? 0 : unreadCount(chat.roomId, chat.others);
+              return (
+                <li key={chat.roomId} role="option" aria-selected={open}>
+                  <button type="button" className={`room-list-item is-incoming${count ? ' is-flashing' : ''}`} data-incoming-option={chat.roomId}
+                    title={t.fromChat.replace('{from}', from).replace('{employee}', chat.employee.name)} onClick={() => onSelect(chat.roomId)}>
+                    <span className="room-list-avatar is-person" aria-hidden="true" style={{ '--room-hue': face.hue } as CSSProperties}>{face.text}</span>
+                    <span className="room-list-text">
+                      <span className="room-list-name">
+                        {from}
+                        <small className="room-list-owner">{t.toEmployee.replace('{employee}', chat.employee.name)}</small>
+                      </span>
+                      <span className="room-list-preview">{chat.last ? chat.last.preview : t.noMessages}</span>
+                    </span>
+                    {count ? <span className="room-list-count" aria-label={t.newCount.replace('{n}', String(count))}>{countLabel(count)}</span> : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
         {chats.length && shown.length ? <h2 className="room-list-section">{t.groupChats}</h2> : null}
         <ul className="room-list-items" role="listbox" aria-label={t.groupChats}>
           {shown.map((room) => {
@@ -366,6 +430,7 @@ export function RoomList({ rooms, chats = [], owners = new Map(), viewerId = nul
             {people.map((chat) => {
               const face = avatar({ id: chat.employee.id, name: chat.employee.name, isDefault: false });
               const open = chat.roomId !== null && chat.roomId === current;
+              const count = open ? 0 : unreadCount(chat.roomId, chat.others);
               const unread = !open && chat.roomId !== null && (chat.last?.seq ?? 0) > seenSeq(chat.roomId);
               const who = chat.last?.author === 'super-agent' ? `${t.superAgent}：` : '';
               const online = chat.employee.status === 'active';
@@ -388,14 +453,15 @@ export function RoomList({ rooms, chats = [], owners = new Map(), viewerId = nul
                       </span>
                     </span>
                     <span className="sr-only">{presenceLabel(chat.employee.status, lang)}</span>
-                    {unread ? <span className="room-list-unread" aria-label={t.unread} /> : null}
+                    {count ? <span className="room-list-count" aria-label={t.newCount.replace('{n}', String(count))}>{countLabel(count)}</span>
+                      : unread ? <span className="room-list-unread" aria-label={t.unread} /> : null}
                   </button>
                 </li>
               );
             })}
           </ul>
         ) : null}
-        {shown.length === 0 && people.length === 0 && (rooms.length || chats.length) ? <p className="room-list-empty">{t.noMatch}</p> : null}
+        {shown.length === 0 && people.length === 0 && asking.length === 0 && (rooms.length || chats.length || incoming.length) ? <p className="room-list-empty">{t.noMatch}</p> : null}
       </div>
     </aside>
   );

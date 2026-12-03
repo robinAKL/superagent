@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { draftStorageKey } from './CommandRoomPage';
-import { chatMatches, chatOrder, chooseRoom, DEFAULT_ROOM_ID, presenceLabel, RoomList, RoomSwitcher, roomLabel, shortDuty, standsFor, type DirectChat, type RoomGroup } from './RoomGroups';
+import { withUnread } from './direct-unread';
+import { chatMatches, chatOrder, chooseRoom, countLabel, DEFAULT_ROOM_ID, markSeen, unreadCount, type IncomingChat, presenceLabel, RoomList, RoomSwitcher, roomLabel, shortDuty, standsFor, type DirectChat, type RoomGroup } from './RoomGroups';
 
 const group = (id: string, name: string, extra: Partial<RoomGroup> = {}): RoomGroup => ({
   id, name, purpose: '', isDefault: id === DEFAULT_ROOM_ID, allEmployees: id === DEFAULT_ROOM_ID, employees: [], memberUserIds: [],
@@ -85,5 +86,55 @@ describe('command room groups', () => {
 
   it('reopens a chat that was open last, like a group', () => {
     expect(chooseRoom([group(DEFAULT_ROOM_ID, '公司总群'), { id: 'room-5' }], 'room-5')).toBe('room-5');
+  });
+
+  describe('messages to my digital employees', () => {
+    const store = new Map<string, string>();
+    beforeEach(() => {
+      store.clear();
+      vi.stubGlobal('localStorage', { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } });
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    const incoming = (roomId: string, others: number[], extra: Partial<IncomingChat> = {}): IncomingChat => ({
+      roomId, fromUserId: 'user-a', employee: { id: 'emp-b', name: '开发员工', duty: '', status: 'active', ownerUserId: 'user-b' },
+      last: others.length ? { seq: others[others.length - 1]!, author: 'user-a', preview: '在吗，帮我看下日志' } : null, others, ...extra,
+    });
+
+    it('counts what someone else wrote since the chat was last opened here, and opening it clears the count', () => {
+      expect(unreadCount('room-7', [3, 5, 9])).toBe(3);
+      markSeen('room-7', 5);
+      expect(unreadCount('room-7', [3, 5, 9])).toBe(1);
+      markSeen('room-7', 9);
+      expect(unreadCount('room-7', [3, 5, 9])).toBe(0);
+      expect(unreadCount(null, [1])).toBe(0);
+      expect(countLabel(120)).toBe('99+');
+    });
+
+    it('keeps only the chats with something new, newest first', () => {
+      markSeen('room-8', 4);
+      const list = withUnread([incoming('room-7', [2]), incoming('room-8', [4]), incoming('room-9', [6, 7])]);
+      expect(list.map((chat) => [chat.roomId, chat.unread])).toEqual([['room-9', 2], ['room-7', 1]]);
+    });
+
+    it('lists chats with my employees first, flashing with their count until opened', () => {
+      const noop = () => {};
+      const html = renderToStaticMarkup(
+        <RoomList rooms={[group(DEFAULT_ROOM_ID, '公司总群')]} current={DEFAULT_ROOM_ID} canCreate lang="zh" onSelect={noop} onCreate={noop}
+          owners={new Map([['user-a', '王芳']])} viewerId="user-b" incoming={[incoming('room-7', [2, 3])]} />,
+      );
+      expect(html).toContain('找我的消息');
+      expect(html).toContain('data-incoming-option="room-7"');
+      expect(html).toContain('is-flashing');
+      expect(html).toContain('王芳');
+      expect(html).toContain('找 开发员工');
+      expect(html).toContain('>2</span>');
+      expect(html.indexOf('找我的消息')).toBeLessThan(html.indexOf('公司总群'));
+      // The open chat neither flashes nor counts.
+      const open = renderToStaticMarkup(
+        <RoomList rooms={[]} current="room-7" canCreate={false} lang="zh" onSelect={noop} onCreate={noop} incoming={[incoming('room-7', [2, 3])]} />,
+      );
+      expect(open).not.toContain('is-flashing');
+    });
   });
 });

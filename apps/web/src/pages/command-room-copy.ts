@@ -212,7 +212,9 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "当前没有在线的数字员工。": "No digital employees are online.",
   "和 {name} 私聊": "Chat with {name}",
   "{name} {owner}。直接说要做的事，不用 @，它会在电脑上做完并回复你。": "{name} · {owner}. Just say what needs doing, no @ needed: it does the work on its computer and replies here.",
-  "发消息给 {name}…": "Message {name}…"
+  "发消息给 {name}…": "Message {name}…",
+  "以你本人的身份回复 {name}…": "Reply to {name} as yourself…",
+  "{from} 还没说话。TA 找你的数字员工 {name} 时，这里会提示有新消息。": "{from} has not written yet. When they message your digital employee {name}, you will see it here as new."
 };
 
 export function roomText(text: string, lang: Lang): string {

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import type { MeView } from '../company';
-import { useT, type Dict } from '../i18n';
+import { useLang, useT, type Dict } from '../i18n';
+import { IncomingNotice } from './direct-unread';
 import { LinkRunLog } from './LinkRunLog';
 import { LocalClients } from './LocalClients';
 import { LINK_INSTALLER_URL, type LinkDevice } from './link-devices';
@@ -54,6 +55,7 @@ interface Policy { policy: { maxMode: PermissionModeName }; canSet: boolean }
 
 export function ConsolePage() {
   const t = useT(TEXT);
+  const [lang] = useLang();
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [roster, setRoster] = useState<Roster | null>(null);
   const [policy, setPolicy] = useState<Policy | null>(null);
@@ -106,6 +108,9 @@ export function ConsolePage() {
         </div>
       </header>
       {error ? <p className="warn" role="alert">{error}</p> : null}
+
+      {/* Someone wrote to one of my digital employees: it flashes here until I open the chat. */}
+      <IncomingNotice lang={lang} />
 
       {me ? <AccountCard me={me} t={t} /> : null}
 

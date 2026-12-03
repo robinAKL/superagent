@@ -13,7 +13,8 @@ import { CalendarPage } from './pages/CalendarPage';
 import { EmployeesPage } from './pages/EmployeesPage';
 import { ConnectComputerPage } from './pages/ConnectComputerPage';
 import { ConsolePage } from './pages/ConsolePage';
-import { LangSwitch, useT, type Dict } from './i18n';
+import { LangSwitch, useLang, useT, type Dict } from './i18n';
+import { IncomingBadge } from './pages/direct-unread';
 
 type NavGroupId = 'daily' | 'build';
 type NavItemId = 'room' | 'work' | 'calendar' | 'employees' | 'knowledge' | 'settings';
@@ -140,6 +141,7 @@ export function App({ user = { mode: 'dev' } }: { user?: SignedIn }) {
 
 function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
   const t = useT(TEXT);
+  const [lang] = useLang();
   const requested = useHashPage();
   const roles = useRoles();
   const nav = navFor(roles);
@@ -172,7 +174,11 @@ function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
           {nav.map((g) => (
             <div key={g.group} className="topnav-group" role="group" aria-label={t(`group.${g.group}`)}>
               {g.items.map((i) => (
-                <a key={i.id} className="nav-item" href={`#${i.id}`} aria-current={i.id === current ? 'page' : undefined}>{t(`nav.${i.id}`)}</a>
+                <a key={i.id} className="nav-item" href={`#${i.id}`} aria-current={i.id === current ? 'page' : undefined}>
+                  {t(`nav.${i.id}`)}
+                  {/* Someone wrote to one of my digital employees: the command room link flashes with the count. */}
+                  {i.id === 'room' ? <IncomingBadge lang={lang} /> : null}
+                </a>
               ))}
             </div>
           ))}
