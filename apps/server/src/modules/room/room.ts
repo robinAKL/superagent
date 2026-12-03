@@ -526,15 +526,13 @@ export class CommandRoom {
   }
 
   /**
-   * The digital employees this person may name: an owner sees all, anyone else only the ones they answer for. With a
-   * room, only the employees in that group.
+   * The digital employees this person may name. Every member works with every digital employee in the company: the
+   * company room has all of them, a group has its own. Work handed to one still goes to the person who answers for it.
    */
   roster(viewer: Viewer, roomId?: string): EmployeeRef[] {
+    if (roomId !== undefined && !this.canSeeRoom(roomId, viewer)) return [];
     const inRoom = roomId === undefined ? null : this.roomEmployeeIds(roomId);
-    // In a group (not the company room), its people hand work to any of its digital employees, not only their own.
-    const together = roomId !== undefined && this.sharesGroup(roomId, viewer);
-    return this.employees().filter((employee) => (isOwner(viewer) || together || employee.ownerUserId === viewer.userId)
-      && (inRoom === null || inRoom.has(employee.id)));
+    return this.employees().filter((employee) => inRoom === null || inRoom.has(employee.id));
   }
 
   /** The employee ids in a group; null means every employee (the company room). An unknown room has none. */
@@ -575,10 +573,7 @@ export class CommandRoom {
       .map(copyRoom);
   }
 
-  /**
-   * Every signed-in person in the company may start a group. Who is not an owner may still only put in the digital
-   * employees they answer for (see checkedEmployees).
-   */
+  /** Every signed-in person in the company may start a group, with any of the company's digital employees. */
   canCreateRoom(viewer: Viewer): boolean {
     return Boolean(viewer.userId);
   }
@@ -816,15 +811,12 @@ export class CommandRoom {
    * The employees a group will have. Each must exist. Someone who is not an owner changes only the ones they answer
    * for: the others in `previous` stay, and naming someone else's employee is refused.
    */
-  private checkedEmployees(viewer: Viewer, wanted: string[], previous: string[]): string[] {
+  private checkedEmployees(_viewer: Viewer, wanted: string[], _previous: string[]): string[] {
     const all = this.employees();
     if (wanted.some((id) => !all.some((employee) => employee.id === id))) throw new Error('employee_not_found');
-    if (isOwner(viewer)) return wanted;
-    const mine = new Set(all.filter((employee) => employee.ownerUserId === viewer.userId).map((employee) => employee.id));
-    if (wanted.some((id) => !mine.has(id) && !previous.includes(id))) throw new Error('forbidden');
-    const kept = previous.filter((id) => !mine.has(id));
-    return [...new Set([...kept, ...wanted])];
+    return [...new Set(wanted)];
   }
+
 
   hasOpenWork(employeeId: string): boolean {
     return this.tasks.some(task => task.employeeId === employeeId && OPEN.has(task.status));
@@ -937,7 +929,12 @@ export class CommandRoom {
 
     const body = input.body.trim();
     if (!employee) {
-      if (isGreeting(body)) return noTask('你好。需要派活时直接 @数字员工，并说清楚要做的事。');
+      if (isGreeting(body)) {
+        const team = this.roster(author, input.roomId).filter((item) => item.status !== 'paused').slice(0, 6).map((item) => `@${item.name}`);
+        return noTask(team.length
+          ? `你好！现在可以派活的数字员工有 ${team.join('、')}。@ 一位并说清楚要做的事，我来跟进。`
+          : '你好！现在还没有数字员工。到「我的控制台」点「创建数字员工」，就可以在这里派活了。');
+      }
       const small = smallTalkReply(body);
       if (small) return noTask(small);
       if (asksAvailability(body)) return noTask(this.availability(author, input.roomId));
@@ -951,10 +948,10 @@ export class CommandRoom {
           : '这个群里还没有你可以派活的数字员工。请在群设置里把员工拉进群，再回来派活。');
     }
 
-    // Their own employees anywhere; in a group, any of the group's employees (the task still goes to its owner).
-    const inThisGroup = this.sharesGroup(input.roomId, author) && this.roomEmployees(input.roomId).some((item) => item.id === employee.id);
-    if (!isOwner(author) && employee.ownerUserId !== author.userId && !inThisGroup) {
-      return noTask(`@${employee.name} 不在当前身份可以指派的范围内，我不会创建这个任务。`);
+    // Anyone hands work to any digital employee in the company room, or to the group's employees in a group (the task
+    // still goes to the person who answers for it).
+    if (!this.roster(author, input.roomId).some((item) => item.id === employee.id)) {
+      return noTask(`@${employee.name} 不在这个群里。先在群设置里把它拉进群，再派活。`);
     }
     // Naming an employee to greet it or ask after it ("在吗", "你在线吗", "忙吗") gets its state from Super Agent, who
     // watches every employee's work; punctuation alone ("@员工 、") is answered the same way rather than becoming a task.

@@ -40,7 +40,9 @@ export const accountsModule: FastifyPluginAsync = async (app) => {
   const employeeOwner = (user: UserContext, employeeId: unknown): Owner | null => {
     if (typeof employeeId !== 'string' || !employeeId) return null;
     const visible = roomState.current.roster({ userId: user.userId, roles: user.roles, projectScopes: user.projectScopes });
-    return visible.some((employee) => employee.id === employeeId) ? { kind: 'employee', id: employeeId } : null;
+    // A mailbox is connected for an employee only by whoever answers for it (or a manager).
+    return visible.some((employee) => employee.id === employeeId && (isManager(user) || employee.ownerUserId === user.userId))
+      ? { kind: 'employee', id: employeeId } : null;
   };
   /** The owner a person may act for on this row, or null. */
   const mayManage = (user: UserContext, row: AccountConnection) => row.owner.kind === 'admin' ? row.owner.id === user.userId : isManager(user);

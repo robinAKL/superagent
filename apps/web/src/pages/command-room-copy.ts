@@ -238,6 +238,9 @@ const SYSTEM_MESSAGES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^验收契约第 1 版：([\s\S]*)$/u, 'Acceptance criteria, version 1: $1'],
   [/^验收契约改为第 (\d+) 版：([\s\S]*)。之前的完成状态和动作批准作废；已有的外部提交和回读证据保留，不会自动重新执行。$/u,
     'Acceptance criteria updated to version $1: $2. Previous completion and approvals are cleared. Existing submissions and verification records stay available.'],
+  [/^你好！现在可以派活的数字员工有 (.*)。@ 一位并说清楚要做的事，我来跟进。$/u, 'Hi! Digital employees ready for work: $1. @mention one and describe the work, and I will follow up.'],
+  [/^你好！现在还没有数字员工。到「我的控制台」点「创建数字员工」，就可以在这里派活了。$/u, 'Hi! There are no digital employees yet. In My console, choose “Create a digital employee”, then hand out work here.'],
+  [/^@(.+) 不在这个群里。先在群设置里把它拉进群，再派活。$/u, '@$1 is not in this group. Add it in the group settings first, then hand it work.'],
   [/^我还没读懂要交给谁。要派活请点名一位数字员工，例如 (.*)，再说要做的事。$/u, 'I could not tell who should do this. Name a digital employee, for example $1, and describe the work.'],
   [/^当前有 (\d+) 名数字员工在线：(.*)。$/u, 'Digital employees online ($1): $2.'],
 ];

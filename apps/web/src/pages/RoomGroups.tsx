@@ -35,7 +35,7 @@ const COPY = {
     listTitle: 'Command room', searchGroups: 'Search groups', noMessages: 'No messages yet', superAgent: 'Super Agent', noMatch: 'No group matches.', unread: 'New messages',
     createTitle: 'New group', editTitle: 'Group settings', name: 'Name', namePh: 'e.g. Website redesign',
     purpose: 'What this group is for', purposePh: 'The project or line of work. Super Agent reads this to explain the work to employees.',
-    employees: 'Digital employees in this group', noEmployees: 'You have no digital employees you can add yet.',
+    employees: 'Digital employees in this group', noEmployees: 'The company has no digital employees yet. Create one in My console.',
     notYours: 'added by someone else',
     whoHelp: 'People are not picked here: whoever is responsible for one of these digital employees is in the group, finds it in the group list on the left of the command room and can talk and hand out work there.',
     create: 'Create group', save: 'Save', saving: 'Saving…', close: 'Close', archive: 'Archive group',
@@ -49,7 +49,7 @@ const COPY = {
     listTitle: '指挥室', searchGroups: '搜索群', noMessages: '还没有消息', superAgent: '超级智能体', noMatch: '没有匹配的群。', unread: '有新消息',
     createTitle: '新建群', editTitle: '群设置', name: '群名称', namePh: '例如：官网改版',
     purpose: '这个群负责什么', purposePh: '项目或事务的说明。Super Agent 会据此向员工解释需求。',
-    employees: '群里的数字员工', noEmployees: '你还没有可以拉进群的数字员工。',
+    employees: '群里的数字员工', noEmployees: '公司还没有数字员工。先到「我的控制台」创建一个。',
     notYours: '由其他人加入',
     whoHelp: '这里不用选人：负责这些数字员工的人自动在群里，会在指挥室左侧的群列表里看到这个群，可以直接在群里对话、安排任务。',
     create: '建群', save: '保存', saving: '保存中…', close: '关闭', archive: '归档这个群',
@@ -137,9 +137,8 @@ export function RoomSwitcher({ rooms, current, canCreate, lang, onSelect, onCrea
 }
 
 /**
- * Start a group, or change one: its name, what it is for, and which digital employees are in it. People are not
- * picked: whoever answers for one of its employees is in the group (and sees it in their console). Someone who is
- * not an owner lists only the employees they answer for; the others already in the group stay (the server keeps them).
+ * Start a group, or change one: its name, what it is for, and which digital employees are in it. Every member may pick
+ * any of the company's digital employees; whoever answers for one of them is in the group.
  */
 export function RoomGroupSheet({ room, viewerId, lang, onClose, onSaved, onArchived }: {
   room: RoomGroup | null; viewerId: string | null; lang: Lang;

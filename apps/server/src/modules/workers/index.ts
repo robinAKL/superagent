@@ -505,9 +505,9 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     const pair = { employeeId, projectId };
     if (remove !== true) {
       // A member binds only digital employees they own; an admin/owner may bind any of the team.
-      const roster = roomState.current.roster(isManager(user.roles)
-        ? { userId: user.userId, roles: ['owner'], projectScopes: [] }
-        : { userId: user.userId, roles: user.roles, projectScopes: user.projectScopes });
+      // Everyone works with every employee in the room, but only its owner runs it on their computer.
+      const roster = roomState.current.roster({ userId: user.userId, roles: user.roles, projectScopes: user.projectScopes })
+        .filter((employee) => isManager(user.roles) || employee.ownerUserId === user.userId);
       if (!roster.some(employee => employee.id === employeeId) || !device.capabilities.projects?.some(project => project.id === projectId)
         || !workerMayRun(device, pair)) return reply.code(409).send({ error: 'binding_unavailable' });
       if (workersState.db) {

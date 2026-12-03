@@ -44,7 +44,7 @@ it('a new room has no tasks, and small talk, questions and discussion only get a
   expect(service.listTasks(owner)).toEqual([]);
   expect(say(service, owner, '你好').reply?.body).toContain('你好');
   expect(say(service, owner, '现在有哪些数字员工在线？').reply?.body).toBe('当前有 2 名数字员工在线：销售员工、财务员工。');
-  expect(say(service, sales, '有哪些员工在线').reply?.body).toBe('当前有 1 名数字员工在线：销售员工。'); // only their own
+  expect(say(service, sales, '有哪些员工在线').reply?.body).toBe('当前有 2 名数字员工在线：销售员工、财务员工。'); // everyone sees the whole team
   expect(say(service, owner, '我们希望把售后做得更好').reply?.body).toContain('我还没读懂要交给谁');
   expect(say(service, owner, '@销售员工').reply?.body).toBe('@销售员工 在线，现在空闲。要派活请直接 @它 并说清楚要做的事。');
   expect(service.listTasks(owner)).toEqual([]);
@@ -188,30 +188,30 @@ it('the person who asked can cancel an open task, once; nobody else can', () => 
   expect(() => service.report(id, 'user-ops', '已核对', 'x4')).toThrow(/task_closed/);
 });
 
-it('someone answering for one employee sees and assigns only that employee', () => {
+it('everyone sees and assigns every employee; each still reads only their own work in the company room', () => {
   const service = room();
   say(service, owner, '你好');
   say(service, owner, '@财务员工 请核对预算');
   const mine = say(service, owner, '@销售员工 请整理询价草稿');
 
   expect(service.roster(owner).map((employee) => employee.id)).toEqual(['emp-sales', 'emp-finance', 'emp-ops']);
-  expect(service.roster(sales).map((employee) => employee.id)).toEqual(['emp-sales']);
+  expect(service.roster(sales).map((employee) => employee.id)).toEqual(['emp-sales', 'emp-finance', 'emp-ops']);
   expect(service.listTasks(sales).map((task) => task.id)).toEqual([mine.task!.id]);
   const seen = service.eventsAfter('room-1', 0, sales).map((message) => message.body).join('\n');
   expect(seen).toContain('请整理询价草稿');
   expect(seen).not.toContain('核对预算'); // neither the request nor the super agent's hand-over
   expect(seen).not.toContain('你好'); // the owner's own conversation is not theirs to read
 
+  // Work for someone else's employee goes to the person who answers for it.
   const other = say(service, sales, '@财务员工 请核对预算');
-  expect(other.task).toBeNull();
-  expect(other.reply?.body).toContain('不在当前身份');
+  expect(other.task).toMatchObject({ employeeId: 'emp-finance', createdByUserId: 'user-sales', assigneeUserId: 'user-finance' });
   const own = say(service, sales, '@销售员工 请整理客户回复草稿');
   expect(own.task).toMatchObject({ employeeId: 'emp-sales', createdByUserId: 'user-sales', assigneeUserId: 'user-sales' });
-  // they read their own messages and the replies to them, including the refusal
+  // they read their own messages and the replies to them
   const after = service.eventsAfter('room-1', 0, sales).map((message) => message.body);
-  expect(after).toContain(other.reply!.body);
-  // the finance owner never sees that the sales owner tried
-  expect(service.eventsAfter('room-1', 0, finance).some((message) => message.authorUserId === 'user-sales')).toBe(false);
+  expect(after.some((body) => body.includes('请核对预算'))).toBe(true);
+  // the finance owner sees the request that became their employee's task
+  expect(service.eventsAfter('room-1', 0, finance).some((message) => message.authorUserId === 'user-sales')).toBe(true);
   // someone answering for nobody is not in the room at all
   expect(service.eventsAfter('room-1', 0, stranger)).toEqual([]);
   expect(service.listTasks(stranger)).toEqual([]);

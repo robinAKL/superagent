@@ -4,7 +4,7 @@
  * back, so a wrong guess costs one more message and never an unwanted task.
  */
 
-const GREETING = /^(你好|您好|早上好|下午好|晚上好|在吗|hi|hello|hey)[!！。.?？~\s]*$/iu;
+const GREETING = /^(你好|您好|大家好|早上好|早|下午好|晚上好|在吗|哈喽|哈啰|嗨|hi|hello|hey|hallo)[!！。.?？~\s]*$/iu;
 
 const AVAILABILITY = /(哪些|有没有|多少|几[个名位]).*(数字员工|员工|同事)|(数字员工|员工|同事).*(在线|有空|能用|可用|能不能用)|能不能用|可以用吗|谁在线/u;
 
