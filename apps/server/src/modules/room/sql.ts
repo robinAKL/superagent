@@ -49,8 +49,8 @@ UNION SELECT tenant_id FROM rooms
 
 /** Groups (migration 0030). Name, purpose, employees, people and archiving change; who started it does not. */
 export const UPSERT_ROOM_SQL = `
-INSERT INTO rooms (tenant_id, id, name, purpose, employee_ids, member_user_ids, created_by, created_at, archived_at, milestones, mcp_shares, folder)
-VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10::jsonb, $11::jsonb, $12)
+INSERT INTO rooms (tenant_id, id, name, purpose, employee_ids, member_user_ids, created_by, created_at, archived_at, milestones, mcp_shares, folder, direct_employee_id)
+VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13)
 ON CONFLICT (tenant_id, id) DO UPDATE
   SET name = EXCLUDED.name,
       purpose = EXCLUDED.purpose,
@@ -59,10 +59,11 @@ ON CONFLICT (tenant_id, id) DO UPDATE
       archived_at = EXCLUDED.archived_at,
       milestones = EXCLUDED.milestones,
       mcp_shares = EXCLUDED.mcp_shares,
-      folder = COALESCE(rooms.folder, EXCLUDED.folder)
+      folder = COALESCE(rooms.folder, EXCLUDED.folder),
+      direct_employee_id = COALESCE(rooms.direct_employee_id, EXCLUDED.direct_employee_id)
 `.trim();
 
 export const LOAD_ROOMS_SQL = `
-SELECT id, name, purpose, employee_ids, member_user_ids, created_by, created_at, archived_at, milestones, mcp_shares, folder
+SELECT id, name, purpose, employee_ids, member_user_ids, created_by, created_at, archived_at, milestones, mcp_shares, folder, direct_employee_id
 FROM rooms WHERE tenant_id = $1 ORDER BY created_at, id
 `.trim();

@@ -60,6 +60,8 @@ CREATE TABLE "${SCHEMA}".rooms (
   milestones jsonb NOT NULL DEFAULT '[]'::jsonb,
   mcp_shares jsonb NOT NULL DEFAULT '[]'::jsonb,
   folder text,
+  -- migration 0034 (one-to-one chats with a digital employee)
+  direct_employee_id text,
   PRIMARY KEY (tenant_id, id)
 );
 `;
@@ -147,5 +149,24 @@ live('a restarted room reloads the conversation from Postgres and keeps the clie
     });
     expect(again.duplicate).toBe(true);
     expect(restored.eventsAfter('room-1', 0, owner).filter((message) => message.clientMessageId === 'c2')).toHaveLength(1);
+  });
+});
+
+live('a one-to-one chat with a digital employee survives a restart, still out of the group list', async () => {
+  await withDatabase(async (pool) => {
+    const db = bound(pool);
+    const service = new CommandRoom(employees);
+    const me = { userId: 'user-me', roles: ['employee' as const], projectScopes: [] };
+    const chat = service.openDirect(me, 'emp-sales');
+    const posted = service.post({ roomId: chat.id, tenantId: 't', authorUserId: me.userId, authorRoles: me.roles, body: '整理本周询价', clientMessageId: 'd1' });
+    expect(posted.task?.employeeId).toBe('emp-sales');
+    await saveRoomRows(db, service.snapshot(), 't');
+
+    const restored = CommandRoom.restore(employees, await loadRoomRows(db, 't'));
+    expect(restored.roomInfo(chat.id)?.direct).toEqual({ employeeId: 'emp-sales' });
+    expect(restored.directChats(me).get('emp-sales')?.id).toBe(chat.id);
+    expect(restored.listRooms(me).map((room) => room.id)).toEqual(['room-1']);
+    expect(restored.openDirect(me, 'emp-sales').id).toBe(chat.id);
+    expect(restored.eventsAfter(chat.id, 0, me).map((message) => message.body)).toEqual(['整理本周询价']);
   });
 });

@@ -232,6 +232,13 @@ export interface RoomInfo {
    * Chosen once from the name when the group is made, unique in the company; renaming the group does not move it.
    */
   folder?: string;
+  /**
+   * A one-to-one chat between one person (createdByUserId, its only member) and one digital employee, like a chat
+   * app's private conversation. It is a room like any group, so messages, tasks and dispatch work the same way; it is
+   * left out of the group list, and only that person, and whoever answers for the employee (for the work given to
+   * it), can see it.
+   */
+  direct?: { employeeId: string };
 }
 
 /** A folder name from a group's name: safe on Windows, macOS and Linux, at most 40 characters. */
@@ -282,6 +289,7 @@ function defaultRoom(at: string): RoomInfo {
 function copyRoom(room: RoomInfo): RoomInfo {
   return {
     ...room, employeeIds: room.employeeIds ? [...room.employeeIds] : null,
+    ...(room.direct ? { direct: { ...room.direct } } : {}),
     milestones: (room.milestones ?? []).map((item) => ({ ...item })),
     mcpShares: (room.mcpShares ?? []).map((item) => ({ ...item })),
   };
@@ -514,6 +522,7 @@ export class CommandRoom {
         milestones: (info.milestones ?? []).map((item) => ({ ...item })),
         mcpShares: (info.mcpShares ?? []).map((item) => ({ ...item })),
         ...(info.folder ? { folder: info.folder } : {}),
+        ...(info.direct?.employeeId ? { direct: { employeeId: info.direct.employeeId } } : {}),
       });
     }
     return room;
@@ -565,12 +574,48 @@ export class CommandRoom {
     return [...(this.members.get(roomId) ?? [])];
   }
 
-  /** The groups this person is in: the company room first, then the newest. Archived groups are left out. */
+  /** The groups this person is in: the company room first, then the newest. Archived groups and chats are left out. */
   listRooms(viewer: Viewer): RoomInfo[] {
     return [...this.rooms.values()]
-      .filter((room) => !room.archivedAt && this.canSeeRoom(room.id, viewer))
+      .filter((room) => !room.archivedAt && !room.direct && this.canSeeRoom(room.id, viewer))
       .sort((a, b) => (a.id === DEFAULT_ROOM_ID ? -1 : b.id === DEFAULT_ROOM_ID ? 1 : b.createdAt.localeCompare(a.createdAt)))
       .map(copyRoom);
+  }
+
+  /** Whether this room is a one-to-one chat with a digital employee. */
+  isDirect(roomId: string): boolean {
+    return Boolean(this.rooms.get(roomId)?.direct);
+  }
+
+  /** This person's one-to-one chats, by employee id (only the chats they started; archived ones are left out). */
+  directChats(viewer: Viewer): Map<string, RoomInfo> {
+    const chats = new Map<string, RoomInfo>();
+    for (const room of this.rooms.values()) {
+      if (room.direct && !room.archivedAt && room.createdByUserId === viewer.userId) chats.set(room.direct.employeeId, copyRoom(room));
+    }
+    return chats;
+  }
+
+  /**
+   * The one-to-one chat between this person and a digital employee, made the first time they open it. Every member
+   * works with every digital employee, so any of the company's employees can be talked to; work given there still
+   * goes to the person who answers for it. Nobody is announced: the chat starts empty, as in a chat app.
+   */
+  openDirect(viewer: Viewer, employeeId: unknown): RoomInfo {
+    if (!viewer.userId) throw new Error('forbidden');
+    const employee = typeof employeeId === 'string' ? this.roster(viewer).find((item) => item.id === employeeId) : undefined;
+    if (!employee) throw new Error('employee_not_found');
+    const existing = this.directChats(viewer).get(employee.id);
+    if (existing) return existing;
+    let n = this.rooms.size + 1;
+    while (this.rooms.has(`room-${n}`)) n++;
+    const room: RoomInfo = {
+      id: `room-${n}`, name: employee.name, purpose: '', employeeIds: [employee.id], createdByUserId: viewer.userId,
+      createdAt: this.now().toISOString(), archivedAt: null, direct: { employeeId: employee.id },
+    };
+    this.rooms.set(room.id, room);
+    this.members.set(room.id, new Set([viewer.userId]));
+    return copyRoom(room);
   }
 
   /** Every signed-in person in the company may start a group, with any of the company's digital employees. */
@@ -581,7 +626,7 @@ export class CommandRoom {
   /** An owner, or whoever started the group. The company room is the owners' alone. */
   canManageRoom(roomId: string, viewer: Viewer): boolean {
     const room = this.rooms.get(roomId);
-    if (!room || room.archivedAt) return false;
+    if (!room || room.archivedAt || room.direct) return false;
     return isOwner(viewer) || (room.id !== DEFAULT_ROOM_ID && room.createdByUserId === viewer.userId);
   }
 
@@ -857,7 +902,7 @@ export class CommandRoom {
       roles: input.authorRoles && input.authorRoles.length > 0 ? input.authorRoles : ['owner'],
       projectScopes: input.authorProjectScopes ?? [],
     };
-    const { mentions, work: named } = this.resolveMentions(input.body, input.roomId);
+    const { mentions, work: named } = this.resolveMentions(input.body, input.roomId, true);
     const original = input.followupTo ? this.tasks.find((item) => item.id === input.followupTo) ?? null : null;
     const originalVisible = original !== null && original.roomId === input.roomId && this.canSeeTask(original, author);
     const message = this.push({
@@ -898,7 +943,7 @@ export class CommandRoom {
       roles: input.authorRoles && input.authorRoles.length > 0 ? input.authorRoles : ['owner'],
       projectScopes: input.authorProjectScopes ?? [],
     };
-    const { mentions, work: named } = this.resolveMentions(input.body, input.roomId);
+    const { mentions, work: named } = this.resolveMentions(input.body, input.roomId, true);
     const original = input.followupTo ? this.tasks.find((item) => item.id === input.followupTo) ?? null : null;
     const originalVisible = original !== null && original.roomId === input.roomId && this.canSeeTask(original, author);
     const say = (body: string, link: { mentions?: string[]; taskIds?: string[] } = {}) => this.push({
@@ -963,6 +1008,9 @@ export class CommandRoom {
     if (isGreeting(work) || asksPresence(work) || !/[\p{L}\p{N}]/u.test(work)) {
       return noTask(mentions.map((item) => this.employeeState(item, author)).join('\n'));
     }
+    // In a one-to-one chat everything is said to the employee: "谢谢" or "测试，请忽略" is talk, not work.
+    const chatSmallTalk = this.isDirect(input.roomId) && !original && !this.namesEmployee(input.body, input.roomId) ? smallTalkReply(work) : null;
+    if (chatSmallTalk) return noTask(chatSmallTalk);
     if (!input.systemWork && needsParameters(work)) {
       return noTask('这是对外动作。请先补充具体对象（收件人或单号）、内容和依据，我再交给数字员工。');
     }
@@ -1747,6 +1795,9 @@ export class CommandRoom {
   private canSeeRoom(roomId: string, viewer: Viewer): boolean {
     const room = this.rooms.get(roomId);
     if (!room) return false;
+    // A chat is the person's own: an owner of the company does not read it. Whoever answers for the employee sees the
+    // work given to it there (see canSeeMessage), as in the company room.
+    if (room.direct) return !room.archivedAt && this.inGroup(roomId, viewer);
     if (isOwner(viewer)) return true;
     if (room.archivedAt) return false;
     // The company room is everyone's: a person with no digital employee yet still talks to Super Agent there (and sees
@@ -1768,6 +1819,8 @@ export class CommandRoom {
    */
   private sharesGroup(roomId: string, viewer: Viewer): boolean {
     const room = this.rooms.get(roomId);
+    // In a chat only the person who talks there reads all of it.
+    if (room?.direct) return !room.archivedAt && this.members.get(roomId)?.has(viewer.userId) === true;
     return Boolean(room && room.id !== DEFAULT_ROOM_ID && !room.archivedAt && this.inGroup(roomId, viewer));
   }
 
@@ -1787,14 +1840,14 @@ export class CommandRoom {
    */
   canSeeDocument(doc: { roomId: string; messageId: string | null; uploadedBy: string }, viewer: Viewer): boolean {
     if (!this.canSeeRoom(doc.roomId, viewer)) return false;
-    if (isOwner(viewer) || doc.uploadedBy === viewer.userId) return true;
+    if ((isOwner(viewer) && !this.isDirect(doc.roomId)) || doc.uploadedBy === viewer.userId) return true;
     if (doc.messageId === null) return false;
     const message = this.messages.find((item) => item.id === doc.messageId && item.roomId === doc.roomId);
     return message ? this.canSeeMessage(message, viewer) : false;
   }
 
   private canSeeMessage(message: RoomMessage, viewer: Viewer): boolean {
-    if (isOwner(viewer)) return true;
+    if (isOwner(viewer) && !this.isDirect(message.roomId)) return true;
     if (message.authorUserId === viewer.userId) return true;
     if (this.sharesGroup(message.roomId, viewer)) return true;
     if (message.taskIds.length > 0) {
@@ -1856,12 +1909,12 @@ export class CommandRoom {
 状态：${state}；负责：@${employee}。${OPEN.has(task.status) ? this.nextStep(task) : ''}${summary}`;
   }
 
-  /** The ids of the digital employees a message @mentions, in order. */
+  /** The ids of the digital employees a message is for, in order (in a chat, its employee without an @). */
   mentionedEmployees(body: string, roomId?: string): string[] {
-    return this.resolveMentions(body, roomId).mentions.map((employee) => employee.id);
+    return this.resolveMentions(body, roomId, true).mentions.map((employee) => employee.id);
   }
 
-  /** Whether a message names a digital employee with @. */
+  /** Whether a message names a digital employee with @ (written out: a chat's own employee is not counted unnamed). */
   namesEmployee(body: string, roomId?: string): boolean {
     return this.resolveMentions(body, roomId).mentions.length > 0;
   }
@@ -1870,8 +1923,11 @@ export class CommandRoom {
     return this.byClientId.has(`${roomId}:${clientMessageId}`);
   }
 
-  /** @Name or @id of a digital employee in this group (any employee when no group is given). */
-  private resolveMentions(body: string, roomId?: string): { mentions: EmployeeRef[]; work: string } {
+  /**
+   * @Name or @id of a digital employee in this group (any employee when no group is given). With `implicit`, a
+   * message in a one-to-one chat that names nobody is for the chat's employee, exactly as if it began with @它.
+   */
+  private resolveMentions(body: string, roomId?: string, implicit = false): { mentions: EmployeeRef[]; work: string } {
     const aliases = (roomId === undefined ? this.employees() : this.roomEmployees(roomId)).flatMap(employee => [employee.name, employee.id]
       .filter(Boolean).map(alias => ({ alias, employee }))).sort((a, b) => b.alias.length - a.alias.length);
     const mentions = new Map<string, EmployeeRef>();
@@ -1887,6 +1943,11 @@ export class CommandRoom {
       mentions.set(match.employee.id, match.employee);
       text += body.slice(cursor, index) + ' ';
       cursor = index + 1 + match.alias.length;
+    }
+    const direct = implicit && roomId !== undefined ? this.rooms.get(roomId)?.direct : undefined;
+    if (direct && mentions.size === 0) {
+      const employee = this.employees().find((item) => item.id === direct.employeeId);
+      if (employee) return { mentions: [employee], work: workText(body) };
     }
     return { mentions: [...mentions.values()], work: workText(text + body.slice(cursor)) };
   }
