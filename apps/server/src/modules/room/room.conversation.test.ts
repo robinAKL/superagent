@@ -316,3 +316,13 @@ it('does not take a ruled-out outward action for one (T-450), but keeps every re
     '请发送邮件给客户', '下单 3 件', '给供应商付款'])
     expect(isExternalAction(real), real).toBe(true);
 });
+
+it('a part of the product named by an outward word is not an outward action', () => {
+  // A phone-layout bug report was refused as "对外动作" for naming the send button.
+  const report = '手机版 uiux有问题，首先发送这里 这个文字都折叠了，其次 顶部的群信息也被框框鼎出去了 @开发 你改下';
+  expect(isExternalAction(report)).toBe(false);
+  for (const part of ['把发送按钮改大一点', '支付页面在手机上错位', '退款流程的文案改一下', '下单 按钮颜色不对', '截图发给我', '结果发给大家看看', '修一下支付宝登录', '开票功能加个导出'])
+    expect(isExternalAction(part), part).toBe(false);
+  for (const real of ['把报价发送给客户', '发送邮件给 buyer@x.com', '给供应商付款 300 元', '帮我下单 3 件', '把发票发给客户'])
+    expect(isExternalAction(real), real).toBe(true);
+});

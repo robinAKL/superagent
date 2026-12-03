@@ -8,8 +8,13 @@ const GREETING = /^(你好|您好|大家好|早上好|早|下午好|晚上好|�
 
 const AVAILABILITY = /(哪些|有没有|多少|几[个名位]).*(数字员工|员工|同事)|(数字员工|员工|同事).*(在线|有空|能用|可用|能不能用)|能不能用|可以用吗|谁在线/u;
 
-/** Verbs that change something outside the platform: sending, paying, ordering. */
-const EXTERNAL = /(发送|发出|发给|发邮件|寄给|寄出|付款|支付|转账|汇款|下单|退款|开票)/u;
+/**
+ * A verb that acts outside the company: sending, paying, ordering, refunding, invoicing. The same word naming a part of
+ * the product ("发送按钮", "首先发送这里", "支付页面", "退款流程") or sending something back to us ("发给我", "发到群里")
+ * is not one.
+ */
+const UI_PART = '(?:按钮|键|框|栏|区|页|界面|功能|模块|接口|流程|入口|图标|这里|那里|那块|这块|状态|成功|失败|记录)';
+const EXTERNAL = new RegExp(String.raw`(发送(?!\s*${UI_PART})|发出(?!来)|发给(?!\s*(?:我|你|大家|群))|发邮件|寄给|寄出|付款(?!\s*${UI_PART})|支付(?!宝|方式|\s*${UI_PART})|转账(?!\s*${UI_PART})|汇款|下单(?!\s*${UI_PART})|退款(?!\s*${UI_PART})|开票(?!\s*${UI_PART}))`, 'u');
 
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/u;
 const QUOTED = /[「『“"][^」』”"]+[」』”"]/u;
