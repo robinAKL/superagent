@@ -341,4 +341,36 @@ const url = process.env.DATABASE_URL;
     await allowlist.registerSetupModel('openai', 'gpt-5-mini');
     expect(await prices.price('openai', 'gpt-5-mini')).toBeNull();
   });
+
+  it('has the built-in models verified on an emptied table, until one is suspended', async () => {
+    await migrate(pool, undefined, () => undefined);
+    const allowlist = new PgAllowlist(pool);
+    const prices = new PgPriceBook(pool);
+    await pool.query("DELETE FROM model_capabilities WHERE provider = 'anthropic' AND model_id = 'claude-sonnet-5-5'");
+    expect((await allowlist.verified('anthropic')).get('claude-sonnet-5-5')).toMatchObject({ chat: true, tools: true });
+    expect(await prices.price('anthropic', 'claude-sonnet-5-5')).toEqual(setupModelPrice('anthropic', 'claude-sonnet-5-5'));
+    await prices.markUnbounded('anthropic', 'claude-sonnet-5-5', { reserved: 10, cost: 99 });
+    expect((await allowlist.verified('anthropic')).has('claude-sonnet-5-5')).toBe(false);
+    expect(await prices.price('anthropic', 'claude-sonnet-5-5')).toBeNull();
+    await pool.query("DELETE FROM model_capabilities WHERE provider = 'anthropic' AND model_id = 'claude-sonnet-5-5'");
+  });
+});
+
+describe('setup model catalog', () => {
+  it('prices the current Claude models directly and through Vercel AI Gateway', () => {
+    expect(setupModelPrice('anthropic', 'claude-sonnet-5-5')).toMatchObject({ inputPerMTokMicroUsd: 2_000_000, outputPerMTokMicroUsd: 10_000_000, maxInputTokens: 1_000_000 });
+    expect(setupModelPrice('vercel-gateway', 'anthropic/claude-sonnet-5.5')).toEqual(setupModelPrice('anthropic', 'claude-sonnet-5-5'));
+    expect(setupModelPrice('vercel-gateway', 'openai/gpt-5-mini')).toEqual(setupModelPrice('openai', 'gpt-5-mini'));
+    expect(setupModelPrice('anthropic', 'claude-unknown')).toBeUndefined();
+  });
+});
+
+describe('built-in models', () => {
+  it('lists the Claude models under each provider’s own ids', async () => {
+    const { builtInModels } = await import('../src/modules/setup/model-catalog.js');
+    expect(builtInModels('anthropic').map((m) => m.id)).toContain('claude-sonnet-5-5');
+    expect(builtInModels('vercel-gateway').map((m) => m.id)).toEqual(expect.arrayContaining(['anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5', 'openai/gpt-5-mini']));
+    expect(builtInModels('vercel-gateway').every((m) => m.price)).toBe(true);
+    expect(builtInModels('azure-openai')).toEqual([]);
+  });
 });

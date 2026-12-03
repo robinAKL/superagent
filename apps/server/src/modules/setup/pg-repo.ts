@@ -6,7 +6,7 @@ import type pg from 'pg';
 import type { LlmProviderId, ModelInfo } from '@superagent/shared';
 import { sanitize } from '../audit/audit.js';
 import type { Allowlist, ConfigRepo, LlmConfigRecord } from './service.js';
-import { setupModelPrice } from './model-catalog.js';
+import { builtInCapabilities, builtInModels, setupModelPrice } from './model-catalog.js';
 
 const OBJECT_TYPE = 'llm_config';
 
@@ -69,8 +69,15 @@ export class PgConfigRepo implements ConfigRepo {
 export class PgAllowlist implements Allowlist {
   constructor(private pool: pg.Pool) {}
   async verified(provider: LlmProviderId): Promise<Map<string, ModelInfo['verified']>> {
-    const r = await this.pool.query("SELECT model_id, capabilities FROM model_capabilities WHERE provider = $1 AND status = 'verified'", [provider]);
-    return new Map(r.rows.map((x) => [x.model_id as string, x.capabilities as ModelInfo['verified']]));
+    const r = await this.pool.query('SELECT model_id, capabilities, status FROM model_capabilities WHERE provider = $1', [provider]);
+    const out = new Map<string, ModelInfo['verified']>();
+    // Built-in models are verified from the start; any stored record (verified or suspended) wins over them.
+    for (const model of builtInModels(provider)) out.set(model.id, builtInCapabilities(model.price) as ModelInfo['verified']);
+    for (const row of r.rows) {
+      if (row.status === 'verified') out.set(row.model_id as string, row.capabilities as ModelInfo['verified']);
+      else out.delete(row.model_id as string);
+    }
+    return out;
   }
   async registerSetupModel(provider: LlmProviderId, model: string): Promise<void> {
     const price = setupModelPrice(provider, model);
