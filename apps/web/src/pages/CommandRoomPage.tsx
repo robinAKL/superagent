@@ -1442,7 +1442,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                         <button type="button" className="outcome-message-card" data-outcome="summary-message" data-task={task.id} data-status={task.status}
                           aria-current={openTaskId === task.id ? 'true' : undefined}
                           onClick={() => { if (task.messageId) jumpTo(task.messageId); setOpenTaskId(task.id); }}>
-                          <Icon name="check" size={14} /><span className="sr-only">{taskStatusLabel(task, lang)}</span><span>{taskCode(task)}</span> {task.title}
+                          <Icon name="check" size={14} /><span className="sr-only">{taskStatusLabel(task, lang)}</span><span>{taskCode(task)}</span> <span className="room-done-title">{task.title}</span>
                         </button>
                       </li>
                     ))}

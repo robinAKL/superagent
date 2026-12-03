@@ -287,6 +287,16 @@ button, input, select, textarea { font-family: inherit; }
   .room .room-head h1 { font-size: 20px; }
 }
 
+/* Phones and small tablets (T-18): brand, console and language on the first row; the menu is one row under it that
+   scrolls sideways, so the header takes two rows instead of four. */
+@media (max-width: 800px) {
+  .topbar { row-gap: 0; padding-bottom: 0; }
+  .topnav { order: 3; flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: calc(-1 * var(--space-md)); padding: 0 var(--space-md) var(--space-2xs); }
+  .topnav::-webkit-scrollbar { display: none; }
+  .topnav-group { flex-wrap: nowrap; flex: none; }
+  .topnav .nav-item { flex: none; }
+}
+
 /* An MCP connection that needs signing in: what it blocks, one button, then numbered steps (no command line). */
 .mcp-signin { display: grid; gap: var(--space-xs); margin-bottom: var(--space-sm); }
 .mcp-signin-item { padding: var(--space-sm) var(--space-md); border-radius: 10px; border: 1px solid color-mix(in srgb, var(--color-warning) 45%, var(--color-rule));

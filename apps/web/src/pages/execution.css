@@ -111,8 +111,8 @@
 .room-head-btn[aria-expanded="true"] { border-color: var(--color-accent); color: var(--color-accent); }
 .room .command-workflows { padding: var(--space-xs) var(--space-md); }
 .room .exec-approvals { border-left: 3px solid var(--color-warning); }
-/* Conversation fills leftover width; the task board stays a 336px column (DoD 320–360). */
-.room .exec-grid { grid-template-columns: minmax(0, 1fr) clamp(240px, 21vw, 300px); gap: var(--space-lg); }
+/* Conversation fills leftover width; the task board stays 320–340px wide (DoD 320–360). */
+.room .exec-grid { grid-template-columns: minmax(0, 1fr) clamp(320px, 23vw, 340px); gap: var(--space-lg); }
 .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 280px minmax(280px, 340px); }
 .room .exec-pane { padding: 0; overflow: hidden; }
 
@@ -364,7 +364,7 @@
 
 /* ---- Members: Super Agent first, then each digital employee with what it is doing right now. ---- */
 /* Two columns now that the members are a tab beside the tasks (the group list is the page's own left column). */
-.room .exec-grid { grid-template-columns: minmax(0, 1fr) clamp(240px, 21vw, 300px); }
+.room .exec-grid { grid-template-columns: minmax(0, 1fr) clamp(320px, 23vw, 340px); }
 .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 260px minmax(280px, 320px); }
 .room-agents { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .room-agents-title { display: flex; align-items: center; gap: var(--space-xs); margin: var(--space-2xs) 0 var(--space-sm); font-size: 20px; }
@@ -400,7 +400,7 @@
 
 /* Medium screens: members become a strip above the conversation. */
 @media (max-width: 1200px) and (min-width: 801px) {
-  .room .exec-grid, .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 240px; grid-template-rows: auto minmax(0, 1fr); }
+  .room .exec-grid, .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: auto minmax(0, 1fr); }
   .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 260px minmax(260px, 300px); }
   .room-agents { grid-column: 1 / -1; overflow: visible; flex-direction: row; align-items: center; gap: var(--space-sm); }
   .room-agents-title { display: none; }
@@ -777,3 +777,24 @@
   .room-list-preview, .room-list-unread, .room-list-owner, .room-list-section { display: none; }
   .room-list-scroll { display: flex; overflow-x: auto; overflow-y: hidden; gap: var(--space-xs); }
 }
+
+/* ---- Polish pass (T-18) ---- */
+/* Side tabs: five tabs fit one row in the side column; they still wrap if a translation is longer. */
+.room .room-side-tabs { column-gap: 0; row-gap: var(--space-2xs); }
+.room .room-side-tabs > button { padding: 0 5px 6px; }
+.room .room-side-tabs > button:first-child { padding-left: 0; }
+.room .room-side-tabs > button h2 { gap: 3px; font-size: 13.5px; white-space: nowrap; }
+/* Counts in the tabs are plain small numbers, not pills: the pill padding is what pushed the last tab onto a second row. */
+.room .room-side-tabs .room-count { display: inline; min-width: 0; height: auto; padding: 0; border-radius: 0; background: none; color: var(--color-subtle); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.room .room-side-tabs > button[aria-selected='true'] .room-count { color: var(--color-accent); }
+/* Delivered tasks: the check and code on the first line, a long title wraps under itself, never a centred block. */
+.room-task-group.is-done .outcome-message-card { align-items: flex-start; line-height: 1.45; }
+.room-task-group.is-done .outcome-message-card .icon { margin-top: 2px; }
+.room-task-group.is-done .outcome-message-card .room-done-title { flex: 1 1 auto; min-width: 0; color: inherit; }
+/* Group list: the name stays on one line; "represents …" sits under it on its own line instead of breaking mid-word. */
+.room-list-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (min-width: 801px) {
+  .room-list-owner { display: block; margin-left: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+/* My messages: a quieter gold tint so the task card inside reads first. */
+.room .exec-message[data-mine="yes"] { background: color-mix(in srgb, var(--color-accent) 5%, var(--color-paper-2)); border-color: color-mix(in srgb, var(--color-accent) 18%, var(--color-soft-rule)); }
