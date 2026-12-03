@@ -327,7 +327,7 @@ export interface PostInput {
    * Super Agent's reading of a message that names nobody: hand it to this employee as this work, or answer it.
    * Only a roster employee the author may assign is used; everything else still goes through the checks below.
    */
-  understood?: { employeeId: string; work: string; brief?: string } | { answer: string } | null;
+  understood?: { employeeId: string; work: string; brief?: string } | { team: { employeeId: string; work: string; brief?: string }[] } | { answer: string } | null;
   /** Store the message now and answer later through answerDeferred() (Super Agent is still reading it). */
   defer?: boolean;
   /**
@@ -339,8 +339,16 @@ export interface PostInput {
   attachments?: MessageAttachment[];
 }
 
+/** What a message led to: Super Agent's reply, and the task it made (`tasks` when it gave the work to several employees). */
+export interface RespondResult { message: RoomMessage; reply: RoomMessage | null; task: RoomTask | null; tasks?: RoomTask[]; duplicate: boolean }
+
 const OPEN: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['assigned', 'running', 'waiting']);
 const COMPLETED: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['completed', 'reviewed']);
+/** How much of the group's earlier conversation goes with a task to its employee. */
+const CONTEXT_MESSAGES = 10;
+const CONTEXT_CHARS = 400;
+/** Employees asked back too often for what the conversation already said: they work from it and say what they assumed. */
+const WORK_ON_ASSUMPTIONS = '先用上面已有的信息直接做。信息不全时按最合理的理解去做，并在结果里写明你做了哪些假设；只有缺了无法假设、做错代价又大的关键信息（例如对外发送的收件人、要付款的金额）才停下来提问。';
 const WAITING_CONNECTION = '等待连接';
 const WAITING_FAILED = '执行失败';
 const WAITING_SIGN_IN = '等待本地登录';
@@ -927,7 +935,7 @@ export class CommandRoom {
       && (task.status === 'assigned' || task.status === 'waiting') && task.approval === 'none' && !task.hold);
   }
 
-  post(input: PostInput): { message: RoomMessage; reply: RoomMessage | null; task: RoomTask | null; duplicate: boolean } {
+  post(input: PostInput): RespondResult {
     const key = `${input.roomId}:${input.clientMessageId}`;
     const prior = this.byClientId.get(key);
     if (prior) {
@@ -969,7 +977,7 @@ export class CommandRoom {
   }
 
   /** Super Agent's answer to a message it took time to read: the same checks and outcomes as an immediate answer. */
-  answerDeferred(messageId: string, understood: PostInput['understood']): { message: RoomMessage; reply: RoomMessage | null; task: RoomTask | null; duplicate: boolean } | null {
+  answerDeferred(messageId: string, understood: PostInput['understood']): RespondResult | null {
     const input = this.deferred.get(messageId);
     const message = this.messages.find((item) => item.id === messageId);
     if (!input || !message) return null;
@@ -977,7 +985,7 @@ export class CommandRoom {
     return this.respond(message, { ...input, understood });
   }
 
-  private respond(message: RoomMessage, input: PostInput): { message: RoomMessage; reply: RoomMessage | null; task: RoomTask | null; duplicate: boolean } {
+  private respond(message: RoomMessage, input: PostInput): RespondResult {
     const author: Viewer = {
       userId: input.authorUserId,
       roles: input.authorRoles && input.authorRoles.length > 0 ? input.authorRoles : ['owner'],
@@ -1009,6 +1017,10 @@ export class CommandRoom {
     const employee = (input.systemWork && routed) || mentions[0] || (original ? this.employees().find((item) => item.id === original.employeeId) ?? null : routed);
     const work = routed && understood && 'work' in understood && understood.work.trim() ? understood.work.trim() : named;
     if (original && !employee) return noTask('原任务的数字员工已经不在了，这条没有建任务。');
+    if (!employee && understood && 'team' in understood) {
+      const team = this.assignTeam(message, input, author, understood.team, say, noTask);
+      if (team) return team;
+    }
 
     if (employee && this.outsideProject(input, original)) return noTask('这超出了你的项目范围，我不会创建这个任务。');
 
@@ -1050,11 +1062,77 @@ export class CommandRoom {
       return noTask('这是对外动作。请先补充具体对象（收件人或单号）、内容和依据，我再交给数字员工。');
     }
 
+    const brief = routed && understood && 'brief' in understood ? cleanBrief({ explanation: understood.brief ?? null, knowledge: [] }) : null;
+    const task = this.makeTask(message, input, employee, work, brief, original);
+    const offline = employee.status === 'paused' || employee.status === 'offline' || employee.status === 'unconnected';
+    const modelDown = input.modelAvailable === false;
+    const waiting = offline || modelDown;
+    message.taskIds = original ? [original.id, task.id] : [task.id];
+    // The person named the employee and the work themselves: the task is theirs, and Super Agent does not repeat it
+    // back. It still watches the task like any other (supervise()) and speaks up when something needs someone.
+    const direct = !input.systemWork && !original && mentions[0] === employee;
+    if (direct && !waiting) return { message, reply: null, task, duplicate: false };
+    const reply = say(
+      modelDown
+        ? '暂时无法处理。任务已保留，状态是等待模型。'
+        : waiting
+          ? `已把这件事交给 @${employee.name}，对方当前${employee.status === 'paused' ? '已暂停' : '不在线'}，任务标为等待连接。`
+          : original
+            ? `已作为「${original.title}」的追问交给 @${employee.name}：${task.title}`
+            : `已交给 @${employee.name}：${task.title}`,
+      { mentions: [employee.id], taskIds: [task.id] },
+    );
+    return { message, reply, task, duplicate: false };
+  }
+
+  /**
+   * Super Agent decided one message is work for several employees ("大家初始化一下环境", "各自汇报进度"): a task for
+   * each, with the same checks a single task gets, and one note in the group saying who got what.
+   */
+  private assignTeam(
+    message: RoomMessage,
+    input: PostInput,
+    author: Viewer,
+    team: { employeeId: string; work: string; brief?: string }[],
+    say: (body: string, link?: { mentions?: string[]; taskIds?: string[] }) => RoomMessage,
+    noTask: (body: string) => RespondResult,
+  ): RespondResult | null {
+    const roster = this.roster(author, input.roomId);
+    const seen = new Set<string>();
+    const picks = team.flatMap((item) => {
+      const employee = roster.find((candidate) => candidate.id === item.employeeId);
+      const work = item.work.trim();
+      if (!employee || !work || seen.has(employee.id)) return [];
+      seen.add(employee.id);
+      return [{ employee, work, brief: item.brief }];
+    });
+    if (!picks.length) return null;
+    if (this.outsideProject(input, null)) return noTask('这超出了你的项目范围，我不会创建这个任务。');
+    const doable = picks.filter((item) => input.systemWork || !needsParameters(item.work));
+    if (!doable.length) return noTask('这是对外动作。请先补充具体对象（收件人或单号）、内容和依据，我再交给数字员工。');
+    const tasks = doable.map((item, index) =>
+      this.makeTask(message, input, item.employee, item.work, cleanBrief({ explanation: item.brief ?? null, knowledge: [] }), null, index));
+    message.taskIds = tasks.map((task) => task.id);
+    const modelDown = input.modelAvailable === false;
+    const lines = tasks.map((task, index) => {
+      const employee = doable[index]!.employee;
+      const away = employee.status === 'paused' ? '（已暂停，等待连接）' : employee.status === 'offline' || employee.status === 'unconnected' ? '（不在线，等待连接）' : '';
+      return `- @${employee.name}：${task.title}${away}`;
+    });
+    const reply = say(
+      `${modelDown ? '暂时无法处理，任务已保留，状态是等待模型。' : `已分给 ${tasks.length} 位数字员工：`}\n${lines.join('\n')}`,
+      { mentions: doable.map((item) => item.employee.id), taskIds: message.taskIds },
+    );
+    return { message, reply, task: tasks[0]!, tasks, duplicate: false };
+  }
+
+  /** A new task on the board for one employee, from a message. `index` numbers the second and later tasks of one message. */
+  private makeTask(message: RoomMessage, input: PostInput, employee: EmployeeRef, work: string, brief: RoomTask['brief'], original: RoomTask | null, index = 0): RoomTask {
     const offline = employee.status === 'paused' || employee.status === 'offline' || employee.status === 'unconnected';
     const modelDown = input.modelAvailable === false;
     const waiting = offline || modelDown;
     const task: RoomTask = {
-      id: `task_${message.seq}`,
+      id: index ? `task_${message.seq}_${index + 1}` : `task_${message.seq}`,
       // Each group is its own project: its tasks are numbered from T-1, apart from every other group's.
       no: this.nextTaskNo(input.roomId),
       tenantId: input.tenantId,
@@ -1085,25 +1163,10 @@ export class CommandRoom {
       contract: null,
       runId: null,
       // Super Agent's explanation of what the person wants, when it read the message and chose the employee itself.
-      brief: routed && understood && 'brief' in understood ? cleanBrief({ explanation: understood.brief ?? null, knowledge: [] }) : null,
+      brief,
     };
     this.tasks.push(task);
-    message.taskIds = original ? [original.id, task.id] : [task.id];
-    // The person named the employee and the work themselves: the task is theirs, and Super Agent does not repeat it
-    // back. It still watches the task like any other (supervise()) and speaks up when something needs someone.
-    const direct = !input.systemWork && !original && mentions[0] === employee;
-    if (direct && !waiting) return { message, reply: null, task, duplicate: false };
-    const reply = say(
-      modelDown
-        ? '暂时无法处理。任务已保留，状态是等待模型。'
-        : waiting
-          ? `已把这件事交给 @${employee.name}，对方当前${employee.status === 'paused' ? '已暂停' : '不在线'}，任务标为等待连接。`
-          : original
-            ? `已作为「${original.title}」的追问交给 @${employee.name}：${task.title}`
-            : `已交给 @${employee.name}：${task.title}`,
-      { mentions: [employee.id], taskIds: [task.id] },
-    );
-    return { message, reply, task, duplicate: false };
+    return task;
   }
 
   updateFromWorker(taskId: string, tenantId: string, body: string, clientMessageId: string, final: boolean, permitted: (task: RoomTask) => boolean): RoomMessage {
@@ -1604,10 +1667,50 @@ export class CommandRoom {
     if (files.length) {
       parts.push(`附件（指挥室共享文件，用 room_document_read 读取、room_document_download 下载）：\n${files.map((file) => `- ${file.name}（documentId: ${file.id}）`).join('\n')}`);
     }
+    const conversation = this.conversationFor(task);
+    if (conversation.length) {
+      parts.push(`群里这件事之前的对话（最早的在前，帮你理解上下文，不是额外的任务）：\n${conversation.join('\n')}`);
+    }
+    parts.push(WORK_ON_ASSUMPTIONS);
     const prompt = parts.join('\n\n');
     return board
       ? `${prompt}\n\n---\n你在做的是 ${taskCode(task)}，只做这一个任务。下面是群里看板上其他未完成的任务，仅供了解团队进度，不要去做：\n${board}`
       : prompt;
+  }
+
+  /**
+   * What was said in the group before the message that started this task, as its employee may read it: the person who
+   * gave the work, Super Agent's answers to them, and whatever else the employee's owner can see there. Most of what an
+   * employee would otherwise ask about ("which project?", "what did they mean?") is in it.
+   */
+  conversationFor(task: RoomTask): string[] {
+    const origin = this.messages.find((item) => item.id === task.messageId);
+    if (!origin) return [];
+    const assignee: Viewer = { userId: task.assigneeUserId, roles: ['employee'], projectScopes: [] };
+    const byCreator = (message: RoomMessage): boolean => message.authorUserId === task.createdByUserId
+      || (message.kind === 'reply' && message.clientMessageId.startsWith('reply:')
+        && this.messages.find((item) => item.id === message.clientMessageId.slice('reply:'.length))?.authorUserId === task.createdByUserId);
+    const who = (message: RoomMessage): string => {
+      if (message.authorUserId === 'super-agent') return 'Super Agent';
+      if (message.kind === 'report' || message.clientMessageId.startsWith('worker-')) {
+        const from = this.tasks.find((item) => message.taskIds.includes(item.id));
+        const employee = from ? this.employees().find((item) => item.id === from.employeeId) : undefined;
+        if (employee) return `@${employee.name}`;
+      }
+      return message.authorUserId === task.createdByUserId ? '派活的人' : '群成员';
+    };
+    const earlier = this.messages
+      .filter((message) => message.roomId === task.roomId && message.seq < origin.seq && message.body.trim() !== ''
+        && (byCreator(message) || this.canSeeMessage(message, assignee)))
+      .slice(-CONTEXT_MESSAGES);
+    // The message itself when the task restates it: the person's own words can say more than the title.
+    const said = origin.body.replace(/@\S+/gu, ' ').replace(/\s+/g, ' ').trim();
+    const own = said && said !== task.title.replace(/\s+/g, ' ').trim() ? [origin] : [];
+    return [...earlier, ...own].map((message) => {
+      const text = message.body.replace(/\s+/g, ' ').trim();
+      const line = `${who(message)}：${text.length > CONTEXT_CHARS ? `${text.slice(0, CONTEXT_CHARS)}…` : text}`;
+      return message === origin ? `${line}（这条派出了本任务）` : line;
+    });
   }
 
   /** Files sent with the message that created this task, and with the messages of the tasks it follows up. */

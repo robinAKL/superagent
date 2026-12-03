@@ -254,7 +254,7 @@ it('binding a project dispatches work that was asked for before the employee had
   expect(bound.statusCode).toBe(200);
   const events = (await poll()).json().events;
   expect(events).toHaveLength(1);
-  expect(events[0]).toMatchObject({ kind: 'wake', payload: { roomTaskId: posted.task!.id, projectId: 'proj-1', prompt: '列出项目根目录的文件' } });
+  expect(events[0]).toMatchObject({ kind: 'wake', payload: { roomTaskId: posted.task!.id, projectId: 'proj-1', prompt: expect.stringMatching(/^列出项目根目录的文件\n\n/) } });
 
   // Binding again (or another project) does not send the same task twice.
   await a.inject({ method: 'POST', url: `/api/v1/workers/${worker.id}/room-binding`, payload: { employeeId: 'emp-ops', projectId: 'proj-1' } });

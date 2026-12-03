@@ -69,11 +69,69 @@ it('keeps the brief on the task and hands it to the employee with the group and 
   expect(room.addBrief(task.id, 't', { knowledge: [] })).toBe(false);
 });
 
-it('a task in the company room with no brief is sent as before', () => {
+it('a task in the company room with no brief is sent as before, with the rule to work on reasonable assumptions', () => {
   const room = new CommandRoom(employees);
   const task = room.post({ roomId: 'room-1', tenantId: 't', authorUserId: owner.userId, authorRoles: owner.roles, body: '@开发员工 修首页', clientMessageId: 'c-1' }).task!;
   expect(task.brief).toBeNull();
-  expect(room.dispatchPrompt(task)).toBe('修首页');
+  const prompt = room.dispatchPrompt(task);
+  expect(prompt.startsWith('修首页\n\n')).toBe(true);
+  expect(prompt).not.toContain('之前的对话');
+  expect(prompt).toContain('按最合理的理解去做');
+});
+
+it('sends the employee the conversation that led to the task, so it need not ask what was already said', () => {
+  const room = new CommandRoom(employees);
+  const { room: group } = room.createRoom(owner, { name: '官网改版', purpose: '新官网月底上线', employeeIds: ['emp-dev', 'emp-ops'] }, 't');
+  const say = (body: string, id: string, understood?: Parameters<CommandRoom['post']>[0]['understood']) => room.post({
+    roomId: group.id, tenantId: 't', authorUserId: owner.userId, authorRoles: owner.roles, body, clientMessageId: id, ...(understood ? { understood } : {}),
+  });
+  say('首页用的是 Next.js，仓库在 github.com/acme/site', 'h-1', { answer: '好的，记下了。' });
+  say('品牌色换成 #1F4E79', 'h-2', { answer: '收到。' });
+  const task = say('把刚才说的改一下', 'h-3', { employeeId: 'emp-dev', work: '把首页品牌色改成 #1F4E79' }).task!;
+
+  const prompt = room.dispatchPrompt(task);
+  expect(prompt).toContain('之前的对话');
+  expect(prompt).toContain('派活的人：首页用的是 Next.js，仓库在 github.com/acme/site');
+  expect(prompt).toContain('Super Agent：好的，记下了。');
+  // The person's own words, when the task restates them.
+  expect(prompt).toContain('派活的人：把刚才说的改一下（这条派出了本任务）');
+  // Only what came before the task.
+  room.post({ roomId: group.id, tenantId: 't', authorUserId: owner.userId, authorRoles: owner.roles, body: '之后的消息', clientMessageId: 'h-4', understood: { answer: 'ok' } });
+  expect(room.dispatchPrompt(task)).not.toContain('之后的消息');
+});
+
+it('does not hand an employee a conversation its owner cannot see', () => {
+  const room = new CommandRoom(employees);
+  const member: Viewer = { userId: 'user-x', roles: ['employee'], projectScopes: [] };
+  const other: Viewer = { userId: 'user-y', roles: ['employee'], projectScopes: [] };
+  // In the company room another person's talk with Super Agent stays theirs.
+  room.post({ roomId: 'room-1', tenantId: 't', authorUserId: other.userId, authorRoles: other.roles, body: '我的私事：工资条', clientMessageId: 'p-1', understood: { answer: '好的' } });
+  const task = room.post({ roomId: 'room-1', tenantId: 't', authorUserId: member.userId, authorRoles: member.roles, body: '@开发员工 修首页', clientMessageId: 'p-2' }).task!;
+  expect(room.dispatchPrompt(task)).not.toContain('工资条');
+});
+
+it('Super Agent can give one request to several or all employees', () => {
+  expect(readDecision('{"action":"assign","assignments":[{"employeeId":"emp-dev","task":"初始化开发环境"},{"employee":"@运营员工","task":"初始化运营看板","brief":"先接 CRM"}]}', employees))
+    .toEqual({ team: [{ employeeId: 'emp-dev', work: '初始化开发环境' }, { employeeId: 'emp-ops', work: '初始化运营看板', brief: '先接 CRM' }] });
+  expect(readDecision('{"action":"assign","employeeIds":"all","task":"自我介绍一下"}', employees))
+    .toEqual({ team: [{ employeeId: 'emp-dev', work: '自我介绍一下' }, { employeeId: 'emp-ops', work: '自我介绍一下' }] });
+  // One employee in the list is a single assignment; unknown employees are left out.
+  expect(readDecision('{"action":"assign","employeeIds":["emp-dev","nobody"],"task":"修首页"}', employees)).toEqual({ employeeId: 'emp-dev', work: '修首页' });
+  expect(readDecision('{"action":"assign","assignments":[{"employeeId":"nobody","task":"x"}]}', employees)).toBeNull();
+
+  const room = new CommandRoom(employees);
+  const posted = room.post({
+    roomId: 'room-1', tenantId: 't', authorUserId: owner.userId, authorRoles: owner.roles, body: '大家都初始化一下自己的环境', clientMessageId: 't-1',
+    understood: { team: [{ employeeId: 'emp-dev', work: '初始化开发环境' }, { employeeId: 'emp-ops', work: '初始化运营环境', brief: '先装 CRM 连接' }] },
+  });
+  expect(posted.tasks?.map((task) => [task.employeeId, task.title])).toEqual([['emp-dev', '初始化开发环境'], ['emp-ops', '初始化运营环境']]);
+  expect(new Set(posted.tasks!.map((task) => task.id)).size).toBe(2);
+  expect(posted.tasks![0]!.no).not.toBe(posted.tasks![1]!.no);
+  expect(posted.tasks![1]!.brief?.explanation).toBe('先装 CRM 连接');
+  expect(posted.message.taskIds).toEqual(posted.tasks!.map((task) => task.id));
+  expect(posted.reply?.body).toContain('已分给 2 位数字员工');
+  expect(posted.reply?.body).toContain('@开发员工：初始化开发环境');
+  expect(posted.reply?.body).toContain('@运营员工：初始化运营环境');
 });
 
 it('bounds what a brief may hold', () => {

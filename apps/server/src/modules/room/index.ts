@@ -568,8 +568,9 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
       }
       // The model may "assign" a new task whose work is to do an open one (「去完成 T-16」). That would leave T-16
       // open beside a duplicate: Super Agent retries T-16 itself instead.
-      if (understood && 'work' in understood) {
-        const codes = [...understood.work.matchAll(/(?:^|[^A-Za-z0-9])[Tt]-(\d{1,6})(?!\d)/gu)].map((match) => Number(match[1]));
+      const works = understood && 'work' in understood ? [understood.work] : understood && 'team' in understood ? understood.team.map((item) => item.work) : [];
+      if (works.length) {
+        const codes = [...works.join(' ').matchAll(/(?:^|[^A-Za-z0-9])[Tt]-(\d{1,6})(?!\d)/gu)].map((match) => Number(match[1]));
         const said = codes.length ? await retryAndSay(viewer, roomId, [...new Set(codes)]) : null;
         if (said) understood = { answer: said };
       }
@@ -578,7 +579,8 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     }
     // The room in effect now (it may have been reloaded meanwhile) gives the answer, with the same checks as ever.
     const answered = roomState.current.answerDeferred(posted.message.id, understood);
-    if (answered) await dispatch(answered.task);
+    // Work for several employees is several tasks: each goes to its own employee's computer.
+    if (answered) for (const task of answered.tasks ?? [answered.task]) await dispatch(task);
   })().catch((error: unknown) => console.error(`room deferred answer failed: ${error instanceof Error ? error.message : String(error)}`));
   return { ...posted, awaiting: true };
 }

@@ -8,7 +8,9 @@
 import type { LlmGateway } from '../setup/llm-gateway.js';
 import type { EmployeeRef } from './room.js';
 
-export type Understood = { employeeId: string; work: string; brief?: string } | { answer: string };
+export interface Assignment { employeeId: string; work: string; brief?: string }
+/** One employee's task, a task for each of several employees (`team`), or an answer in the conversation. */
+export type Understood = Assignment | { team: Assignment[] } | { answer: string };
 /** Super Agent wants live data from one of the platform's own sources before it answers. */
 export type Decision = Understood | { ask: { sourceId: string; question: string } };
 
@@ -84,6 +86,9 @@ const SYSTEM = [
   '  done looks like, and the details and context that matter (from the conversation and the group\'s purpose), in at',
   '  most six short lines. It explains the task; it never adds work the person did not ask for. Leave it out ("") when',
   '  the task says everything.',
+  '{"action":"assign","assignments":[{"employeeId":"...","task":"...","brief":"..."}, ...]} when the work is for several',
+  '  employees: the same thing from each of them (初始化/配置环境, 自我介绍, 各自汇报进度, 大家都更新一下) or a request that',
+  '  splits into independent pieces for different employees. One entry per employee, each with its own task and brief.',
   'What you know:',
   '- "employees" are the digital employees in this group that this person may assign. Only they can be given work here.',
   '- "group.milestones" are the group\'s deadlines (YYYY-MM-DD). Keep them in mind when you plan, report progress or',
@@ -110,7 +115,12 @@ const SYSTEM = [
   '- Pick the employee from the list whose duty fits the work best. Use only an id from the list. If none fits, reply,',
   '  say so, and say which kind of employee the group would need.',
   '- If the person says "a digital employee" without a name and exactly one listed employee fits, assign it; do not ask which.',
-  '- When a request is big, assign the first clear piece now and say in your reply how you would split the rest.',
+  '- You decide who gets the work. "所有人/大家/全员/每个员工/各位" means every listed employee: give each one the task.',
+  '  Work that every employee must do for itself (set up or initialise its own computer or tools, introduce itself,',
+  '  report its own progress, install a platform source) goes to every employee it concerns, without asking which.',
+  '  A request with independent pieces for different fields goes to each fitting employee at once ("assignments").',
+  '- When a request is big and its pieces depend on each other, assign the first clear piece now and say in your reply',
+  '  how you would split the rest.',
   '- "task" restates the work as one clear instruction in the person\'s language, keeping every concrete detail they gave',
   '  (systems, tools such as MCP or CRM, record numbers, names, limits like read-only). Do not invent details.',
   '- Sending email, paying, ordering or other outward actions need a concrete recipient or record; if missing, reply and ask for it.',
@@ -188,6 +198,9 @@ function readValue(value: Record<string, unknown>, roster: EmployeeRef[], source
     if (question && sources.some((source) => source.id === value.sourceId)) return { ask: { sourceId: value.sourceId, question } };
     return null;
   }
+  if (value.action === 'assign' && (Array.isArray(value.assignments) || Array.isArray(value.employeeIds) || value.employeeIds === 'all')) {
+    return readTeam(value, roster);
+  }
   if (value.action === 'assign' && typeof value.task === 'string') {
     const task = value.task.trim().slice(0, 500);
     // Models sometimes name the employee instead of giving its id ("@开发", "开发").
@@ -205,6 +218,36 @@ function readValue(value: Record<string, unknown>, roster: EmployeeRef[], source
     if (said) return { answer: said.trim().slice(0, 1200) };
   }
   return null;
+}
+
+/** Who an employee reference names: its id, or its name ("@开发", "开发"). */
+function findEmployee(named: unknown, roster: EmployeeRef[]): EmployeeRef | undefined {
+  if (typeof named !== 'string' || !named.trim()) return undefined;
+  const key = named.trim();
+  return roster.find((employee) => employee.id === key) ?? roster.find((employee) => employee.name === key.replace(/^@/, ''));
+}
+
+/**
+ * Work for several employees: {"assignments":[{employeeId, task, brief}, ...]}, or one task for a list of employees
+ * ({"employeeIds":[...]} or "all"). One employee is the same as a single assignment.
+ */
+function readTeam(value: Record<string, unknown>, roster: EmployeeRef[]): Decision | null {
+  const entries: Record<string, unknown>[] = Array.isArray(value.assignments)
+    ? value.assignments.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+    : (value.employeeIds === 'all' ? roster.map((employee) => employee.id) : value.employeeIds as unknown[])
+      .map((employeeId) => ({ employeeId, task: value.task, brief: value.brief }));
+  const seen = new Set<string>();
+  const team: Assignment[] = [];
+  for (const entry of entries.slice(0, 50)) {
+    const who = findEmployee(entry.employeeId ?? entry.employee ?? entry.name, roster);
+    const task = typeof entry.task === 'string' ? entry.task.trim().slice(0, 500) : typeof value.task === 'string' ? value.task.trim().slice(0, 500) : '';
+    if (!who || !task || seen.has(who.id)) continue;
+    seen.add(who.id);
+    const brief = typeof entry.brief === 'string' ? entry.brief.trim().slice(0, 2000) : '';
+    team.push(brief && brief !== task ? { employeeId: who.id, work: task, brief } : { employeeId: who.id, work: task });
+  }
+  if (team.length === 0) return null;
+  return team.length === 1 ? team[0]! : { team };
 }
 
 /**
