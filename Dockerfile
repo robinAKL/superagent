@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Single image for web + worker (PRD §5.1). Select the role with APP_ROLE=web|worker.
 # The browser role ships as a separate tag built from Dockerfile.browser (follow-up task).
 FROM node:22-slim AS build
@@ -6,7 +7,7 @@ COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --prefer-offline --no-audit --no-fund
 COPY packages packages
 COPY apps apps
 RUN npm run build && npm prune --omit=dev

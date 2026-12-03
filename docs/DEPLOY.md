@@ -71,12 +71,22 @@ Production hardening (both optional parameters):
 
 Pushing to `main` (excluding `docs/**` and `**/*.md`) automatically runs the **deploy** workflow against `staging`.
 For `prod` (or to re-run `staging` manually), trigger **Actions → deploy → Run workflow** and choose the environment (`prod` requires approval from configured reviewers). It:
-1. creates or updates infrastructure (this first pass runs every app and job, including the sandbox, on a public
-   placeholder image because the registry is still empty),
-2. builds and pushes `superagent:<git sha>` to the registry,
-3. deploys the new revision of web, worker and jobs,
+1. picks a mode:
+   - **bootstrap** when the registry or the web app does not exist yet: one infrastructure pass runs every app and
+     job, including the sandbox, on a public placeholder image because the registry is still empty;
+   - **full** when the push changed `infra/**` or the deploy workflow, or the manual run ticked **update_infra**;
+   - **fast** otherwise: `infra/main.bicep` is not applied at all,
+2. builds `superagent:<git sha>` and `superagent-browser:<git sha>` in parallel (`docker-bake.hcl`, layer cache in the
+   GitHub Actions cache) and pushes them,
+3. deploys the new revision: bootstrap/full apply `infra/main.bicep` with the new image; fast only swaps the image on
+   web, worker and both jobs (`az containerapp update` / `az containerapp job update`, in parallel),
 4. runs the migration job and waits for success,
 5. smoke-tests `/healthz`.
+
+Fast mode keeps every other setting of the apps as it is. After changing `ENTRA_*`, `PG_ADMIN_*`, `LOCATION`,
+`DOC_INTEL_LOCATION`, `EXISTING_CONTAINERAPPS_ENVIRONMENT_ID`, `CUSTOM_DOMAIN`, `CUSTOM_DOMAIN_CERTIFICATE_ID`,
+`SOURCE_DATABASES_JSON` or `KNOWLEDGE_SOURCES_JSON`, run the
+workflow manually with **update_infra** ticked so the change is applied.
 
 Database bootstrap: the first deploy stops at the migration step, because the app identity has no database login yet.
 A member of the PostgreSQL admin group runs the statements below once, then reruns the workflow (replace the identity
@@ -120,7 +130,7 @@ az deployment group what-if -g <rg> -f infra/main.bicep -p @infra/main.parameter
 
 ## Approved mail and SharePoint sources
 
-Configure the optional GitHub environment variables `KNOWLEDGE_SOURCES_JSON` and `SOURCE_DATABASES_JSON` for the manual deploy workflow. Both infrastructure passes apply these values through a generated parameter file, so redeploys retain the configured registry. Empty variables intentionally configure no resources. Neither variable may contain credentials.
+Configure the optional GitHub environment variables `KNOWLEDGE_SOURCES_JSON` and `SOURCE_DATABASES_JSON` for the manual deploy workflow. Every infrastructure pass applies these values through a generated parameter file, so redeploys retain the configured registry; fast image-only deploys leave them unchanged, so run the workflow with **update_infra** after editing them. Empty variables intentionally configure no resources. Neither variable may contain credentials.
 
 `KNOWLEDGE_SOURCES_JSON` (Bicep parameter `knowledgeSourcesJson`) contains only deployment-approved metadata scopes. The web and worker receive the same registry. Example with placeholders:
 

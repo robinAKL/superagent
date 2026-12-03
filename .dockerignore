@@ -1,0 +1,23 @@
+# Keep the build context small: only package manifests, sources and tsconfig are copied into the images.
+.git
+.github
+.codex
+.claude
+**/node_modules
+**/dist
+**/coverage
+**/test-results
+**/playwright-report
+**/blob-report
+**/.vite
+*.log
+.env
+.env.*
+!.env.example
+docs
+infra
+ci
+Dockerfile
+Dockerfile.browser
+.dockerignore
+docker-bake.hcl

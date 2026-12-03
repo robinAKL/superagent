@@ -4,9 +4,15 @@ name: deploy
 # Azure login uses OIDC federated credentials — no long-lived secrets in GitHub.
 # Required repository/environment variables (not secrets): AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
 # AZURE_RESOURCE_GROUP, ENTRA_TENANT_ID, ENTRA_CLIENT_ID, PG_ADMIN_GROUP_ID, PG_ADMIN_GROUP_NAME.
-# Optional: LOCATION, DOC_INTEL_LOCATION, EXISTING_CONTAINERAPPS_ENVIRONMENT_ID.
+# Optional: LOCATION, DOC_INTEL_LOCATION, EXISTING_CONTAINERAPPS_ENVIRONMENT_ID, CUSTOM_DOMAIN, CUSTOM_DOMAIN_CERTIFICATE_ID.
 # Unset or empty means the template default. An empty string is not passed, so it cannot override that default.
 # Staging sets EXISTING_CONTAINERAPPS_ENVIRONMENT_ID to the innopro Container Apps environment (subscription quota is one).
+#
+# Infrastructure (infra/main.bicep) is applied only when it is needed:
+#   bootstrap — the registry or web app does not exist yet: placeholder pass, build, then a full pass with the real image.
+#   full      — infra/** or this workflow changed in the push, or update_infra was ticked on a manual run.
+#   fast      — everything else: build, then only swap the image on web, worker and both jobs.
+# Changing ENTRA_*, PG_*, LOCATION, CUSTOM_DOMAIN*, SOURCE_DATABASES_JSON or KNOWLEDGE_SOURCES_JSON needs a manual run with update_infra.
 on:
   push:
     branches: [main]
@@ -21,6 +27,11 @@ on:
         default: staging
         type: choice
         options: [staging, prod]
+      update_infra:
+        description: Re-apply infra/main.bicep (after changing infra or the ENTRA/PG/region/*_JSON variables)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   id-token: write
@@ -40,6 +51,8 @@ jobs:
       ENV_NAME: ${{ inputs.environment || 'staging' }}
       SOURCE_DATABASES_JSON: ${{ vars.SOURCE_DATABASES_JSON }}
       KNOWLEDGE_SOURCES_JSON: ${{ vars.KNOWLEDGE_SOURCES_JSON }}
+      # Plain single-platform images, as before (no provenance attestation index).
+      BUILDX_NO_DEFAULT_ATTESTATIONS: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -60,84 +73,129 @@ jobs:
           with open("source-parameters.json", "w") as output:
               json.dump({"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#", "contentVersion": "1.0.0.0", "parameters": parameters}, output)
           PYTHON
+          # Shared bicep arguments for every infrastructure pass.
+          {
+            echo "ENTRA_TENANT_ID=${{ vars.ENTRA_TENANT_ID }}"
+            echo "ENTRA_CLIENT_ID=${{ vars.ENTRA_CLIENT_ID }}"
+            echo "PG_ADMIN_GROUP_ID=${{ vars.PG_ADMIN_GROUP_ID }}"
+            echo "PG_ADMIN_GROUP_NAME=${{ vars.PG_ADMIN_GROUP_NAME }}"
+            echo "OPT_LOCATION=${{ vars.LOCATION }}"
+            echo "OPT_DOC_INTEL_LOCATION=${{ vars.DOC_INTEL_LOCATION }}"
+            echo "OPT_EXISTING_CAE=${{ vars.EXISTING_CONTAINERAPPS_ENVIRONMENT_ID }}"
+            echo "OPT_CUSTOM_DOMAIN=${{ vars.CUSTOM_DOMAIN }}"
+            echo "OPT_CUSTOM_DOMAIN_CERT=${{ vars.CUSTOM_DOMAIN_CERTIFICATE_ID }}"
+          } >> "$GITHUB_ENV"
 
-      - name: Ensure infrastructure (first pass creates the registry)
-        id: infra
+      - name: Decide deploy mode
+        id: plan
+        run: |
+          az config set extension.use_dynamic_install=yes_without_prompt >/dev/null 2>&1 || true
+          ACR=$(az acr list -g "$RG" --query "[?starts_with(name, 'sa${ENV_NAME}acr')].loginServer | [0]" -o tsv)
+          WEB=$(az containerapp show -g "$RG" -n "sa-${ENV_NAME}-web" --query name -o tsv 2>/dev/null || true)
+          MODE=fast
+          if [ -z "$ACR" ] || [ -z "$WEB" ]; then
+            MODE=bootstrap
+          elif [ "${{ inputs.update_infra }}" = "true" ]; then
+            MODE=full
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            BEFORE="${{ github.event.before }}"
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
+               || ! git fetch --quiet --depth=1 origin "$BEFORE"; then
+              MODE=full
+            elif git diff --name-only "$BEFORE" "${{ github.sha }}" -- infra .github/workflows/deploy.yml | grep -q .; then
+              MODE=full
+            fi
+          fi
+          echo "Deploy mode: $MODE"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "acr=$ACR" >> "$GITHUB_OUTPUT"
+
+      - name: Bootstrap infrastructure (creates the registry)
+        id: bootstrap
+        if: steps.plan.outputs.mode == 'bootstrap'
         run: |
           IMAGE_PLACEHOLDER="mcr.microsoft.com/azuredocs/containerapps-helloworld:latest"
-          REGION_ARGS=()
-          if [ -n "${{ vars.LOCATION }}" ]; then
-            REGION_ARGS+=(location="${{ vars.LOCATION }}")
-          fi
-          if [ -n "${{ vars.DOC_INTEL_LOCATION }}" ]; then
-            REGION_ARGS+=(docIntelLocation="${{ vars.DOC_INTEL_LOCATION }}")
-          fi
-          if [ -n "${{ vars.EXISTING_CONTAINERAPPS_ENVIRONMENT_ID }}" ]; then
-            REGION_ARGS+=(existingContainerAppsEnvironmentId="${{ vars.EXISTING_CONTAINERAPPS_ENVIRONMENT_ID }}")
-          fi
-          # The web app's public host name and its managed certificate, kept on every deployment.
-          if [ -n "${{ vars.CUSTOM_DOMAIN }}" ]; then
-            REGION_ARGS+=(customDomain="${{ vars.CUSTOM_DOMAIN }}" customDomainCertificateId="${{ vars.CUSTOM_DOMAIN_CERTIFICATE_ID }}")
-          fi
+          ARGS=()
+          [ -n "$OPT_LOCATION" ] && ARGS+=(location="$OPT_LOCATION")
+          [ -n "$OPT_DOC_INTEL_LOCATION" ] && ARGS+=(docIntelLocation="$OPT_DOC_INTEL_LOCATION")
+          [ -n "$OPT_EXISTING_CAE" ] && ARGS+=(existingContainerAppsEnvironmentId="$OPT_EXISTING_CAE")
+          # The web app's public host name and its managed certificate, kept on every infrastructure pass.
+          [ -n "$OPT_CUSTOM_DOMAIN" ] && ARGS+=(customDomain="$OPT_CUSTOM_DOMAIN" customDomainCertificateId="$OPT_CUSTOM_DOMAIN_CERT")
           out=$(az deployment group create -g "$RG" -f infra/main.bicep \
             -p @source-parameters.json env="$ENV_NAME" image="$IMAGE_PLACEHOLDER" browserImage="$IMAGE_PLACEHOLDER" \
-               entraTenantId="${{ vars.ENTRA_TENANT_ID }}" entraClientId="${{ vars.ENTRA_CLIENT_ID }}" \
-               pgAdminGroupObjectId="${{ vars.PG_ADMIN_GROUP_ID }}" pgAdminGroupName="${{ vars.PG_ADMIN_GROUP_NAME }}" \
-               "${REGION_ARGS[@]}" \
+               entraTenantId="$ENTRA_TENANT_ID" entraClientId="$ENTRA_CLIENT_ID" \
+               pgAdminGroupObjectId="$PG_ADMIN_GROUP_ID" pgAdminGroupName="$PG_ADMIN_GROUP_NAME" \
+               "${ARGS[@]}" \
             --query properties.outputs -o json)
           echo "acr=$(echo "$out" | jq -r .acrLoginServer.value)" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push image
+      - name: Resolve image names
         run: |
-          az acr login -n "${{ steps.infra.outputs.acr }}"
-          IMAGE="${{ steps.infra.outputs.acr }}/superagent:${{ github.sha }}"
-          docker build -t "$IMAGE" .
-          docker push "$IMAGE"
-          # Sandbox / browser variant used by the on-demand Job (main.bicep derives the tag).
-          BROWSER_IMAGE="${{ steps.infra.outputs.acr }}/superagent-browser:${{ github.sha }}"
-          docker build -f Dockerfile.browser -t "$BROWSER_IMAGE" .
-          docker push "$BROWSER_IMAGE"
-          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          ACR="${{ steps.bootstrap.outputs.acr || steps.plan.outputs.acr }}"
+          echo "ACR=$ACR" >> "$GITHUB_ENV"
+          echo "IMAGE=$ACR/superagent:${{ github.sha }}" >> "$GITHUB_ENV"
+          echo "BROWSER_IMAGE=$ACR/superagent-browser:${{ github.sha }}" >> "$GITHUB_ENV"
+          az acr login -n "$ACR"
 
-      - name: Deploy new revision
-        id: deploy
+      - uses: docker/setup-buildx-action@v3
+
+      # Both images in parallel, sharing the npm ci / build stage, with layer cache kept in the GitHub Actions cache.
+      # Tags come from IMAGE / BROWSER_IMAGE in the environment (main.bicep derives the browser tag the same way).
+      - name: Build and push images
+        uses: docker/bake-action@v6
+        with:
+          source: .
+          files: docker-bake.hcl
+          push: true
+
+      - name: Deploy new revision (full infrastructure pass)
+        id: deploy_full
+        if: steps.plan.outputs.mode != 'fast'
         run: |
-          REGION_ARGS=()
-          if [ -n "${{ vars.LOCATION }}" ]; then
-            REGION_ARGS+=(location="${{ vars.LOCATION }}")
-          fi
-          if [ -n "${{ vars.DOC_INTEL_LOCATION }}" ]; then
-            REGION_ARGS+=(docIntelLocation="${{ vars.DOC_INTEL_LOCATION }}")
-          fi
-          if [ -n "${{ vars.EXISTING_CONTAINERAPPS_ENVIRONMENT_ID }}" ]; then
-            REGION_ARGS+=(existingContainerAppsEnvironmentId="${{ vars.EXISTING_CONTAINERAPPS_ENVIRONMENT_ID }}")
-          fi
-          # The web app's public host name and its managed certificate, kept on every deployment.
-          if [ -n "${{ vars.CUSTOM_DOMAIN }}" ]; then
-            REGION_ARGS+=(customDomain="${{ vars.CUSTOM_DOMAIN }}" customDomainCertificateId="${{ vars.CUSTOM_DOMAIN_CERTIFICATE_ID }}")
-          fi
+          ARGS=()
+          [ -n "$OPT_LOCATION" ] && ARGS+=(location="$OPT_LOCATION")
+          [ -n "$OPT_DOC_INTEL_LOCATION" ] && ARGS+=(docIntelLocation="$OPT_DOC_INTEL_LOCATION")
+          [ -n "$OPT_EXISTING_CAE" ] && ARGS+=(existingContainerAppsEnvironmentId="$OPT_EXISTING_CAE")
+          # The web app's public host name and its managed certificate, kept on every infrastructure pass.
+          [ -n "$OPT_CUSTOM_DOMAIN" ] && ARGS+=(customDomain="$OPT_CUSTOM_DOMAIN" customDomainCertificateId="$OPT_CUSTOM_DOMAIN_CERT")
           out=$(az deployment group create -g "$RG" -f infra/main.bicep \
             -p @source-parameters.json env="$ENV_NAME" image="$IMAGE" \
-               entraTenantId="${{ vars.ENTRA_TENANT_ID }}" entraClientId="${{ vars.ENTRA_CLIENT_ID }}" \
-               pgAdminGroupObjectId="${{ vars.PG_ADMIN_GROUP_ID }}" pgAdminGroupName="${{ vars.PG_ADMIN_GROUP_NAME }}" \
-               "${REGION_ARGS[@]}" \
+               entraTenantId="$ENTRA_TENANT_ID" entraClientId="$ENTRA_CLIENT_ID" \
+               pgAdminGroupObjectId="$PG_ADMIN_GROUP_ID" pgAdminGroupName="$PG_ADMIN_GROUP_NAME" \
+               "${ARGS[@]}" \
             --query properties.outputs -o json)
           echo "url=$(echo "$out" | jq -r .webUrl.value)" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy new revision (image only)
+        id: deploy_fast
+        if: steps.plan.outputs.mode == 'fast'
+        run: |
+          P="sa-${ENV_NAME}"
+          az containerapp update -g "$RG" -n "$P-web" --image "$IMAGE" -o none & web=$!
+          az containerapp update -g "$RG" -n "$P-worker" --image "$IMAGE" -o none & worker=$!
+          az containerapp job update -g "$RG" -n "$P-migrate" --image "$IMAGE" -o none & migrate=$!
+          az containerapp job update -g "$RG" -n "$P-sandbox" --image "$BROWSER_IMAGE" -o none & sandbox=$!
+          fail=0
+          for pid in $web $worker $migrate $sandbox; do wait "$pid" || fail=1; done
+          [ "$fail" = 0 ] || exit 1
+          FQDN=$(az containerapp show -g "$RG" -n "$P-web" --query properties.configuration.ingress.fqdn -o tsv)
+          echo "url=https://$FQDN" >> "$GITHUB_OUTPUT"
 
       - name: Run migrations job and wait
         run: |
           JOB="sa-${ENV_NAME}-migrate"
           EXEC=$(az containerapp job start -g "$RG" -n "$JOB" --query name -o tsv)
-          for i in $(seq 1 60); do
+          for i in $(seq 1 120); do
             STATUS=$(az containerapp job execution show -g "$RG" -n "$JOB" --job-execution-name "$EXEC" --query properties.status -o tsv)
             echo "migrate: $STATUS"
             [ "$STATUS" = "Succeeded" ] && exit 0
             [ "$STATUS" = "Failed" ] && exit 1
-            sleep 10
+            sleep 5
           done
           exit 1
 
       - name: Smoke test
         run: |
-          for i in $(seq 1 30); do curl -fsS "${{ steps.deploy.outputs.url }}/healthz" && exit 0; sleep 5; done
+          URL="${{ steps.deploy_full.outputs.url || steps.deploy_fast.outputs.url }}"
+          for i in $(seq 1 30); do curl -fsS "$URL/healthz" && exit 0; sleep 5; done
           exit 1
