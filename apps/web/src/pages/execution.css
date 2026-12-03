@@ -578,6 +578,10 @@
 /* v2 type pass: 22 titles · 15 column headings · 14 body · 13 secondary · 12 labels and meta · 11 tags. */
 .room .exec-drawer { font-size: 13px; line-height: 1.55; }
 .room .exec-drawer .exec-pane-head h2 { font-size: 15px; }
+/* The drawer's title and Close stay in view while its details scroll. */
+.room .exec-drawer .exec-drawer-head { position: sticky; top: calc(-1 * var(--space-md)); z-index: 1; align-items: center;
+  margin: calc(-1 * var(--space-md)) calc(-1 * var(--space-lg)) 0; padding: var(--space-md) var(--space-lg) var(--space-xs);
+  background: var(--color-paper-2); border-bottom: 1px solid var(--color-soft-rule); }
 .room .exec-drawer dl { gap: var(--space-xs); }
 .room .exec-drawer dt { font-size: 12px; color: var(--color-subtle); }
 .room .exec-drawer dd, .room .exec-drawer p, .room .exec-drawer li { font-size: 13px; }
