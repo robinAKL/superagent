@@ -1,39 +1,40 @@
-/* Light workspace surfaces, semantic text and interaction colors. */
+/* Hallmark · genre: modern-minimal · scope: app · brand: INNOPRO · redesign: restyle */
+/* Layered charcoal surfaces, champagne text and gold for active controls. */
 :root {
-  color-scheme: light;
-  --color-paper: #ffffff;
-  --color-paper-2: #f6f8fb;
-  --color-paper-3: #edf2f8;
-  --color-well: #e8eef6;
-  --color-ink: #192533;
-  --color-muted: #46566a;
-  --color-subtle: #58697d;
-  --color-rule: #c9d4e2;
-  --color-soft-rule: #dde5ef;
-  --color-accent: #1e56a6;
-  --color-accent-ink: #ffffff;
-  --color-accent-hover: #174582;
-  --color-focus: #2468c6;
-  --color-success: #17683d;
-  --color-warning: #805500;
-  --color-error: #a32d35;
+  color-scheme: dark;
+  --color-paper: #202124;
+  --color-paper-2: #27282c;
+  --color-paper-3: #2e3034;
+  --color-well: #36373c;
+  --color-ink: #f2eee6;
+  --color-muted: #c2bcb1;
+  --color-subtle: #aea89e;
+  --color-rule: #525156;
+  --color-soft-rule: #3c3d42;
+  --color-accent: #d6b574;
+  --color-accent-ink: #24201a;
+  --color-accent-hover: #e3c489;
+  --color-focus: #e9cb92;
+  --color-success: #8bc5a0;
+  --color-warning: #e2bd78;
+  --color-error: #e5a09b;
   /* Destructive actions and faults: one red, its edge, its quiet fill and the ink on it. */
-  --color-danger: #be3039;
-  --color-danger-edge: #eaaeb2;
-  --color-danger-fill: #fff0f0;
-  --color-danger-fill-hover: #ffe0e1;
-  --color-danger-ink: #9c2430;
-  /* Overlays and elevation for the workspace. */
-  --color-backdrop: rgba(25, 37, 51, 0.42);
-  --color-shadow: rgba(25, 37, 51, 0.16);
-  --color-shadow-soft: rgba(25, 37, 51, 0.08);
+  --color-danger: #e5484d;
+  --color-danger-edge: rgba(239, 68, 68, 0.45);
+  --color-danger-fill: rgba(127, 29, 29, 0.35);
+  --color-danger-fill-hover: rgba(153, 27, 27, 0.55);
+  --color-danger-ink: #fecaca;
+  /* Overlays and elevation on the dark paper. */
+  --color-backdrop: rgba(19, 19, 22, 0.65);
+  --color-shadow: rgba(19, 19, 22, 0.35);
+  --color-shadow-soft: rgba(19, 19, 22, 0.13);
   /* Entity types in the ontology and SOP graphs: one hue per type. */
-  --color-type-tool: #245d91;
-  --color-type-employee: #75459a;
-  --color-type-process: #216b5c;
-  --color-type-object: #79561f;
-  --color-type-rule: #a44532;
-  --color-type-source: #526477;
+  --color-type-tool: #8fb4d9;
+  --color-type-employee: #c9a2e0;
+  --color-type-process: #7fc6b4;
+  --color-type-object: #d6b574;
+  --color-type-rule: #e39a8a;
+  --color-type-source: #9aa3ad;
   --space-2xs: 4px;
   --space-xs: 8px;
   --space-sm: 12px;
