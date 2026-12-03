@@ -39,14 +39,18 @@ describe('link-desktop Windows installer & tray', () => {
     // from the web page (LINK_CLIENT_SETUP) and once after the computer first connects.
     assert.match(cs, /Local clients \/ 本地客户端/);
     assert.match(cs, /"安装并登录"/);
-    assert.match(cs, /"选择项目文件夹"/);
+    // A client's first folder is the default workspace (no folder picker); Change and Add still let the person pick.
+    assert.match(cs, /"连接默认工作区"/);
+    assert.doesNotMatch(cs, /"选择项目文件夹"/);
+    assert.match(cs, /DefaultWorkspaceFolder\(\)/);
+    assert.match(cs, /Path\.Combine\(root, "workspace"\)/);
     // Each connected folder shows its full path with Change (same project id, so the bound employee follows) and
     // Remove; the web's folder button opens this window and never adds a second folder by itself.
     assert.match(cs, /change.Text = "更换"/);
     assert.match(cs, /remove.Text = "移除"/);
-    assert.match(cs, /ConnectFolder\(choice, replaceProjectId\)/);
+    assert.match(cs, /ConnectFolder\(choice, replaceProjectId, defaultFolder\)/);
     assert.match(cs, /projectId = replaceProjectId;/);
-    assert.match(cs, /IsUserProfileRoot\(folder\.SelectedPath\)/);
+    assert.match(cs, /IsUserProfileRoot\(selected\)/);
     assert.doesNotMatch(cs, /"再连接一个文件夹"/);
     assert.match(cs, /LINK_CLIENT_SETUP:/);
     assert.match(cs, /MaybeGuideClients\(\)/);
