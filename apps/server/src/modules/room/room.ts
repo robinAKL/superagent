@@ -575,9 +575,12 @@ export class CommandRoom {
       .map(copyRoom);
   }
 
-  /** An owner, or someone who answers for at least one digital employee, may start a group. */
+  /**
+   * Every signed-in person in the company may start a group. Who is not an owner may still only put in the digital
+   * employees they answer for (see checkedEmployees).
+   */
   canCreateRoom(viewer: Viewer): boolean {
-    return isOwner(viewer) || this.employees().some((employee) => employee.ownerUserId === viewer.userId);
+    return Boolean(viewer.userId);
   }
 
   /** An owner, or whoever started the group. The company room is the owners' alone. */

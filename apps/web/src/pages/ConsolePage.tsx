@@ -27,6 +27,9 @@ const TEXT = {
     revoke: 'Disconnect this computer', revokeAsk: 'Disconnect “{name}”? Link on it stops taking work until it is paired again.', failed: 'Could not save. Try again.',
     st_registered: 'Online', st_live: 'Working', st_waiting_auth: 'Needs sign-in', st_offline: 'Offline', st_revoked: 'Disconnected',
     strict: 'Strict', standard: 'Standard', full: 'Allow all',
+    mine: 'My digital employees', mineHelp: 'The digital employees you answer for. Their work comes to you.',
+    mineNone: 'You do not have a digital employee yet. Connect a computer below, then choose “Create a digital employee here”.',
+    onComputer: 'On {name}', notOnComputer: 'Not on a computer yet', paused: 'Paused',
   },
   zh: {
     account: '我的账号', name: '用户名', email: '邮箱', company: '公司', role: '角色', noRole: '还没有角色，请找管理员分配',
@@ -39,11 +42,14 @@ const TEXT = {
     revoke: '断开这台电脑', revokeAsk: '断开「{name}」？断开后这台电脑上的 Link 不再接活；要再用，在 Link 托盘点「重新绑定」。', failed: '没有保存成功，请重试。',
     st_registered: '在线', st_live: '工作中', st_waiting_auth: '需要登录', st_offline: '离线', st_revoked: '已断开',
     strict: '严格', standard: '标准', full: '全部放行',
+    mine: '我负责的数字员工', mineHelp: '由你负责的数字员工，它们的工作向你汇报。',
+    mineNone: '你还没有数字员工。在下面连接电脑后，点「在这台电脑上创建数字员工」。',
+    onComputer: '在 {name} 上', notOnComputer: '还没放到电脑上', paused: '已暂停',
   },
 } satisfies Dict<string>;
 
 type Device = LinkDevice & { createdBy?: string; revokedAt?: number | null };
-interface Roster { viewer?: { userId: string }; employees?: Array<{ id: string; name: string; duty: string }> }
+interface Roster { viewer?: { userId: string }; employees?: Array<{ id: string; name: string; duty: string; status?: string; ownerUserId?: string }> }
 interface Policy { policy: { maxMode: PermissionModeName }; canSet: boolean }
 
 export function ConsolePage() {
@@ -87,6 +93,8 @@ export function ConsolePage() {
 
   const maxMode = policy?.policy.maxMode ?? 'full';
   const names = new Map((roster?.employees ?? []).map((employee) => [employee.id, employee.name]));
+  // An owner's roster has every employee: here only the ones this person answers for.
+  const mine = (roster?.employees ?? []).filter((employee) => employee.ownerUserId === roster?.viewer?.userId);
   return (
     <div className="console-page">
       <header className="page-head">
@@ -98,6 +106,25 @@ export function ConsolePage() {
       {error ? <p className="warn" role="alert">{error}</p> : null}
 
       {me ? <AccountCard me={me} t={t} /> : null}
+
+      <section className="panel console-section" aria-labelledby="console-mine" data-console-mine>
+        <h2 id="console-mine" className="h2">{t('mine')}</h2>
+        <p className="helper">{t('mineHelp')}</p>
+        {roster === null ? <p className="helper">…</p> : mine.length === 0 ? <p className="helper">{t('mineNone')}</p> : (
+          <ul className="console-mine-list">
+            {mine.map((employee) => {
+              const on = (devices ?? []).filter((device) => (device.capabilities.roomAssignments ?? []).some((binding) => binding.employeeId === employee.id));
+              return (
+                <li key={employee.id} data-console-mine-employee={employee.id}>
+                  <strong>@{employee.name}</strong>
+                  {employee.duty ? <span className="helper"> · {employee.duty}</span> : null}
+                  <span className="helper"> · {employee.status === 'paused' ? t('paused') : on.length ? on.map((device) => t('onComputer').replace('{name}', device.name)).join('、') : t('notOnComputer')}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       <section className="panel console-section" aria-labelledby="console-limit">
         <h2 id="console-limit" className="h2">{t('limit')}</h2>

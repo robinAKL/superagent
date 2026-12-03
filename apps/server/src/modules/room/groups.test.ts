@@ -69,8 +69,11 @@ it('people in a group see its whole conversation and board; others see nothing o
 
 it('someone who is not an owner starts groups with, and changes, only the employees they answer for', () => {
   const room = new CommandRoom(employees);
-  assert.equal(room.canCreateRoom(stranger), false);
-  assert.throws(() => room.createRoom(stranger, { name: 'x' }, 't'), /forbidden/);
+  // Any employee may start a group, but only with the digital employees they answer for.
+  assert.equal(room.canCreateRoom(stranger), true);
+  const { room: own } = room.createRoom(stranger, { name: '我的组' }, 't');
+  assert.deepEqual(own.employeeIds, []);
+  assert.throws(() => room.createRoom(stranger, { name: 'x', employeeIds: ['emp-dev'] }, 't'), /forbidden/);
   assert.throws(() => room.createRoom(dev, { name: 'x', employeeIds: ['emp-sales'] }, 't'), /forbidden/);
 
   const { room: group } = room.createRoom(dev, { name: '开发组', employeeIds: ['emp-dev'] }, 't');
@@ -129,7 +132,7 @@ it('groups over HTTP: create, list, post, refuse outsiders and archived groups',
   const listed = await app.inject({ method: 'GET', url: '/api/v1/room/rooms', headers: DEV });
   expect(listed.json().rooms.map((room: { id: string }) => room.id)).toEqual([DEFAULT_ROOM_ID, group.id]);
   expect(listed.json().canCreate).toBe(true);
-  expect((await app.inject({ method: 'GET', url: '/api/v1/room/rooms', headers: STRANGER })).json().canCreate).toBe(false);
+  expect((await app.inject({ method: 'GET', url: '/api/v1/room/rooms', headers: STRANGER })).json().canCreate).toBe(true);
 
   const roster = await app.inject({ method: 'GET', url: `/api/v1/room/roster?roomId=${group.id}`, headers: OWNER });
   expect(roster.json().employees.map((employee: { id: string }) => employee.id)).toEqual(['emp-dev']);
