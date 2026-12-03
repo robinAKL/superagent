@@ -1145,6 +1145,21 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     return () => window.clearTimeout(timer);
   }, [messages, tasks]);
 
+  // The @ list closes on a click or tap anywhere outside it, or on Escape wherever the focus is, like any menu.
+  // The @ button toggles it itself, so a press on it is left to its own click.
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('#room-mentions, [data-mention-toggle]')) return;
+      setMentionOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setMentionOpen(false); };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
+  }, [mentionOpen]);
+
   function startWith(text: string) {
     changeDraft(text);
     window.setTimeout(() => { const el = input.current; if (el) { el.focus(); el.setSelectionRange(text.length, text.length); } }, 0);
@@ -1161,7 +1176,6 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
             {employees.slice(0, 4).map((employee) => <span key={employee.id} className="room-face" aria-hidden="true" data-initials={initials(employee.name)} />)}
           </span>
           {viewer?.owner ? <button type="button" className="btn" aria-expanded={flowsOpen} aria-controls="room-flows" onClick={() => setFlowsOpen((open) => !open)}><Icon name="flow" /><span>{t('业务流程')}</span></button> : null}
-          {viewer ? <button type="button" className="btn primary" onClick={() => { startWith('@'); setMentionOpen(true); }}>{t('+ 新任务')}</button> : null}
         </div>
         {messages.length > 0 ? (
           <div className="room-filters" role="toolbar" aria-label={t('筛选对话')}>
@@ -1336,7 +1350,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                 <input ref={filePicker} type="file" multiple hidden data-room-file-input onChange={(event) => { if (event.target.files) addFiles([...event.target.files]); event.target.value = ''; }} />
                 <button type="button" className="room-chip room-chip-action" data-attach disabled={!viewer || pendingFiles.length >= MAX_FILES_PER_MESSAGE}
                   title={`${t('添加文件')}（${t('单个文件不超过')} ${sizeLabel(maxFileBytes)}）`} onClick={() => filePicker.current?.click()}><Icon name="file" size={14} />{t('文件')}</button>
-                <button type="button" className="room-chip room-chip-action" aria-haspopup="listbox" aria-expanded={mentionOpen} disabled={!viewer} onClick={() => { setMentionActive(0); setMentionOpen((open) => !open); input.current?.focus(); }}>{t('@ 提及')}</button>
+                <button type="button" className="room-chip room-chip-action" data-mention-toggle aria-haspopup="listbox" aria-expanded={mentionOpen} disabled={!viewer} onClick={() => { setMentionActive(0); setMentionOpen((open) => !open); input.current?.focus(); }}>{t('@ 提及')}</button>
                 <span>{t('Enter 发送，Shift+Enter 换行')}</span>
                 <button type="submit" className="room-send" disabled={sending || !viewer || pendingFiles.some((file) => file.state === 'uploading')}><Icon name="send" size={16} />{t('发送')}</button>
               </div>
