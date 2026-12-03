@@ -1,4 +1,4 @@
-.topbar { height: var(--header); display: flex; align-items: center; gap: var(--space-lg); padding: 0 var(--space-lg); border-bottom: 1px solid var(--color-soft-rule); }
+.topbar { min-height: var(--header); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-md); padding: var(--space-xs) var(--space-lg); border-bottom: 1px solid var(--color-soft-rule); }
 .brand { color: var(--color-accent); font-weight: 700; letter-spacing: .03em; font-size: 17px; }
 .product { color: var(--color-muted); font-size: 14px; padding-left: var(--space-lg); border-left: 1px solid var(--color-rule); }
 .app { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); min-height: calc(100dvh - var(--header)); }
@@ -54,7 +54,8 @@ input, select { min-height: var(--control); border-radius: var(--radius-sm); bor
 .steps small { font-size: 11px; }
 @media (max-width: 600px) { .steps { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 
-.topbar-end { margin-left: auto; display: flex; align-items: center; gap: var(--space-md); min-width: 0; }
+.topbar-end { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); min-width: 0; }
+.topbar .who > span { overflow-wrap: anywhere; min-width: 0; }
 .topbar .who { display: flex; align-items: center; gap: var(--space-sm); font-size: 14px; min-width: 0; }
 /* Language choice: two joined buttons, the chosen one filled. */
 .lang-switch { display: inline-flex; border: 1px solid var(--color-rule); border-radius: var(--radius-sm); overflow: hidden; flex: none; }
@@ -63,8 +64,7 @@ input, select { min-height: var(--control); border-radius: var(--radius-sm); bor
 .lang-switch button[aria-pressed="true"] { background: var(--color-well); color: var(--color-accent); font-weight: 600; }
 .lang-switch button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 
-/* Scrollbars that belong to the dark theme instead of the system's white ones. */
-:root { color-scheme: dark; }
+/* Scrollbar colors follow the workspace palette. */
 * { scrollbar-width: thin; scrollbar-color: var(--color-rule) transparent; }
 *::-webkit-scrollbar { width: 10px; height: 10px; }
 *::-webkit-scrollbar-track { background: transparent; }
@@ -99,7 +99,7 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 /* Controls: every state, one filled primary per page, quiet and danger variants. */
 .btn { min-height: var(--control); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-xs); white-space: nowrap; transition: background-color var(--dur-micro) ease-out, border-color var(--dur-micro) ease-out, color var(--dur-micro) ease-out; }
 .btn:hover:not(:disabled) { border-color: var(--color-subtle); }
-.btn.primary:hover:not(:disabled) { background: var(--color-focus); border-color: var(--color-focus); }
+.btn.primary:hover:not(:disabled) { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
 .btn:active:not(:disabled) { transform: translateY(1px); }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
 .btn.quiet { background: transparent; border-color: transparent; color: var(--color-muted); padding-inline: var(--space-xs); }
@@ -142,27 +142,28 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 
 /* Top bar navigation (UX plan step 2): five destinations, two groups split by a rule; text links in one weight. */
 .topbar { position: sticky; top: 0; z-index: 20; background: var(--color-paper); }
-.topnav { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; margin-left: var(--space-md); }
-.topnav-group { display: flex; align-items: center; gap: var(--space-2xs); }
+.topnav { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-xs); min-width: 0; }
+.topnav-group { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs); }
 .topnav-group + .topnav-group { padding-left: var(--space-sm); border-left: 1px solid var(--color-rule); }
-.topnav .nav-item { min-height: var(--control); padding: 0 var(--space-sm); border-radius: var(--radius-sm); white-space: nowrap; font-size: 14px; transition: color var(--dur-micro) ease-out, background-color var(--dur-micro) ease-out; }
+.topnav .nav-item { min-height: var(--control); padding: 0 var(--space-xs); border-radius: var(--radius-sm); white-space: nowrap; font-size: 14px; transition: color var(--dur-micro) ease-out, background-color var(--dur-micro) ease-out; }
 .topnav .nav-item:hover { color: var(--color-ink); background: var(--color-paper-2); }
 .topnav .nav-item[aria-current="page"] { color: var(--color-ink); background: var(--color-well); box-shadow: inset 0 -2px var(--color-accent); }
 /* The page fills the width under the bar; at very wide screens the gutters grow, the measure does not. */
 .content { width: 100%; max-width: 1480px; margin: 0 auto; padding: var(--space-lg); }
+.content--room { max-width: none; padding: var(--space-sm) clamp(12px, 1.25vw, 20px); }
+@media (min-width: 801px) {
+  #root:has(> .content--room) { display: grid; grid-template-rows: auto minmax(0, 1fr); height: max(100dvh, 580px); }
+  .content--room { display: grid; grid-template-rows: minmax(0, 1fr); }
+}
 @media (max-width: 960px) {
-  .topbar { flex-wrap: wrap; height: auto; row-gap: 0; column-gap: var(--space-sm); padding-block: var(--space-xs) 0; }
-  .topbar .product { padding-left: var(--space-sm); white-space: nowrap; }
-  .topnav { order: 3; flex-basis: 100%; margin: 0 calc(-1 * var(--space-lg)); padding: 0 var(--space-lg) var(--space-2xs); overflow-x: auto; }
-  .content { padding: var(--space-md); }
+  .topbar .product { padding-left: var(--space-sm); }
+  .content:not(.content--room) { padding: var(--space-md); }
 }
 
 /* Getting started: the setup path in order, one row per step, the next one carries the action. */
+.getting-started > summary { cursor: pointer; font-weight: 600; }
 .getting-started { margin-bottom: var(--space-md); padding: var(--space-md) var(--space-lg); border: 1px solid var(--color-soft-rule); border-radius: var(--radius); background: var(--color-paper-2); }
-.getting-started-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
-.getting-started-head h2 { margin: 0; font-size: var(--text-title); }
-.getting-started-steps { list-style: none; margin: var(--space-sm) 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2xs) var(--space-lg); counter-reset: step; }
-@media (max-width: 960px) { .getting-started-steps { grid-template-columns: minmax(0, 1fr); } }
+.getting-started-steps { list-style: none; margin: var(--space-sm) 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: var(--space-2xs) var(--space-lg); counter-reset: step; }
 .getting-started-steps li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); min-height: var(--control); padding: var(--space-2xs) 0; border-bottom: 1px solid var(--color-soft-rule); counter-increment: step; }
 .getting-started-name { color: var(--color-muted); font-size: 14px; }
 .getting-started-name::before { content: counter(step) "  "; font-variant-numeric: tabular-nums; color: var(--color-subtle); }
@@ -269,32 +270,18 @@ button, input, select, textarea { font-family: inherit; }
 
 /* Phones: rows that scroll sideways show no scrollbar; their items keep their size instead of breaking into columns. */
 @media (max-width: 800px) {
-  .topnav, .room .room-head .room-filters, .room-agents ul, .setup-sections { scrollbar-width: none; }
-  .topnav::-webkit-scrollbar, .room .room-head .room-filters::-webkit-scrollbar, .room-agents ul::-webkit-scrollbar, .setup-sections::-webkit-scrollbar { display: none; }
-  .topnav .nav-item, .room-filters .room-chip { flex-shrink: 0; white-space: nowrap; }
-  /* Six destinations fit in two rows on a phone instead of hiding half of them off-screen. */
-  .topnav { flex-wrap: wrap; overflow-x: visible; row-gap: 2px; }
-  .topnav-group + .topnav-group { border-left: 0; padding-left: 0; }
-  .exec-room.room .room-head .room-filters { flex-wrap: wrap; overflow-x: visible; row-gap: 6px; }
-  .exec-room.room .room-head .room-filters .room-search { flex: 1 1 100%; }
-  /* Getting started: the title on its own line, the next step and its link below, never split letter by letter. */
-  .getting-started-head { flex-wrap: wrap; }
-  .getting-started-head h2 { flex: 1 1 100%; }
-  .getting-started-next, .getting-started-link { white-space: nowrap; }
-  .getting-started-next { flex-wrap: wrap; }
+  .room-agents ul, .setup-sections { scrollbar-width: none; }
+  .room-agents ul::-webkit-scrollbar, .setup-sections::-webkit-scrollbar { display: none; }
   /* The two room links side by side under the members. */
   .room-agents-foot { grid-template-columns: 1fr 1fr; }
   .room-agents-foot a { justify-content: center; font-size: 13px; }
 }
 
-/* Phones: the top bar is two rows (brand with language and sign-out, then the menu), and the room puts the
-   conversation first: members are the avatars in the room head, so the member strip and its links step aside. */
+/* Phones: tighten the header spacing and prioritize the conversation. */
 @media (max-width: 560px) {
   .topbar { padding-inline: var(--space-md); column-gap: var(--space-xs); }
   .topbar .product { padding-left: var(--space-xs); font-size: 13px; }
-  .topnav { margin: 0 calc(-1 * var(--space-md)); padding: 0 var(--space-md) var(--space-2xs); }
   .topbar-end { margin-left: auto; gap: var(--space-2xs); }
-  .topbar-end .who > span:first-child { display: none; }
   .topbar-end .who .btn { padding-inline: var(--space-xs); }
   .room .room-agents { display: none; }
   .room .room-head h1 { font-size: 20px; }
@@ -334,4 +321,4 @@ button, input, select, textarea { font-family: inherit; }
   .emp-feedback .data-table td { display: block; padding: 0; border: 0; }
   .emp-feedback .data-table td.num { text-align: left; color: var(--color-muted); font-size: 12px; }
 }
-.company-switch { min-height: 32px; max-width: 220px; }
+.company-switch { min-height: 32px; max-width: min(220px, 100%); }

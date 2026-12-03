@@ -200,7 +200,7 @@ function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
           ) : null}
         </span>
       </header>
-      <main className="content">
+      <main className={page === 'room' ? 'content content--room' : 'content'}>
         {roles !== null && roles.length === 0 ? <section className="panel" role="alert"><p>{t('noRole')}</p></section> : pages[page]()}
       </main>
     </>

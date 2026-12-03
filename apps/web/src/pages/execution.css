@@ -46,7 +46,7 @@
 
 /* Command room: the page itself does not scroll on a desktop; the transcript, the task list and the drawer do. */
 @media (min-width: 801px) {
-  .exec-room { height: calc(100dvh - var(--header) - 48px); min-height: 0; }
+  .exec-room { min-height: 0; }
   .exec-room .exec-grid { grid-template-rows: minmax(0, 1fr); }
   .exec-room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1.2fr) minmax(200px, .6fr) minmax(280px, .9fr); }
 }
@@ -112,7 +112,7 @@
 .room .command-workflows { padding: var(--space-xs) var(--space-md); }
 .room .exec-approvals { border-left: 3px solid var(--color-warning); }
 /* Conversation fills leftover width; the task board stays a 336px column (DoD 320–360). */
-.room .exec-grid { grid-template-columns: minmax(0, 1fr) 336px; gap: var(--space-lg); }
+.room .exec-grid { grid-template-columns: minmax(0, 1fr) clamp(240px, 21vw, 300px); gap: var(--space-lg); }
 .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 280px minmax(280px, 340px); }
 .room .exec-pane { padding: 0; overflow: hidden; }
 
@@ -125,7 +125,7 @@
 .room-chat-id { display: grid; min-width: 0; }
 .room-chat-id strong { font-size: 15px; }
 .room-chat-id span { font-size: 12.5px; color: var(--color-muted); }
-.room .exec-stream { padding: var(--space-md) var(--space-lg); gap: var(--space-md); }
+.room .exec-stream { padding: var(--space-sm) var(--space-md); gap: var(--space-md); }
 .room .exec-message { border: 1px solid var(--color-soft-rule); border-radius: 12px; padding: var(--space-sm) var(--space-md); background: var(--color-paper); max-width: 88%; }
 .room .exec-message[data-mine="yes"] { align-self: flex-end; background: color-mix(in srgb, var(--color-accent) 9%, var(--color-paper-2)); border-color: color-mix(in srgb, var(--color-accent) 25%, transparent); }
 .room .exec-message[data-kind="report"] { border-left: 3px solid var(--color-success); }
@@ -160,11 +160,11 @@
 .room-start > .icon:last-child { color: var(--color-subtle); }
 
 /* Composer: one box with @, hint and a round send button */
-.room-composer { margin: 0; padding: 0 var(--space-lg) var(--space-md); position: relative; }
-.room-composer-box { border: 1px solid var(--color-rule); border-radius: 14px; background: var(--color-paper); padding: var(--space-sm) var(--space-sm) var(--space-xs) var(--space-md); position: relative; }
+.room-composer { margin: 0; padding: 0 var(--space-md) var(--space-xs); position: relative; }
+.room-composer-box { border: 1px solid var(--color-rule); border-radius: var(--radius); background: var(--color-paper-2); padding: var(--space-2xs) var(--space-xs) var(--space-2xs) var(--space-sm); position: relative; }
 .room-composer-box:focus-within { border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-rule)); }
-.room .room-composer textarea { border: 0; background: transparent; padding: var(--space-2xs) 0; min-height: 52px; resize: none; overflow-y: auto; outline: none; font: inherit; font-size: 15px; }
-.room-composer-bar { justify-content: space-between; }
+.room .room-composer textarea { display: block; border: 0; background: transparent; padding: var(--space-2xs) 0; min-height: 32px; resize: none; overflow-y: auto; outline: none; font: inherit; font-size: 15px; }
+.room-composer-bar { justify-content: space-between; gap: var(--space-xs); }
 .room-composer-bar > span { flex: 1; font-size: 12.5px; color: var(--color-subtle); }
 .room-icon-btn { display: inline-grid; place-items: center; width: 34px; height: 34px; min-height: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 8px;
   background: transparent !important; color: var(--color-muted); cursor: pointer; }
@@ -318,7 +318,7 @@
 .room-pending-file small { color: var(--color-muted); white-space: nowrap; }
 .room-pending-file button { display: grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
 .room-pending-file button:hover { background: var(--color-paper-3); }
-.room .room-side-tabs { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: flex-end; justify-content: flex-start; gap: var(--space-sm); }
+.room .room-side-tabs { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-start; gap: var(--space-2xs); }
 .room-side-tabs > button { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--color-muted); padding: 0 var(--space-xs) 4px; cursor: pointer; font: inherit; }
 .room-side-tabs > button h2 { margin: 0; color: inherit; }
 .room-side-tabs > button[aria-selected='true'] { color: var(--color-ink); border-bottom-color: var(--color-accent); }
@@ -364,7 +364,7 @@
 
 /* ---- Members: Super Agent first, then each digital employee with what it is doing right now. ---- */
 /* Two columns now that the members are a tab beside the tasks (the group list is the page's own left column). */
-.room .exec-grid { grid-template-columns: minmax(0, 1fr) 336px; }
+.room .exec-grid { grid-template-columns: minmax(0, 1fr) clamp(240px, 21vw, 300px); }
 .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 260px minmax(280px, 320px); }
 .room-agents { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .room-agents-title { display: flex; align-items: center; gap: var(--space-xs); margin: var(--space-2xs) 0 var(--space-sm); font-size: 20px; }
@@ -400,7 +400,7 @@
 
 /* Medium screens: members become a strip above the conversation. */
 @media (max-width: 1200px) and (min-width: 801px) {
-  .room .exec-grid, .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: auto minmax(0, 1fr); }
+  .room .exec-grid, .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 240px; grid-template-rows: auto minmax(0, 1fr); }
   .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) 260px minmax(260px, 300px); }
   .room-agents { grid-column: 1 / -1; overflow: visible; flex-direction: row; align-items: center; gap: var(--space-sm); }
   .room-agents-title { display: none; }
@@ -410,7 +410,7 @@
   .room-agents-foot { margin-top: 0; padding-top: 0; flex: 0 0 auto; }
   .room-agents-foot a { min-height: 30px; font-size: 12px; white-space: nowrap; }
   /* With a task open, its details take the task board's place: the conversation keeps its width. */
-  .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) minmax(300px, 340px); }
+  .room .exec-grid:has(.exec-drawer) { grid-template-columns: minmax(0, 1fr) minmax(240px, 290px); }
   .room .exec-grid:has(.exec-drawer) .room-tasks { display: none; }
 }
 @media (max-width: 800px) {
@@ -520,27 +520,30 @@
 @media (min-width: 1201px) {
   .room .exec-grid, .room .exec-grid:has(.exec-drawer) { gap: 0; }
   .room .room-agents { padding: var(--space-md) var(--space-md) var(--space-md) 0; border-right: 1px solid var(--color-soft-rule); }
-  .room .room-chat.panel { padding: var(--space-md) var(--space-lg) 0; }
+  .room .room-chat.panel { padding: var(--space-sm) var(--space-md) 0; }
   .room .room-tasks.panel { padding: var(--space-md) 0 var(--space-md) var(--space-md); border: 0; border-left: 1px solid var(--color-soft-rule); border-radius: 0; }
   .room .exec-drawer { margin-left: var(--space-md); }
 }
-/* The message box: gold-tinted edge on a raised surface. */
-.room-composer-box { border-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-rule)); background: var(--color-paper-2); }
-/* Task cards: a full thin border; gold only for the one running or open, amber edge while waiting. No side bars. */
+/* Task cards: a full thin border; accent for the one running or open, amber edge while waiting. No side bars. */
 .room .exec-task, .room .exec-task[data-status="waiting"] { border: 1px solid var(--color-rule); }
 .room .exec-task[data-status="waiting"] { border-color: color-mix(in srgb, var(--color-warning) 35%, var(--color-rule)); }
 .room .exec-task[data-status="running"], .room .exec-task[aria-current="true"] { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 6%, var(--color-paper-2)); }
 
-/* Filters on the title row, between 指挥室 and the actions. */
-.room .room-head .room-filters { flex: 1; min-width: 0; margin: 0 var(--space-lg); padding: 0; border: 0; flex-wrap: nowrap; overflow-x: auto; }
-.room .room-head .room-search { margin-left: auto; }
-@media (max-width: 1200px) {
-  .room .room-head { flex-wrap: wrap; }
-  .room .room-head .room-filters { order: 3; flex: 1 1 100%; margin: var(--space-xs) 0 0; }
+/* Let filters claim a new line when the room title and actions need the space. */
+.room .page-head.room-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-md); }
+.room .room-head .room-filters { flex: 1 1 36rem; margin: 0; padding: 0; border: 0; }
+.room-filters .room-chip { flex: none; white-space: nowrap; }
+.room-filters .room-chip[aria-pressed="true"] { background: var(--color-well); border-color: var(--color-rule); color: var(--color-accent); }
+.room-filters .room-chip[aria-pressed="true"] span { color: inherit; }
+.room-filters .room-search { flex: 0 1 13rem; min-width: 0; max-width: 100%; }
+.room .room-search input { width: 100%; min-width: 0; }
+.room-search .icon { flex: none; }
+.room .room-head .page-head-actions { flex: 0 1 auto; width: auto; margin-left: auto; }
+.room .room-title-name, .room .room-title-purpose { white-space: normal; overflow-wrap: anywhere; }
+.room .room-title-row .room-icon-btn { flex: none; }
+@media (max-width: 560px) {
+  .room-filters .room-search { flex: 1 1 100%; }
 }
-.room .page-head.room-head { display: flex; align-items: center; gap: var(--space-md); }
-.room .page-head.room-head h1 { flex: none; }
-.room .room-head .page-head-actions { flex: none; margin-left: 0; }
 
 /* v2 type scale in the room: small column headings, 14px conversation, 15px composer. */
 .room .room-agents-title, .room .room-tasks-head h2 { font-size: 15px; font-weight: 600; }
@@ -567,14 +570,10 @@
 .room .exec-message .room-tag { font-size: 11px; }
 .room .exec-message .room-task-ref-meta, .room .exec-message .room-task-ref-who { font-size: 12px; }
 .room .room-composer-bar > span { font-size: 12px; }
+@media (max-width: 560px) { .room .room-composer-bar { flex-wrap: wrap; } }
 .room .exec-task .room-task-code, .room .exec-task .room-task-state { font-size: 12px; }
 .room .room-task-group.is-done .outcome-message-card { font-size: 13px; }
 
-/* The room fits the window: a slim setup line, and the three columns take the rest; only the conversation, the task
-   list and the task detail scroll. */
-.room .getting-started.is-compact { margin-bottom: 0; padding: var(--space-xs) var(--space-md); }
-.room .getting-started.is-compact .getting-started-head h2 { font-size: 14px; }
-.getting-started-next { margin-right: auto; display: inline-flex; align-items: center; gap: var(--space-sm); color: var(--color-muted); font-size: 13px; }
 @media (min-width: 801px) {
   .exec-room .exec-grid { flex: 1; min-height: 0; }
   .room .room-tasks.panel, .room .room-chat.panel, .room .room-agents, .room .exec-drawer { min-height: 0; }
@@ -695,10 +694,9 @@
 .topbar-console[aria-current="page"] { color: var(--color-accent); }
 
 /* ---- Room as a chat app: the group list down the left, the open group's conversation beside it ---- */
-.room-shell { display: grid; grid-template-columns: 272px minmax(0, 1fr); gap: 0; min-height: 0; }
+.room-shell { display: grid; grid-template-columns: clamp(172px, 16vw, 230px) minmax(0, 1fr); gap: 0; min-height: 0; }
 @media (min-width: 801px) {
-  .room-shell { height: calc(100dvh - var(--header) - 48px); }
-  .room-shell > .exec-room { height: 100%; min-width: 0; padding-left: var(--space-lg); }
+  .room-shell > .exec-room { min-width: 0; padding-left: var(--space-sm); }
 }
 .room-list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--color-soft-rule); padding-right: var(--space-md); gap: var(--space-sm); }
 .room-list-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding-bottom: var(--space-xs); }
@@ -714,7 +712,7 @@
 .room-list-avatar { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; font-size: 16px;
   color: #fff; background: hsl(var(--room-hue, 210) 40% 38%); }
 .room-list-text { display: grid; min-width: 0; gap: 1px; }
-.room-list-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-list-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .room-list-preview { font-size: 12.5px; color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .room-list-unread { width: 9px; height: 9px; border-radius: 50%; background: var(--color-danger, #e5484d); }
 .room-list-empty { margin: 0; font-size: 13px; color: var(--color-subtle); }
@@ -762,10 +760,8 @@
 .room-tasks .room-agents .room-agent { flex: none; }
 .room-tasks .room-agents-title { display: none; }
 .room-tasks .room-agents-foot { margin-top: var(--space-sm); }
-.room .room-side-tabs { overflow-x: auto; scrollbar-width: none; }
 .room .room-side-tabs > button { flex: none; }
 @media (max-width: 1200px) and (min-width: 801px) {
-  .room-shell { grid-template-columns: 232px minmax(0, 1fr); }
   .room .exec-grid, .room .exec-grid:has(.exec-drawer) { grid-template-rows: minmax(0, 1fr); }
 }
 /* Phones: the groups become a strip of avatars above the conversation. */
@@ -777,7 +773,7 @@
   .room-list-item { grid-template-columns: 36px; justify-items: center; width: 72px; padding: var(--space-2xs); }
   .room-list-avatar { width: 36px; height: 36px; }
   .room-list-text { justify-items: center; }
-  .room-list-name { font-size: 11px; max-width: 64px; }
+  .room-list-name { font-size: 11px; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .room-list-preview, .room-list-unread, .room-list-owner, .room-list-section { display: none; }
   .room-list-scroll { display: flex; overflow-x: auto; overflow-y: hidden; gap: var(--space-xs); }
 }

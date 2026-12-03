@@ -1,3 +1,4 @@
+import { GettingStarted } from '../components/GettingStarted';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { useT, type Dict, type Vars } from '../i18n';
@@ -353,6 +354,7 @@ export function SetupPage() {
             onClick={() => { setCurrent(section); document.getElementById(`settings-${section}`)?.scrollIntoView({ block: 'start' }); }}>{t(SECTION_LABELS[section])}</button>)}
       </nav>
       <div className="setup-body">
+    {isAdmin ? <GettingStarted /> : null}
     {isAdmin ? <div id="settings-company"><CompanyContextPanel fromOrganization={false} guide={false} /></div> : null}
     {isAdmin ? <MembersPanel /> : null}
     <section id="settings-model" className="panel setup-card" aria-labelledby="setup-connection">

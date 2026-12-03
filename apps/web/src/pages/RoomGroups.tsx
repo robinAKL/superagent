@@ -58,7 +58,7 @@ interface Assignable { id: string; name: string; duty: string; status: string; o
 const COPY = {
   en: {
     groups: 'Groups', company: 'Company room', newGroup: 'New group', settings: 'Group settings', switchTo: 'Switch group',
-    listTitle: 'Command room', searchGroups: 'Search groups and employees', noMessages: 'No messages yet', superAgent: 'Super Agent', noMatch: 'Nothing matches.', unread: 'New messages',
+    listTitle: 'Command room', searchGroups: 'Search groups and employees', searchPlaceholder: 'Find a conversation', noMessages: 'No messages yet', superAgent: 'Super Agent', noMatch: 'Nothing matches.', unread: 'New messages',
     groupChats: 'Groups', directChats: 'Digital employees', standsFor: 'Represents {owner}', chatWith: 'Chat with {name}',
     incoming: 'Messages for you', toEmployee: 'to {employee}', newCount: '{n} new', fromChat: '{from} is talking to {employee}',
     online: 'Online', offline: 'Offline', paused: 'Paused', unconnected: 'Not connected', you: '(you)',
@@ -75,7 +75,7 @@ const COPY = {
   },
   zh: {
     groups: '群', company: '公司总群', newGroup: '新建群', settings: '群设置', switchTo: '切换群',
-    listTitle: '指挥室', searchGroups: '搜索群或数字员工', noMessages: '还没有消息', superAgent: '超级智能体', noMatch: '没有匹配的群或数字员工。', unread: '有新消息',
+    listTitle: '指挥室', searchGroups: '搜索群或数字员工', searchPlaceholder: '查找对话', noMessages: '还没有消息', superAgent: '超级智能体', noMatch: '没有匹配的群或数字员工。', unread: '有新消息',
     groupChats: '群聊', directChats: '数字员工', standsFor: '代表 {owner}', chatWith: '和 {name} 私聊',
     incoming: '找我的消息', toEmployee: '找 {employee}', newCount: '{n} 条新消息', fromChat: '{from} 在和 {employee} 私聊',
     online: '在线', offline: '离线', paused: '已暂停', unconnected: '未连接电脑', you: '（我）',
@@ -374,7 +374,7 @@ export function RoomList({ rooms, chats = [], incoming = [], owners = new Map(),
       </div>
       <label className="room-list-search">
         <span className="sr-only">{t.searchGroups}</span>
-        <input type="search" value={query} placeholder={t.searchGroups} onChange={(event) => setQuery(event.target.value)} />
+        <input type="search" value={query} placeholder={t.searchPlaceholder} onChange={(event) => setQuery(event.target.value)} />
       </label>
       <div className="room-list-scroll">
         {asking.length ? <h2 className="room-list-section">{t.incoming}</h2> : null}
