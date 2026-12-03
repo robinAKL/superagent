@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { gatewayBrain, readDecision } from './brain.js';
+import { gatewayBrain, readDecision, readToolCall } from './brain.js';
 import { CommandRoom, type EmployeeRef, type Viewer } from './room.js';
 
 const employees: EmployeeRef[] = [
@@ -30,17 +30,25 @@ it('reads a decision leniently: an employee by id or name, a reply under any lab
   expect(readDecision('{"action":"reply", "reply": ', employees)).toBeNull();
 });
 
-it('a message that @mentions an employee but only talks gets Super Agent\'s reply, not a task', () => {
+it('a decision written as a tool call is read as that decision, and raw markup is never shown as a reply', () => {
+  const id = employees[0]!.id;
+  const xml = `<invoke name="assign"> <parameter name="employeeId">${id}</parameter> <parameter name="task">把 GitHub 仓库完整克隆到本地</parameter> <parameter name="brief">目标：准备开发。完成标准：告诉我本地路径。</parameter> </invoke>`;
+  expect(readDecision(xml, employees)).toEqual({ employeeId: id, work: '把 GitHub 仓库完整克隆到本地', brief: '目标：准备开发。完成标准：告诉我本地路径。' });
+  expect(readDecision('<invoke name="reply"><parameter name="reply">收到。</parameter></invoke>', employees)).toEqual({ answer: '收到。' });
+  // A tool call that cannot be read (unknown employee, cut off) is not talk.
+  expect(readDecision('<invoke name="assign"><parameter name="employeeId">emp-x</parameter><parameter name="task">做</parameter></invoke>', employees)).toBeNull();
+  expect(readDecision('<function_calls><invoke name="assign"><parameter name="employeeId">', employees)).toBeNull();
+  // A real tool call reads the same way.
+  expect(readToolCall({ name: 'assign', input: { employeeId: id, task: '克隆仓库' } }, employees)).toEqual({ employeeId: id, work: '克隆仓库' });
+});
+
+it('a message that @mentions an employee goes to that employee to answer, not to Super Agent', () => {
   const room = new CommandRoom(employees);
   const name = employees[0]!.name;
-  const talk = post(room, owner, `@${name} 你觉得这个方案怎么样`, { answer: '方案方向是对的，要让它先列个改动清单吗？' });
-  expect(talk.task).toBeNull();
-  expect(talk.reply?.body).toBe('方案方向是对的，要让它先列个改动清单吗？');
-  // Work for the named employee still becomes its task, as Super Agent restated it.
-  const work = post(room, owner, `@${name} 查一下最近的订单`, { employeeId: employees[0]!.id, work: '查询最近 7 天的订单' });
-  expect(work.task).toMatchObject({ employeeId: employees[0]!.id, title: '查询最近 7 天的订单' });
-  // Without the model, naming an employee with work is still a task (the fixed rules).
-  expect(post(room, owner, `@${name} 整理客户名单`, null).task).toMatchObject({ employeeId: employees[0]!.id });
+  // Even if a reading were offered, Super Agent does not answer in the employee's place.
+  const talk = post(room, owner, `@${name} 你觉得这个方案怎么样`, { answer: '方案方向是对的。' });
+  expect(talk.task).toMatchObject({ employeeId: employees[0]!.id });
+  expect(talk.reply?.body).not.toBe('方案方向是对的。');
 });
 
 it('a message that names nobody goes to the employee Super Agent picked, as the restated work', () => {
