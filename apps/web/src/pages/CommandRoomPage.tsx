@@ -1540,7 +1540,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                 <dt>{t('依据与权限')}</dt>
                 <dd data-approval>
                   {openTask.approval === 'required'
-                    ? t('这是对外动作：执行前要在「待我处理」里批准，这里交办不等于授权。')
+                    ? t('这是付款类动作：执行前要在「待我处理」里批准，这里交办不等于授权。')
                     : t('只读或起草，不需要动作审批。只使用该员工被授权的来源。')}
                 </dd>
               </div>

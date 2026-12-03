@@ -8,8 +8,13 @@ const GREETING = /^(你好|您好|大家好|早上好|早|下午好|晚上好|�
 
 const AVAILABILITY = /(哪些|有没有|多少|几[个名位]).*(数字员工|员工|同事)|(数字员工|员工|同事).*(在线|有空|能用|可用|能不能用)|能不能用|可以用吗|谁在线/u;
 
-/** Verbs that change something outside the platform: sending, paying, ordering. */
-const EXTERNAL = /(发送|发出|发给|发邮件|寄给|寄出|付款|支付|转账|汇款|下单|退款|开票)/u;
+/**
+ * Spending money: paying, transferring, remitting. Only this is held back (a recipient or record first, then a person's
+ * approval); sending, ordering, refunding and invoicing are ordinary work (the company's decision, 2026-12-03). The same
+ * word naming a part of the product ("支付页面", "付款按钮", "转账流程") or 支付宝 as a product is not spending.
+ */
+const UI_PART = '(?:按钮|键|框|栏|区|页|界面|功能|模块|接口|流程|入口|图标|这里|那里|那块|这块|状态|成功|失败|记录)';
+const EXTERNAL = new RegExp(String.raw`(付款(?!\s*${UI_PART})|支付(?!宝|方式|\s*${UI_PART})|转账(?!\s*${UI_PART})|汇款(?!\s*${UI_PART}))`, 'u');
 
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/u;
 const QUOTED = /[「『“"][^」』”"]+[」』”"]/u;

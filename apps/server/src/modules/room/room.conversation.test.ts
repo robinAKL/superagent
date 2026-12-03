@@ -28,14 +28,15 @@ it('reads the wording of a message without calling a model', () => {
   expect(asksAvailability('现在有哪些数字员工在线？')).toBe(true);
   expect(asksAvailability('销售员工能不能用')).toBe(true);
   expect(asksAvailability('整理询价草稿')).toBe(false);
-  expect(isExternalAction('请发送邮件给客户')).toBe(true);
+  expect(isExternalAction('请给供应商付款')).toBe(true);
+  expect(isExternalAction('请发送邮件给客户')).toBe(false); // only spending money is held back
   expect(isExternalAction('请核对预算')).toBe(false);
   expect(workText('@销售员工  整理询价草稿')).toBe('整理询价草稿');
   expect(workText('@销售员工')).toBe('');
   expect(workText('请 @销售员工 整理询价草稿')).toBe('请 整理询价草稿');
-  expect(needsParameters('@销售员工 请发送邮件给客户')).toBe(true);
-  expect(needsParameters('@销售员工 请发送报价 Q-1001 给 buyer@synthetic.invalid')).toBe(false);
-  expect(needsParameters('@销售员工 请发送邮件给「华东一号客户」')).toBe(false);
+  expect(needsParameters('@销售员工 请给供应商付款')).toBe(true);
+  expect(needsParameters('@销售员工 请支付发票 INV-1001 给 buyer@synthetic.invalid')).toBe(false);
+  expect(needsParameters('@销售员工 请付款给「华东一号客户」')).toBe(false);
   expect(needsParameters('@销售员工 请整理询价草稿')).toBe(false); // drafting is not an outward action
 });
 
@@ -136,13 +137,15 @@ it('Super Agent still speaks up when a task someone assigned directly cannot sta
 
 it('an outward action with no object asks for it first; with one, the task is marked as needing approval', () => {
   const service = room();
-  const vague = say(service, owner, '请发送邮件给客户');
+  const vague = say(service, owner, '请给供应商付款');
   expect(vague.task).toBeNull();
   expect(vague.reply?.body).toContain('先补充具体对象');
-  const named = say(service, owner, '@销售员工 请发送邮件给客户');
+  const named = say(service, owner, '@销售员工 请给供应商付款');
   expect(named.task).toBeNull();
   expect(named.reply?.body).toContain('先补充具体对象');
-  const concrete = say(service, owner, '@销售员工 请发送报价 Q-1001 给 buyer@synthetic.invalid');
+  const concrete = say(service, owner, '@销售员工 请支付发票 INV-1001 给 buyer@synthetic.invalid');
+  // Sending, ordering, refunding and invoicing are ordinary work: a task, no approval.
+  expect(say(service, owner, '@销售员工 请发送邮件给客户').task?.approval).toBe('none');
   expect(concrete.task?.approval).toBe('required');
   const readOnly = say(service, owner, '@财务员工 请核对预算');
   expect(readOnly.task?.approval).toBe('none'); // reading needs no payment approval
@@ -312,7 +315,17 @@ it('does not take a ruled-out outward action for one (T-450), but keeps every re
   for (const ruledOut of ['不要发送，只起草邮件', '无需付款，先核对金额', '禁止转账', '整理报价，别发给客户', '避免下单，只比价', '查订单，不退款'])
     expect(isExternalAction(ruledOut), ruledOut).toBe(false);
   // Still outward: forgetting, "not only", a later clause that does act, and plain requests.
-  for (const real of ['别忘了付款', '不要忘记发送邮件给客户', '不要漏掉开票', '不仅要下单还要付款', '不用改格式，直接发送给客户', '核对后不改金额，然后转账',
-    '请发送邮件给客户', '下单 3 件', '给供应商付款'])
+  for (const real of ['别忘了付款', '不要忘记付款给供应商', '不要漏掉汇款', '不仅要核对还要付款', '不用改格式，直接转账给客户', '核对后不改金额，然后转账',
+    '请支付这笔货款', '汇款 300 元', '给供应商付款'])
+    expect(isExternalAction(real), real).toBe(true);
+});
+
+it('only spending money is held back; a part of the product named by a payment word is not spending', () => {
+  // A phone-layout bug report was refused as "对外动作" for naming the send button.
+  const report = '手机版 uiux有问题，首先发送这里 这个文字都折叠了，其次 顶部的群信息也被框框鼎出去了 @开发 你改下';
+  expect(isExternalAction(report)).toBe(false);
+  for (const part of ['把报价发送给客户', '发送邮件给 buyer@x.com', '帮我下单 3 件', '把发票发给客户', '给客户退款', '开票', '把发送按钮改大一点', '支付页面在手机上错位', '退款流程的文案改一下', '下单 按钮颜色不对', '截图发给我', '结果发给大家看看', '修一下支付宝登录', '开票功能加个导出'])
+    expect(isExternalAction(part), part).toBe(false);
+  for (const real of ['给供应商付款 300 元', '转账给客户', '汇款到对方账户', '支付这笔货款'])
     expect(isExternalAction(real), real).toBe(true);
 });

@@ -70,7 +70,7 @@ it('the model cannot hand work to an employee outside the author\'s roster, and 
   // Everyone works with every employee in the company; an unknown one gets no task.
   expect(post(room, ops, '对一下账', { employeeId: 'emp-fin', work: '对账' }).task).toMatchObject({ employeeId: 'emp-fin' });
   expect(post(room, ops, '对一下账', { employeeId: 'emp-nobody', work: '对账' }).task).toBeNull();
-  const outward = post(room, owner, '给客户发邮件', { employeeId: 'emp-ops', work: '发送邮件给客户' });
+  const outward = post(room, owner, '给供应商付钱', { employeeId: 'emp-ops', work: '给供应商付款' });
   expect(outward.task).toBeNull();
   expect(outward.reply?.body).toContain('请先补充具体对象');
 });
