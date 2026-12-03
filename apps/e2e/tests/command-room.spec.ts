@@ -180,7 +180,7 @@ test('a new room has no tasks; greetings, questions and discussion only get a re
   await expect(stream(page).locator('[data-message]')).toHaveCount(0);
 
   await say(page, '你好'); // Enter sends
-  await expect(stream(page)).toContainText('需要派活时直接 @数字员工');
+  await expect(stream(page)).toContainText(/可以派活的数字员工有|现在还没有数字员工/);
   await say(page, '现在有哪些数字员工在线？');
   await expect(stream(page)).toContainText(/当前有 \d+ 名数字员工在线/);
   await expect(stream(page).locator('[data-kind="reply"]').last()).toContainText(sales.name);
@@ -345,7 +345,7 @@ test('a new message lands in view; a follow-up keeps the original task; read-onl
   expect((await tasksOf(page, OWNER)).find((task) => task.id === stock!.id)?.status).toBe('cancelled');
 });
 
-test('an employee sees and assigns only their own digital employee; drafts stay with the person who wrote them', async ({ page }) => {
+test('an employee works with every digital employee but reads only their own work; drafts stay with the person who wrote them', async ({ page }) => {
   const staff = `e2e-room-staff-${tag()}`;
   const other = `e2e-room-fin-${tag()}`;
   const sales = await employee(page, '销售员工', staff);
@@ -373,31 +373,30 @@ test('an employee sees and assigns only their own digital employee; drafts stay 
   await expect(page.locator(`[data-task="${mine.id}"]`)).toBeVisible();
   await expect(stream(page)).toContainText('请整理询价草稿');
   await expect(page.locator('body')).not.toContainText('核对预算');
-  await expect(page.locator('body')).not.toContainText(finance.name);
   expect((await tasksOf(page, staffHeader(staff))).map((task) => task.id)).toEqual([mine.id]);
   for (const action of ['cancel', 'review']) {
     const res = await page.request.post(`/api/v1/room/tasks/${budget.id}/${action}`, { data: { clientMessageId: `e2e-${tag()}` }, headers: { 'x-dev-user': staffHeader(staff) } });
     expect(res.status()).toBe(404); // not even that it exists
   }
 
-  // the mention menu offers only their own employee
+  // the mention menu offers every digital employee, the colleague's too
   await page.getByRole('button', { name: '@ 提及' }).click();
   const picker = page.getByRole('listbox', { name: '选择数字员工' });
-  await expect(picker.getByRole('option')).toHaveCount(1);
   await expect(picker.locator(`[data-mention="${sales.id}"]`)).toBeVisible();
-  await expect(picker.locator(`[data-mention="${finance.id}"]`)).toHaveCount(0);
+  await expect(picker.locator(`[data-mention="${finance.id}"]`)).toBeVisible();
   await draft(page).press('Escape');
   await expect(picker).toHaveCount(0);
 
-  // typing the other employee's name by hand is refused and creates nothing
-  await say(page, `@${finance.name} 请核对预算`);
-  await expect(stream(page)).toContainText('不在当前身份可以指派的范围内');
-  await expect(taskCards(page)).toHaveCount(1);
-  expect((await tasksOf(page, OWNER)).filter((task) => task.employeeId === finance.id)).toHaveLength(1); // still only the owner's
-
-  // work for their own employee goes through
-  await say(page, `@${sales.name} 请整理客户回复草稿`);
+  // work for the colleague's employee goes through, to the colleague who answers for it
+  await say(page, `@${finance.name} 请核对报销`);
   await expect(taskCards(page)).toHaveCount(2);
+  const handed = (await tasksOf(page, OWNER)).filter((task) => task.employeeId === finance.id);
+  expect(handed).toHaveLength(2);
+  expect(handed.find((task) => task.createdByUserId === staff)?.assigneeUserId).toBe(other);
+
+  // and so does work for their own
+  await say(page, `@${sales.name} 请整理客户回复草稿`);
+  await expect(taskCards(page)).toHaveCount(3);
   expect((await tasksOf(page, staffHeader(staff))).map((task) => task.createdByUserId)).toContain(staff);
 
   // the person answering for the other employee sees none of this
@@ -416,7 +415,7 @@ test('an employee sees and assigns only their own digital employee; drafts stay 
   // back as the owner: the draft they left is restored
   await as(page, OWNER);
   await expect(draft(page)).toHaveValue('负责人私有草稿');
-  await expect(taskCards(page)).toHaveCount(3);
+  await expect(taskCards(page)).toHaveCount(4);
 });
 
 test('an empty summary invents nothing; an unsent draft stays unsent; failed evidence cannot be accepted', async ({ page }) => {
