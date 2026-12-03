@@ -1263,7 +1263,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                     ? <RichText text={roomMessage(message.body, lang)} />
                     : message.kind === 'report' || fromComputer(message)
                       ? <RichText text={message.kind === 'report' ? message.body : computerText(message.body, lang)} />
-                      : message.body ? <p>{message.body}</p> : null}
+                      : message.body ? <RichText text={message.body} /> : null}
                   {message.attachments?.length ? <MessageFiles files={message.attachments} onOpen={setPreviewFile} /> : null}
                   {linked ? (
                     <div className="room-task-ref" data-status={linked.status}>

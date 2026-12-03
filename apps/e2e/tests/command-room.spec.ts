@@ -752,6 +752,31 @@ test('qa-outcomes#18 / qa-outcomes#23: a task held for a missing tool resumes th
   });
 });
 
+test('a picture sent in the room shows in the conversation; what people write keeps its line breaks, lists and links', async ({ page }) => {
+  await as(page, OWNER);
+  // A 2×2 PNG.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR4nGP8z8Dwn4GBgYGJAQoAAAxEAQMr0e2bAAAAAElFTkSuQmCC', 'base64');
+  await page.locator('[data-room-file-input]').setInputFiles({ name: '设计稿.png', mimeType: 'image/png', buffer: png });
+  await expect(page.locator('[data-pending-file="设计稿.png"]')).toHaveAttribute('data-state', 'ready');
+  await draft(page).fill('看下设计：\n- 首页\n- 指挥室\n详见 https://example.com/design');
+  await draft(page).press('Enter');
+  await expect(draft(page)).toHaveValue('');
+
+  const card = stream(page).locator('[data-image]').last();
+  await expect(card).toContainText('设计稿.png');
+  const shot = card.locator('img');
+  await expect(shot).toBeVisible();
+  await expect.poll(() => shot.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(2);
+  await card.locator('.room-image-shot').click();
+  await expect(page.locator('.room-file-preview img')).toBeVisible();
+  await page.locator('.room-file-preview').getByRole('button', { name: '关闭' }).click();
+
+  const message = stream(page).locator('[data-mine="yes"]').filter({ has: page.locator('[data-image]') }).last();
+  await expect(message.locator('.rich-text ul li')).toHaveText(['首页', '指挥室']);
+  await expect(message.locator('.rich-text a[href="https://example.com/design"]')).toBeVisible();
+  if (process.env.ROOM_SHOTS) await message.screenshot({ path: process.env.ROOM_SHOTS.replace('.png', '-picture.png') });
+});
+
 test('the conversation pane is wider than the task board at 1440 and 1024; the board stacks below on a phone', async ({ page }) => {
   await as(page, OWNER);
   const chat = page.locator('.room-chat');
