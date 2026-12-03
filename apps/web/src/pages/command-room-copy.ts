@@ -188,7 +188,6 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "空闲": "Idle",
   "掉线": "Offline",
   "未连接电脑": "No computer",
-  "+ 新任务": "+ New task",
   "主持": "Host",
   "处理": "on",
   "连接电脑（Link）": "Connect a computer (Link)",

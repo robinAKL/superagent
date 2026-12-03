@@ -213,6 +213,21 @@ test('a new room has no tasks; greetings, questions and discussion only get a re
   await expect(taskCards(page)).toHaveCount(0);
   await draft(page).fill('');
 
+  // like any menu, a click anywhere outside the @ list closes it, and so does Escape once the focus has left the box
+  await draft(page).press('@');
+  await expect(picker).toBeVisible();
+  await page.locator('.room-tasks').click({ position: { x: 10, y: 10 } });
+  await expect(picker).toHaveCount(0);
+  await page.getByRole('button', { name: '@ 提及' }).click();
+  await expect(picker).toBeVisible();
+  await page.locator('.room-head').click({ position: { x: 2, y: 2 } });
+  await expect(picker).toHaveCount(0);
+  await page.getByRole('button', { name: '@ 提及' }).click();
+  await page.getByRole('button', { name: '@ 提及' }).focus();
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await draft(page).fill('');
+
   // the mention picker opens, lists the real employee, and writes "@name " into the draft
   await page.getByRole('button', { name: '@ 提及' }).click();
   await expect(picker).toBeVisible();

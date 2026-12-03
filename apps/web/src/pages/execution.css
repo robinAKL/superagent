@@ -558,6 +558,17 @@
 @media (max-width: 560px) {
   .room-filters .room-search { flex: 1 1 100%; }
 }
+/* Desktop and tablet: the room bar is one short row. Title, members and Workflows on the left; the filter chips fill
+   the rest and scroll sideways when they do not fit, with the search pinned at the right end. */
+@media (min-width: 801px) {
+  .room .page-head.room-head { flex-wrap: nowrap; gap: var(--space-md); padding-bottom: var(--space-sm); }
+  .room .room-head .room-title-row { flex: 0 1 auto; max-width: 40%; }
+  .room .room-head .page-head-actions { flex: none; margin-left: 0; flex-wrap: nowrap; }
+  .room .room-head .page-head-actions .btn { min-height: 32px; padding-block: 0; }
+  .room .room-head .room-filters { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-block: 2px; }
+  .room .room-head .room-filters::-webkit-scrollbar { display: none; }
+  .room .room-head .room-filters .room-search { flex: 0 0 12.5rem; position: sticky; right: 0; background: var(--color-paper); }
+}
 
 /* v2 type scale in the room: small column headings, 14px conversation, 15px composer. */
 .room .room-agents-title, .room .room-tasks-head h2 { font-size: 15px; font-weight: 600; }
