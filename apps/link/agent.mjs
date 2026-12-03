@@ -94,7 +94,21 @@ export function browserServer(project, env = process.env, find = findBrowser, { 
 
 /** Said before the task, so the client reaches for the background browser rather than the screen. */
 export const BROWSER_HINT = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_screenshot）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
-  + '如果网站要求登录，不要尝试输入账号密码，直接回报：“没有做成：<网站> 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，登录一次后告诉我重试。”）';
+  + '如果网站要求登录（只指网页；git 代码仓库的登录见任务末尾的说明），不要尝试输入账号密码，直接回报：“没有做成：<网站> 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，登录一次后告诉我重试。”）';
+
+/**
+ * Said with every task: signing in on a web page does nothing for git. A private repository needs Git itself signed in
+ * on this computer, so the employee says how (GitHub CLI) instead of sending the person to the employee browser.
+ */
+export const GIT_HINT = '（SuperAgent Link：用 git 克隆、拉取或推送代码时，如果提示需要账号或没有权限（例如 could not read Username、Authentication failed、Repository not found、Permission denied），'
+  + '先看这台电脑有没有 gh：有的话运行 gh auth status，已登录就运行 gh auth setup-git 后再试一次。仍然不行时不要让人去员工浏览器登录（网页上的登录对 git 没有用），也不要尝试输入账号密码，直接回报：'
+  + '“没有做成：这台电脑的 Git 还没有登录 GitHub（或这个账号没有该仓库的权限）。请在这台电脑上打开 PowerShell 依次运行：winget install --id GitHub.cli，gh auth login（按提示在浏览器里授权），gh auth setup-git。'
+  + '如果用的不是仓库主人的账号，先在 GitHub 上把这个账号加为仓库协作者。完成后告诉我重试。”）';
+
+/** A task about a code repository: cloning, pulling, pushing, GitHub or GitLab. */
+export function mentionsRepository(prompt) {
+  return /\bgit\b|github|gitlab|bitbucket|\brepo(?:sitory)?\b|仓库|克隆|\bclone\b|\bpush\b|\bpull\b|拉取代码|推送代码/i.test(prompt);
+}
 
 /** Codex takes MCP servers as -c overrides; JSON strings are valid TOML basic strings. */
 export function codexMcpArgs(name, server) {
@@ -162,10 +176,13 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
   const claude = project.agent === 'claude-code';
   // Claude Code and Codex get the background browser; the hint makes them use it instead of the screen.
   const withBrowser = Boolean(browser) && (codex || claude);
+  const aboutRepository = mentionsRepository(prompt); // the task as sent, before Link's own hints
   if (withBrowser) prompt = `${BROWSER_HINT}\n\n${prompt}`;
   // ... and the command room's shared documents, through Link's loopback bridge for this task.
   const room = codex || claude ? roomDocsServer(project, roomDocs) : null;
   if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
+  // ... and, for work on code repositories, how to report one Git cannot reach, which no web sign-in fixes.
+  if ((codex || claude) && aboutRepository) prompt = `${prompt}\n\n${GIT_HINT}`;
   const permissions = claude ? mcpArgs(approver, withBrowser ? browser : null, room?.server ?? null) : { args: [], cleanup: () => {} };
   const spec = agentSpec(project.agent);
   // An employee's folder is often plain business files, not a git repository: Codex refuses to run there unless told
