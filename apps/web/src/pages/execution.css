@@ -744,8 +744,10 @@
 /* Groups and the digital employees to talk to one-to-one scroll together under the search. */
 /* position: relative makes the list the box its absolutely placed marks belong to, so scrolling clips them too (on a
    phone they would otherwise widen the whole page). */
-.room-list-scroll { position: relative; display: grid; align-content: start; gap: var(--space-2xs); overflow-y: auto; min-height: 0; }
-.room-list-scroll .room-list-items { overflow: visible; }
+/* Every row of the scroll is as tall as its section: without max-content rows (and with min-height: 0 on the lists)
+   the grid shrank a long list to fit the column, and the next section was drawn over its rows. The column scrolls. */
+.room-list-scroll { position: relative; display: grid; grid-auto-rows: max-content; align-content: start; gap: var(--space-2xs); overflow-y: auto; min-height: 0; }
+.room-list-scroll .room-list-items { overflow: visible; min-height: auto; }
 .room-list-section { margin: var(--space-xs) 0 0; padding: 0 var(--space-sm); font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--color-subtle); }
 .room-list-avatar.is-person { position: relative; border-radius: 50%; }
 .room-list-presence { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: var(--color-subtle, #888);

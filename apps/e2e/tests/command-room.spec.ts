@@ -792,6 +792,28 @@ test('a picture sent in the room shows in the conversation; what people write ke
   if (process.env.ROOM_SHOTS) await message.screenshot({ path: process.env.ROOM_SHOTS.replace('.png', '-picture.png') });
 });
 
+test('the group list never draws one section over another, however many groups and employees there are', async ({ page }) => {
+  const staff = `e2e-room-staff-${tag()}`;
+  for (const label of ['开发', '运营', '财务', '销售', '客服']) await employee(page, label, staff);
+  for (let i = 0; i < 6; i++) {
+    await ok(page.request.post('/api/v1/room/rooms', { data: { name: `项目群${i}${tag()}`, purpose: '' }, headers: { 'x-dev-user': OWNER } }));
+  }
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await as(page, OWNER);
+  const blocks = page.locator('.room-list-scroll > *');
+  await expect(page.locator('.room-list-scroll .room-list-item').nth(8)).toBeAttached();
+  const boxes = await blocks.evaluateAll((els) => els.map((el) => {
+    const r = el.getBoundingClientRect();
+    return { tag: el.tagName, top: r.top, bottom: r.bottom, content: el.scrollHeight };
+  }));
+  for (let i = 1; i < boxes.length; i++) {
+    expect(boxes[i]!.top, `block ${i} (${boxes[i]!.tag}) starts below the one before`).toBeGreaterThanOrEqual(boxes[i - 1]!.bottom - 1);
+  }
+  // Each list is as tall as its rows: none is squeezed so its rows spill over the next section.
+  for (const box of boxes) expect(box.bottom - box.top).toBeGreaterThanOrEqual(box.content - 1);
+  if (process.env.ROOM_SHOTS) await page.locator(".room-list").screenshot({ path: process.env.ROOM_SHOTS.replace(".png", "-list.png") });
+});
+
 test('the conversation pane is wider than the task board at 1440 and 1024; the board stacks below on a phone', async ({ page }) => {
   await as(page, OWNER);
   const chat = page.locator('.room-chat');
