@@ -63,8 +63,10 @@ export function uploaderLabel(file: Pick<RoomFile, 'uploaderKind' | 'uploadedBy'
 }
 
 /** What the preview can show in the page: text (incl. Word, Excel, PowerPoint), images and PDF. */
-export function previewKind(file: Pick<FileRef, 'mimeType'>): 'text' | 'image' | 'pdf' {
+export function previewKind(file: Pick<FileRef, 'mimeType'> & { name?: string }): 'text' | 'image' | 'pdf' {
   if (/^image\/(png|jpeg|gif|webp)$/.test(file.mimeType)) return 'image';
+  // A picture an agent uploaded without saying what it is (application/octet-stream) is still a picture.
+  if ((!file.mimeType || file.mimeType === 'application/octet-stream') && /\.(png|jpe?g|gif|webp)$/i.test(file.name ?? '')) return 'image';
   if (file.mimeType === 'application/pdf') return 'pdf';
   return 'text';
 }
@@ -129,7 +131,7 @@ export function MessageFiles({ files, onOpen }: { files: readonly FileRef[]; onO
   const [lang] = useLang();
   const t = (copy: string) => roomText(copy, lang);
   return <div className="room-files" data-message-files>
-    {files.map((file) => (
+    {files.map((file) => previewKind(file) === 'image' ? <ImageCard key={file.id} file={file} onOpen={onOpen} /> : (
       <div key={file.id} className="room-file-card" data-file={file.id}>
         <button type="button" className="room-file-open" onClick={() => onOpen(file)} title={t('查看')}>
           <span className="room-file-tag" data-kind={previewKind(file)}>{fileTag(file)}</span>
@@ -139,6 +141,47 @@ export function MessageFiles({ files, onOpen }: { files: readonly FileRef[]; onO
           onClick={() => void downloadRoomFile(file)}><Icon name="download" size={16} /></button>
       </div>
     ))}
+  </div>;
+}
+
+/**
+ * Thumbnails already read in this page, by file id. A file never changes once uploaded, so the conversation re-drawing
+ * (new messages, polling) shows the same picture without reading it again.
+ */
+const thumbnails = new Map<string, Promise<string>>();
+
+function thumbnail(file: FileRef): Promise<string> {
+  let url = thumbnails.get(file.id);
+  if (!url) {
+    url = fetchBlob(file, true).then((blob) => URL.createObjectURL(blob));
+    url.catch(() => thumbnails.delete(file.id));
+    thumbnails.set(file.id, url);
+  }
+  return url;
+}
+
+/** An image sent with a message, shown in the conversation (as Agent Room does): click to see it large, or download. */
+function ImageCard({ file, onOpen }: { file: FileRef; onOpen: (file: FileRef) => void }) {
+  const [lang] = useLang();
+  const t = (copy: string) => roomText(copy, lang);
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    thumbnail(file).then((url) => { if (live) setSrc(url); }, () => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [file.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <div className="room-file-card room-image-card" data-file={file.id} data-image>
+    <button type="button" className="room-image-shot" onClick={() => onOpen(file)} title={t('查看')} aria-label={`${t('查看')} ${file.name}`}>
+      {src ? <img src={src} alt={file.name} loading="lazy" /> : <span>{failed ? t('读取失败，请下载后查看。') : t('正在读取…')}</span>}
+    </button>
+    <div className="room-image-foot">
+      <button type="button" className="room-file-open" onClick={() => onOpen(file)} title={t('查看')}>
+        <span className="room-file-text"><strong>{file.name}</strong><small>{fileTag(file)} · {sizeLabel(file.size)}</small></span>
+      </button>
+      <button type="button" className="room-icon-btn" data-file-download={file.id} aria-label={`${t('下载')} ${file.name}`}
+        onClick={() => void downloadRoomFile(file)}><Icon name="download" size={16} /></button>
+    </div>
   </div>;
 }
 
