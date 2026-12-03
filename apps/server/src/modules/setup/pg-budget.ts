@@ -4,6 +4,8 @@
  * left frozen for reconciliation. Prices for the gateway come from the verified-model record.
  */
 import type pg from 'pg';
+import type { LlmProviderId } from '@superagent/shared';
+import { setupModelPrice } from './model-catalog.js';
 import { assertReservable, assertSettleable, RESERVE_SQL, SettlementRefused, type BudgetStore, type ObservedUsage, type ReservationMeta } from './budget.js';
 import { validPricedModel, type PricedModel, type PriceBook } from './llm-gateway.js';
 
@@ -102,13 +104,20 @@ export class PgBudgetStore implements BudgetStore {
 export class PgPriceBook implements PriceBook {
   constructor(private pool: pg.Pool) {}
   async price(provider: string, model: string): Promise<PricedModel | null> {
-    const r = await this.pool.query("SELECT capabilities->'price' AS price FROM model_capabilities WHERE provider = $1 AND model_id = $2 AND status = 'verified'", [provider, model]);
-    return validPricedModel(r.rows[0]?.price);
+    const r = await this.pool.query("SELECT capabilities->'price' AS price, status FROM model_capabilities WHERE provider = $1 AND model_id = $2", [provider, model]);
+    const row = r.rows[0];
+    // No record: a built-in model's own price. A suspended record stays unusable.
+    if (!row) return setupModelPrice(provider as LlmProviderId, model) ?? null;
+    return row.status === 'verified' ? validPricedModel(row.price) : null;
   }
   /** Suspends the record (status becomes unverified) and keeps the evidence; an admin re-verifies the model. */
   async markUnbounded(provider: string, model: string, detail: Record<string, unknown>): Promise<void> {
+    // Upsert: a built-in model has no record until it is suspended.
     await this.pool.query(
-      "UPDATE model_capabilities SET status = 'unverified', capabilities = capabilities || jsonb_build_object('boundViolation', $3::jsonb) WHERE provider = $1 AND model_id = $2",
+      `INSERT INTO model_capabilities (provider, model_id, capabilities, tested_at, platform_version, status)
+       VALUES ($1, $2, jsonb_build_object('boundViolation', $3::jsonb), now(), 'runtime', 'unverified')
+       ON CONFLICT (provider, model_id) DO UPDATE SET status = 'unverified',
+         capabilities = model_capabilities.capabilities || jsonb_build_object('boundViolation', $3::jsonb)`,
       [provider, model, JSON.stringify({ ...detail, at: new Date().toISOString() })],
     );
   }

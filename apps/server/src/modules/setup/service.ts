@@ -79,7 +79,7 @@ export async function testKey(c: CandidateKey, deps: Pick<SetupDeps, 'allowlist'
     const chat = await p.chat({
       model: c.probeModel,
       messages: [{ role: 'user', content: canVerify ? 'Reply with exactly OK.' : 'ping' }],
-      maxOutputTokens: canVerify ? 256 : 16,
+      maxOutputTokens: canVerify ? 2048 : 16,
     });
     chatVerified = /^ok[.!]?$/i.test(chat.text.trim()) && chat.usage.inputTokens > 0 && chat.usage.outputTokens > 0;
     result.auth = 'ok';
@@ -100,7 +100,7 @@ export async function testKey(c: CandidateKey, deps: Pick<SetupDeps, 'allowlist'
       model: c.probeModel,
       messages: [{ role: 'user', content: 'Call the echo tool with value "ok".' }],
       tools: [{ name: 'echo', description: 'Echo a value', inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] } }],
-      maxOutputTokens: 512,
+      maxOutputTokens: 2048,
     });
     const echo = r.toolCalls.find(t => t.name === 'echo')?.input;
     const validEcho = echo && typeof echo === 'object' && 'value' in echo && echo.value === 'ok';
