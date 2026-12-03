@@ -466,12 +466,11 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   }
   // Greetings, thanks and "测试，请忽略" get a fixed short reply: the model would answer what came before them.
   const smallTalk = isGreeting(body.body) || smallTalkReply(body.body) !== null;
-  // Super Agent reads every message, @mentions included: naming an employee is not by itself asking for work.
-  // A message naming an employee waits for the model only when one is set up; otherwise the fixed rules make its task
-  // at once, as before.
-  const mentionsSomeone = names(body.body);
-  const think = aboutTask === null && !smallTalk && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId)
-    && (!mentionsSomeone || (await roomBrain.ready?.(tenantId) ?? true));
+  // A message that @mentions an employee goes straight to that employee, who answers it themselves: Super Agent does
+  // not answer in an employee's place. Super Agent reads only the messages that name nobody.
+  const think = aboutTask === null && !smallTalk && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId) && !names(body.body)
+    // In a one-to-one chat every message is for its employee, as if it @mentioned it.
+    && !room.isDirect(body.roomId);
 
   /** Send a task Super Agent created to the employee's computer, as an @mention would. */
   const dispatch = async (task: import('./room.js').RoomTask | null) => {
@@ -532,9 +531,8 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
         ...(task.watch ? { minutesInState: Math.max(0, Math.round((now - new Date(task.watch.since).getTime()) / 60_000)), retries: task.watch.attempts } : {}),
       }));
       const background = req.user ? await backgroundFor(req.user, roomId, roster, text) : [];
-      const mentioned = room.mentionedEmployees(text, roomId);
       const decision = await roomBrain!.understand({
-        tenantId, body: text, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background, mentioned,
+        tenantId, body: text, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
       });
       if (decision && 'ask' in decision) {
         // Super Agent looks it up itself through the person's own connection, then answers in the room.

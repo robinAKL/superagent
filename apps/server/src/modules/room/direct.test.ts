@@ -47,7 +47,6 @@ it('what the person says in a chat goes to its employee as if it were @mentioned
   assert.equal(work.task?.assigneeUserId, 'user-dev');
   assert.equal(work.reply, null);
   assert.deepEqual(work.message.mentions, ['emp-dev']);
-  assert.equal(room.mentionedEmployees('修一下登录页的样式', chat.id)[0], 'emp-dev');
   // Not written out: the HTTP layer still answers "T-1是什么任务" from the task.
   assert.equal(room.namesEmployee('T-1是什么任务', chat.id), false);
 
@@ -125,4 +124,16 @@ it('chats over HTTP: list every employee, open a chat, talk, and keep others out
   const outsider = await app.inject({ method: 'POST', url: '/api/v1/room/messages', headers: DEV, payload: { roomId: chat.id, body: '你好', clientMessageId: 'h-2' } });
   expect(outsider.statusCode).toBe(404);
   expect((await app.inject({ method: 'GET', url: `/api/v1/room/messages?roomId=${chat.id}`, headers: DEV })).json().messages).toEqual([]);
+});
+
+it('a chat message goes straight to its employee, as an @mention does: Super Agent does not read it first', async () => {
+  let read = 0;
+  bindRoomBrain({ understand: async () => { read++; return { answer: '我来回答' }; } });
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const chat = (await app.inject({ method: 'POST', url: '/api/v1/room/direct', headers: ME, payload: { employeeId: 'emp-dev' } })).json().room;
+  const sent = await app.inject({ method: 'POST', url: '/api/v1/room/messages', headers: ME, payload: { roomId: chat.id, body: '你觉得登录页该怎么改', clientMessageId: 'b-1' } });
+  expect(sent.json()).toMatchObject({ task: { employeeId: 'emp-dev' }, reply: null });
+  expect(sent.json().awaiting).toBeUndefined();
+  expect(read).toBe(0);
 });

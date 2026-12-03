@@ -76,7 +76,7 @@ it('"进行中的任务怎么还没完成" is answered from the board, after Sup
   resetWorkers();
   bindRoomStore(null);
   let asked = 0;
-  bindRoomBrain({ understand: async (input) => { if (input.mentioned?.length) return null; asked += 1; return { answer: '要我把哪一项推进？' }; } });
+  bindRoomBrain({ understand: async () => { asked += 1; return { answer: '要我把哪一项推进？' }; } });
   const employee: EmployeeRef = { id: employeeId, name: 'Analyst', ownerUserId: 'analyst-user', status: 'offline' };
   roomState.current = createCommandRoom(() => [employee]);
   await registerWorker(workersState.registry, {
@@ -103,7 +103,7 @@ it('"好了吗" is answered from the board, not by the model', async () => {
   resetWorkers();
   bindRoomStore(null);
   let asked = 0;
-  bindRoomBrain({ understand: async (input) => { if (input.mentioned?.length) return null; asked += 1; return { answer: '要我检查 Link 吗？' }; } });
+  bindRoomBrain({ understand: async () => { asked += 1; return { answer: '要我检查 Link 吗？' }; } });
   const employee: EmployeeRef = { id: employeeId, name: 'Analyst', ownerUserId: 'analyst-user', status: 'active' };
   roomState.current = createCommandRoom(() => [employee]);
   await registerWorker(workersState.registry, {
