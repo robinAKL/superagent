@@ -209,7 +209,10 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "现在没有可以派活的数字员工。先到「数字员工」添加一位，再回来派活。": "No digital employee can take work yet. Add one under Digital employees, then come back.",
   "这是对外动作。请先补充具体对象（收件人或单号）、内容和依据，我再交给数字员工。": "Provide the recipient or reference number, the action details, and the supporting information before assigning this external action.",
   "暂时无法处理。任务已保留，状态是等待模型。": "The model is temporarily unavailable. The task is saved and waiting.",
-  "当前没有在线的数字员工。": "No digital employees are online."
+  "当前没有在线的数字员工。": "No digital employees are online.",
+  "和 {name} 私聊": "Chat with {name}",
+  "{name} {owner}。直接说要做的事，不用 @，它会在电脑上做完并回复你。": "{name} · {owner}. Just say what needs doing, no @ needed: it does the work on its computer and replies here.",
+  "发消息给 {name}…": "Message {name}…"
 };
 
 export function roomText(text: string, lang: Lang): string {

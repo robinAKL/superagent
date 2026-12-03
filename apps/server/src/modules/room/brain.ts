@@ -35,6 +35,8 @@ export interface RoomContext {
   company: boolean;
   /** The group's open milestones (deadlines), soonest first. */
   milestones?: { title: string; due: string }[];
+  /** A one-to-one chat between the person and the one digital employee in the roster: what they say is for it. */
+  direct?: boolean;
 }
 
 export interface RoomBrainInput {
@@ -229,7 +231,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
           { role: 'system', content: SYSTEM },
           { role: 'user', content: JSON.stringify({
             group: input.room
-              ? { name: input.room.name, purpose: input.room.purpose, kind: input.room.company ? 'company room (everyone)' : 'project group', milestones: input.room.milestones ?? [] }
+              ? { name: input.room.name, purpose: input.room.purpose, kind: input.room.company ? 'company room (everyone)' : input.room.direct ? 'one-to-one chat with the one employee in the roster (the person talks to it directly)' : 'project group', milestones: input.room.milestones ?? [] }
               : { name: 'company room', purpose: '', kind: 'company room (everyone)' },
             employees,
             platformSources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })),

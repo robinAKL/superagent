@@ -718,6 +718,18 @@
 .room-list-preview { font-size: 12.5px; color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .room-list-unread { width: 9px; height: 9px; border-radius: 50%; background: var(--color-danger, #e5484d); }
 .room-list-empty { margin: 0; font-size: 13px; color: var(--color-subtle); }
+/* Groups and the digital employees to talk to one-to-one scroll together under the search. */
+.room-list-scroll { display: grid; align-content: start; gap: var(--space-2xs); overflow-y: auto; min-height: 0; }
+.room-list-scroll .room-list-items { overflow: visible; }
+.room-list-section { margin: var(--space-xs) 0 0; padding: 0 var(--space-sm); font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--color-subtle); }
+.room-list-avatar.is-person { position: relative; border-radius: 50%; }
+.room-list-presence { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: var(--color-subtle, #888);
+  border: 2px solid var(--color-paper, #111); }
+.room-list-presence.is-online { background: var(--color-success, #30a46c); }
+.room-list-owner { margin-left: 6px; font-size: 11.5px; font-weight: 400; color: var(--color-subtle); }
+/* A one-to-one chat's title: the employee, the person it stands for, and whether it is online. */
+.room-title-direct { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
+.room-title-direct .room-list-avatar { width: 36px; height: 36px; font-size: 15px; flex: none; }
 /* The open group's name on the conversation's title row. */
 .room-title-row { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; flex: 0 1 auto; }
 .room-title { margin: 0; display: grid; min-width: 0; }
@@ -746,5 +758,6 @@
   .room-list-avatar { width: 36px; height: 36px; }
   .room-list-text { justify-items: center; }
   .room-list-name { font-size: 11px; max-width: 64px; }
-  .room-list-preview, .room-list-unread { display: none; }
+  .room-list-preview, .room-list-unread, .room-list-owner, .room-list-section { display: none; }
+  .room-list-scroll { display: flex; overflow-x: auto; overflow-y: hidden; gap: var(--space-xs); }
 }

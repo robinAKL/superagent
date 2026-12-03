@@ -33,7 +33,8 @@ const knowledgeViewer = (ctx: { userId: string; roles: readonly string[]; projec
 knowledgeHooks.roomsOf = (ctx) => roomState.of(ctx.tenantId).listRooms(knowledgeViewer(ctx)).map((room) => room.id);
 // The company room's knowledge is everyone's, so only an owner adds to it there; any other group's people add to theirs.
 knowledgeHooks.managesRoom = (ctx, roomId) => roomState.of(ctx.tenantId).canManageRoom(roomId, knowledgeViewer(ctx));
-knowledgeHooks.inRoom = (ctx, roomId) => roomState.of(ctx.tenantId).isOpenRoom(roomId) && roomState.of(ctx.tenantId).canSee(roomId, knowledgeViewer(ctx))
+knowledgeHooks.inRoom = (ctx, roomId) => roomState.of(ctx.tenantId).isOpenRoom(roomId) && !roomState.of(ctx.tenantId).isDirect(roomId)
+  && roomState.of(ctx.tenantId).canSee(roomId, knowledgeViewer(ctx))
   && (roomId !== DEFAULT_ROOM_ID || ctx.roles.includes('owner') || ctx.roles.includes('admin'));
 
 const ROLES: ReadonlySet<string> = new Set<Viewer['roles'][number]>(['admin', 'owner', 'employee', 'reviewer']);
@@ -184,7 +185,10 @@ function roomContext(roomId: string): import('./brain.js').RoomContext | undefin
   const info = roomState.current.roomInfo(roomId);
   if (!info) return undefined;
   const milestones = roomState.current.openMilestones(roomId).slice(0, 10).map(({ title, due }) => ({ title, due }));
-  return { name: info.name, purpose: info.purpose, company: info.id === DEFAULT_ROOM_ID, ...(milestones.length ? { milestones } : {}) };
+  return {
+    name: info.name, purpose: info.purpose, company: info.id === DEFAULT_ROOM_ID, ...(milestones.length ? { milestones } : {}),
+    ...(info.direct ? { direct: true } : {}),
+  };
 }
 
 /**
@@ -464,7 +468,9 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   const smallTalk = isGreeting(body.body) || smallTalkReply(body.body) !== null;
   // A message that @mentions an employee goes straight to that employee, who answers it themselves: Super Agent does
   // not answer in an employee's place. Super Agent reads only the messages that name nobody.
-  const think = aboutTask === null && !smallTalk && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId) && !names(body.body);
+  const think = aboutTask === null && !smallTalk && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId) && !names(body.body)
+    // In a one-to-one chat every message is for its employee, as if it @mentioned it.
+    && !room.isDirect(body.roomId);
 
   /** Send a task Super Agent created to the employee's computer, as an @mention would. */
   const dispatch = async (task: import('./room.js').RoomTask | null) => {
@@ -807,6 +813,8 @@ export function roomView(info: RoomInfo, viewer: Viewer) {
     // The group's folder name on its employees' computers (Link's groups\<folder>).
     folder: info.id === DEFAULT_ROOM_ID ? null : info.folder ?? info.id,
     canManage: room.canManageRoom(info.id, viewer),
+    // A one-to-one chat with this digital employee (see CommandRoom.openDirect), or null for a group.
+    direct: info.direct ? { employeeId: info.direct.employeeId } : null,
     // For the group list: the newest message this person can see (preview, and its seq for order and unread).
     last: room.lastMessage(info.id, viewer),
   };
@@ -827,6 +835,39 @@ function registerRoomRoutes(app: import('fastify').FastifyInstance): void {
     const viewer = viewerFrom(req.headers, req.user);
     const room = roomState.current;
     return { rooms: room.listRooms(viewer).map((info) => roomView(info, viewer)), canCreate: room.canCreateRoom(viewer) };
+  });
+
+  /**
+   * The digital employees this person can talk to one-to-one (every one in the company, as in the company room), each
+   * with their chat when there is one: its id and newest message, for the list down the left of the command room.
+   */
+  app.get('/direct', async (req) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    const room = roomState.current;
+    const chats = room.directChats(viewer);
+    return {
+      chats: room.roster(viewer).map((employee) => {
+        const chat = chats.get(employee.id);
+        return {
+          employee: { id: employee.id, name: employee.name, duty: employee.duty ?? '', status: employee.status, ownerUserId: employee.ownerUserId },
+          roomId: chat?.id ?? null,
+          last: chat ? room.lastMessage(chat.id, viewer) : null,
+        };
+      }),
+    };
+  });
+
+  /** Opens (the first time: makes) this person's one-to-one chat with a digital employee. */
+  app.post('/direct', async (req, reply) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    try {
+      const before = roomState.current.directChats(viewer).has(String((req.body as { employeeId?: unknown } | null)?.employeeId ?? ''));
+      const info = roomState.current.openDirect(viewer, (req.body as { employeeId?: unknown } | null)?.employeeId);
+      if (!before) await flushRoom();
+      return reply.code(before ? 200 : 201).send({ room: roomView(info, viewer) });
+    } catch (error) {
+      return send(reply, error);
+    }
   });
 
   app.get('/rooms/:id', async (req, reply) => {

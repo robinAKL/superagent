@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { draftStorageKey } from './CommandRoomPage';
-import { chooseRoom, DEFAULT_ROOM_ID, RoomSwitcher, roomLabel, shortDuty, type RoomGroup } from './RoomGroups';
+import { chatMatches, chatOrder, chooseRoom, DEFAULT_ROOM_ID, presenceLabel, RoomList, RoomSwitcher, roomLabel, shortDuty, standsFor, type DirectChat, type RoomGroup } from './RoomGroups';
 
 const group = (id: string, name: string, extra: Partial<RoomGroup> = {}): RoomGroup => ({
   id, name, purpose: '', isDefault: id === DEFAULT_ROOM_ID, allEmployees: id === DEFAULT_ROOM_ID, employees: [], memberUserIds: [],
@@ -43,5 +43,47 @@ describe('command room groups', () => {
     const company = renderToStaticMarkup(<RoomSwitcher rooms={rooms} current={DEFAULT_ROOM_ID} canCreate lang="zh" onSelect={noop} onCreate={noop} onSettings={noop} />);
     expect(company).toContain('公司总群');
     expect(company).not.toContain('群设置');
+  });
+
+  const chat = (id: string, name: string, extra: Partial<DirectChat> = {}, employee: Partial<DirectChat['employee']> = {}): DirectChat => ({
+    employee: { id, name, duty: '', status: 'active', ownerUserId: `owner-${id}`, ...employee }, roomId: null, last: null, ...extra,
+  });
+  const owners = new Map([['owner-emp-a', '王芳'], ['owner-emp-b', '李雷']]);
+
+  it('lists the groups and then every digital employee, each with the person it stands for and whether it is online', () => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      <RoomList rooms={[group(DEFAULT_ROOM_ID, '公司总群')]} current={DEFAULT_ROOM_ID} canCreate lang="zh" onSelect={noop} onCreate={noop}
+        owners={owners} viewerId="owner-emp-b"
+        chats={[chat('emp-a', '销售小助手', {}, { duty: '从网上寻找客户。整理线索' }), chat('emp-b', '开发员工', {}, { status: 'offline' })]} />,
+    );
+    expect(html).toContain('群聊');
+    expect(html).toContain('数字员工');
+    expect(html).toContain('data-employee-option="emp-a"');
+    expect(html).toContain('代表 王芳');
+    expect(html).toContain('代表 李雷（我）');
+    expect(html).toContain('在线 · 从网上寻找客户');
+    expect(html).toContain('离线');
+    expect(html).toContain('搜索群或数字员工');
+    expect(html.indexOf('公司总群')).toBeLessThan(html.indexOf('销售小助手'));
+  });
+
+  it('finds employees by name, duty or the person they stand for, and lists the latest chats first', () => {
+    const a = chat('emp-a', '销售小助手', {}, { duty: 'Find customers online' });
+    const b = chat('emp-b', '开发员工', { roomId: 'room-5', last: { seq: 9, author: 'user-1', preview: '好的' } });
+    expect(chatMatches(a, owners, '销售')).toBe(true);
+    expect(chatMatches(a, owners, 'customers')).toBe(true);
+    expect(chatMatches(a, owners, '王芳')).toBe(true);
+    expect(chatMatches(a, owners, '李雷')).toBe(false);
+    expect(chatMatches(a, owners, '  ')).toBe(true);
+    expect(chatOrder([a, b]).map((item) => item.employee.id)).toEqual(['emp-b', 'emp-a']);
+    // An unknown owner is shown by id rather than hidden.
+    expect(standsFor(chat('emp-x', 'X'), owners, null, 'en')).toBe('Represents owner-emp-x');
+    expect(presenceLabel('active', 'en')).toBe('Online');
+    expect(presenceLabel('unconnected', 'zh')).toBe('未连接电脑');
+  });
+
+  it('reopens a chat that was open last, like a group', () => {
+    expect(chooseRoom([group(DEFAULT_ROOM_ID, '公司总群'), { id: 'room-5' }], 'room-5')).toBe('room-5');
   });
 });

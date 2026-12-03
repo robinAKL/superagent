@@ -25,6 +25,18 @@ export interface RoomGroup {
   canManage: boolean;
   /** The newest message this person can see there (preview, and its seq for order and unread). */
   last?: { seq: number; author: string; preview: string } | null;
+  /** A one-to-one chat with this digital employee rather than a group (from /room/direct). */
+  direct?: { employeeId: string } | null;
+}
+
+/**
+ * A digital employee as the chat list shows it (/api/v1/room/direct): every one in the company, each with this person's
+ * one-to-one chat with it once there is one. A digital employee stands for the person who answers for it (its owner).
+ */
+export interface DirectChat {
+  employee: { id: string; name: string; duty: string; status: string; ownerUserId: string };
+  roomId: string | null;
+  last: { seq: number; author: string; preview: string } | null;
 }
 
 interface Assignable { id: string; name: string; duty: string; status: string; ownerUserId: string }
@@ -32,7 +44,9 @@ interface Assignable { id: string; name: string; duty: string; status: string; o
 const COPY = {
   en: {
     groups: 'Groups', company: 'Company room', newGroup: 'New group', settings: 'Group settings', switchTo: 'Switch group',
-    listTitle: 'Command room', searchGroups: 'Search groups', noMessages: 'No messages yet', superAgent: 'Super Agent', noMatch: 'No group matches.', unread: 'New messages',
+    listTitle: 'Command room', searchGroups: 'Search groups and employees', noMessages: 'No messages yet', superAgent: 'Super Agent', noMatch: 'Nothing matches.', unread: 'New messages',
+    groupChats: 'Groups', directChats: 'Digital employees', standsFor: 'Represents {owner}', chatWith: 'Chat with {name}',
+    online: 'Online', offline: 'Offline', paused: 'Paused', unconnected: 'Not connected', you: '(you)',
     createTitle: 'New group', editTitle: 'Group settings', name: 'Name', namePh: 'e.g. Website redesign',
     purpose: 'What this group is for', purposePh: 'The project or line of work. Super Agent reads this to explain the work to employees.',
     employees: 'Digital employees in this group', noEmployees: 'The company has no digital employees yet. Create one in My console.',
@@ -42,11 +56,13 @@ const COPY = {
     archiveConfirm: 'Archive this group? It leaves everyone’s list and takes no new messages. Its history and tasks are kept.',
     allEmployees: 'Every digital employee and everyone in the company is in the company room.',
     failed: 'Could not save. Try again.', invalid: 'Give the group a name (at most 40 characters).',
-    forbidden: 'You can only add digital employees you are responsible for.', you: '(you)',
+    forbidden: 'You can only add digital employees you are responsible for.',
   },
   zh: {
     groups: '群', company: '公司总群', newGroup: '新建群', settings: '群设置', switchTo: '切换群',
-    listTitle: '指挥室', searchGroups: '搜索群', noMessages: '还没有消息', superAgent: '超级智能体', noMatch: '没有匹配的群。', unread: '有新消息',
+    listTitle: '指挥室', searchGroups: '搜索群或数字员工', noMessages: '还没有消息', superAgent: '超级智能体', noMatch: '没有匹配的群或数字员工。', unread: '有新消息',
+    groupChats: '群聊', directChats: '数字员工', standsFor: '代表 {owner}', chatWith: '和 {name} 私聊',
+    online: '在线', offline: '离线', paused: '已暂停', unconnected: '未连接电脑', you: '（我）',
     createTitle: '新建群', editTitle: '群设置', name: '群名称', namePh: '例如：官网改版',
     purpose: '这个群负责什么', purposePh: '项目或事务的说明。Super Agent 会据此向员工解释需求。',
     employees: '群里的数字员工', noEmployees: '公司还没有数字员工。先到「我的控制台」创建一个。',
@@ -56,7 +72,7 @@ const COPY = {
     archiveConfirm: '归档这个群？它会从所有人的列表里移除，不再接收新消息；历史消息和任务会保留。',
     allEmployees: '公司总群包含公司里所有数字员工和所有人。',
     failed: '没有保存成功，请重试。', invalid: '请填写群名称（最多 40 个字）。',
-    forbidden: '你只能把自己负责的数字员工拉进群。', you: '（我）',
+    forbidden: '你只能把自己负责的数字员工拉进群。',
   },
 } as const;
 
@@ -265,17 +281,50 @@ function avatar(room: Pick<RoomGroup, 'id' | 'name' | 'isDefault'>): { text: str
   return { text: room.isDefault ? '#' : [...room.name.trim()][0] ?? '#', hue: hash };
 }
 
+/** Who a digital employee stands for, by the name the company directory gives its owner. */
+export function standsFor(chat: Pick<DirectChat, 'employee'>, owners: ReadonlyMap<string, string>, viewerId: string | null, lang: Lang): string {
+  const t = groupCopy(lang);
+  const id = chat.employee.ownerUserId;
+  const name = owners.get(id) ?? id;
+  return t.standsFor.replace('{owner}', id && id === viewerId ? `${name}${t.you}` : name);
+}
+
+/** An employee's state in a word: online when it is active (its computer is working for it). */
+export function presenceLabel(status: string, lang: Lang): string {
+  const t = groupCopy(lang);
+  return status === 'active' ? t.online : status === 'paused' ? t.paused : status === 'unconnected' ? t.unconnected : t.offline;
+}
+
+/** The employees in chat-app order: the ones talked to most recently first, then the rest as the company lists them. */
+export function chatOrder<T extends Pick<DirectChat, 'last'>>(chats: readonly T[]): T[] {
+  return chats.map((chat, index) => ({ chat, index }))
+    .sort((a, b) => (b.chat.last?.seq ?? 0) - (a.chat.last?.seq ?? 0) || a.index - b.index)
+    .map(({ chat }) => chat);
+}
+
+/** Whether a search matches an employee: its name, what it does, or the person it stands for. */
+export function chatMatches(chat: Pick<DirectChat, 'employee'>, owners: ReadonlyMap<string, string>, query: string): boolean {
+  const wanted = query.trim().toLowerCase();
+  if (!wanted) return true;
+  return [chat.employee.name, chat.employee.duty, owners.get(chat.employee.ownerUserId) ?? chat.employee.ownerUserId]
+    .some((text) => text.toLowerCase().includes(wanted));
+}
+
 /**
- * The group list down the left of the command room, as in a chat app: each group with its avatar, name, the newest
- * message and a dot when there is something new; the open one is marked. A new group starts from the + button.
+ * The list down the left of the command room, as in a chat app: the groups, then the digital employees to talk to
+ * one-to-one. Each row has its avatar, name, the newest message and a dot when there is something new; the open one is
+ * marked. The search finds both. A new group starts from the + button.
  */
-export function RoomList({ rooms, current, canCreate, lang, onSelect, onCreate }: {
-  rooms: RoomGroup[]; current: string; canCreate: boolean; lang: Lang; onSelect: (roomId: string) => void; onCreate: () => void;
+export function RoomList({ rooms, chats = [], owners = new Map(), viewerId = null, current, canCreate, lang, onSelect, onOpenChat, onCreate }: {
+  rooms: RoomGroup[]; chats?: DirectChat[]; owners?: ReadonlyMap<string, string>; viewerId?: string | null;
+  current: string; canCreate: boolean; lang: Lang;
+  onSelect: (roomId: string) => void; onOpenChat?: (employeeId: string) => void; onCreate: () => void;
 }) {
   const t = groupCopy(lang);
   const [query, setQuery] = useState('');
   const wanted = query.trim().toLowerCase();
   const shown = listOrder(rooms).filter((room) => !wanted || roomLabel(room, lang).toLowerCase().includes(wanted) || room.purpose.toLowerCase().includes(wanted));
+  const people = chatOrder(chats).filter((chat) => chatMatches(chat, owners, wanted));
   return (
     <aside className="room-list" aria-label={t.groups}>
       <div className="room-list-head">
@@ -290,26 +339,64 @@ export function RoomList({ rooms, current, canCreate, lang, onSelect, onCreate }
         <span className="sr-only">{t.searchGroups}</span>
         <input type="search" value={query} placeholder={t.searchGroups} onChange={(event) => setQuery(event.target.value)} />
       </label>
-      <ul className="room-list-items" role="listbox" aria-label={t.groups}>
-        {shown.map((room) => {
-          const face = avatar(room);
-          const unread = room.id !== current && (room.last?.seq ?? 0) > seenSeq(room.id);
-          const who = room.last?.author === 'super-agent' ? `${t.superAgent}：` : '';
-          return (
-            <li key={room.id} role="option" aria-selected={room.id === current}>
-              <button type="button" className="room-list-item" data-room-option={room.id} onClick={() => onSelect(room.id)}>
-                <span className="room-list-avatar" aria-hidden="true" style={{ '--room-hue': face.hue } as CSSProperties}>{face.text}</span>
-                <span className="room-list-text">
-                  <span className="room-list-name">{roomLabel(room, lang)}</span>
-                  <span className="room-list-preview">{room.last ? `${who}${room.last.preview}` : t.noMessages}</span>
-                </span>
-                {unread ? <span className="room-list-unread" aria-label={t.unread} /> : null}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      {shown.length === 0 && rooms.length ? <p className="room-list-empty">{t.noMatch}</p> : null}
+      <div className="room-list-scroll">
+        {chats.length && shown.length ? <h2 className="room-list-section">{t.groupChats}</h2> : null}
+        <ul className="room-list-items" role="listbox" aria-label={t.groupChats}>
+          {shown.map((room) => {
+            const face = avatar(room);
+            const unread = room.id !== current && (room.last?.seq ?? 0) > seenSeq(room.id);
+            const who = room.last?.author === 'super-agent' ? `${t.superAgent}：` : '';
+            return (
+              <li key={room.id} role="option" aria-selected={room.id === current}>
+                <button type="button" className="room-list-item" data-room-option={room.id} onClick={() => onSelect(room.id)}>
+                  <span className="room-list-avatar" aria-hidden="true" style={{ '--room-hue': face.hue } as CSSProperties}>{face.text}</span>
+                  <span className="room-list-text">
+                    <span className="room-list-name">{roomLabel(room, lang)}</span>
+                    <span className="room-list-preview">{room.last ? `${who}${room.last.preview}` : t.noMessages}</span>
+                  </span>
+                  {unread ? <span className="room-list-unread" aria-label={t.unread} /> : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {people.length ? <h2 className="room-list-section">{t.directChats}</h2> : null}
+        {people.length ? (
+          <ul className="room-list-items" role="listbox" aria-label={t.directChats}>
+            {people.map((chat) => {
+              const face = avatar({ id: chat.employee.id, name: chat.employee.name, isDefault: false });
+              const open = chat.roomId !== null && chat.roomId === current;
+              const unread = !open && chat.roomId !== null && (chat.last?.seq ?? 0) > seenSeq(chat.roomId);
+              const who = chat.last?.author === 'super-agent' ? `${t.superAgent}：` : '';
+              const online = chat.employee.status === 'active';
+              return (
+                <li key={chat.employee.id} role="option" aria-selected={open}>
+                  <button type="button" className="room-list-item is-direct" data-employee-option={chat.employee.id}
+                    title={t.chatWith.replace('{name}', chat.employee.name)}
+                    onClick={() => (chat.roomId ? onSelect(chat.roomId) : onOpenChat?.(chat.employee.id))}>
+                    <span className="room-list-avatar is-person" aria-hidden="true" style={{ '--room-hue': face.hue } as CSSProperties}>
+                      {face.text}
+                      <i className={`room-list-presence${online ? ' is-online' : ''}`} />
+                    </span>
+                    <span className="room-list-text">
+                      <span className="room-list-name">
+                        {chat.employee.name}
+                        <small className="room-list-owner">{standsFor(chat, owners, viewerId, lang)}</small>
+                      </span>
+                      <span className="room-list-preview">
+                        {chat.last ? `${who}${chat.last.preview}` : `${presenceLabel(chat.employee.status, lang)}${chat.employee.duty ? ` · ${shortDuty(chat.employee.duty)}` : ''}`}
+                      </span>
+                    </span>
+                    <span className="sr-only">{presenceLabel(chat.employee.status, lang)}</span>
+                    {unread ? <span className="room-list-unread" aria-label={t.unread} /> : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+        {shown.length === 0 && people.length === 0 && (rooms.length || chats.length) ? <p className="room-list-empty">{t.noMatch}</p> : null}
+      </div>
     </aside>
   );
 }

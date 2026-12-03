@@ -245,6 +245,8 @@ export async function dispatchWaitingRoomTasks(tenantId: string, employeeId: str
 function groupOf(task: RoomTask): { room?: { id: string; name: string; folder: string } } {
   if (task.roomId === DEFAULT_ROOM_ID) return {};
   const info = roomState.current.roomInfo(task.roomId);
+  // A one-to-one chat has no folder of its own: its tasks run where the company room's do.
+  if (info?.direct) return {};
   return info ? { room: { id: info.id, name: info.name, folder: info.folder ?? info.id } } : {};
 }
 
@@ -374,7 +376,7 @@ export const workersModule: FastifyPluginAsync = async (app) => {
       const task = runId ? tasks.get(roomTaskOfRun(runId)) : undefined;
       if (!task) return null;
       const info = room.roomInfo(task.roomId);
-      return { code: taskCode(task), roomId: task.roomId, room: task.roomId === DEFAULT_ROOM_ID ? null : info?.name ?? null };
+      return { code: taskCode(task), roomId: task.roomId, room: task.roomId === DEFAULT_ROOM_ID || info?.direct ? null : info?.name ?? null };
     };
     return { events: events.map(({ id: eventId, receivedAt, event }) => ({ id: eventId, receivedAt, ...event, task: taskOf(event.runId) })) };
   });
