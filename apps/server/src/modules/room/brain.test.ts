@@ -14,13 +14,33 @@ const post = (room: CommandRoom, viewer: Viewer, body: string, understood: Param
   body, clientMessageId: `b-${++n}`, understood,
 });
 
-it('reads only a well-formed decision that names a listed employee', () => {
+it('reads a decision leniently: an employee by id or name, a reply under any label, prose as a reply', () => {
   expect(readDecision('```json\n{"action":"assign","employeeId":"emp-ops","task":"用 CRM 的 MCP 查询订单"}\n```', employees))
     .toEqual({ employeeId: 'emp-ops', work: '用 CRM 的 MCP 查询订单' });
   expect(readDecision('{"action":"assign","employeeId":"emp-x","task":"查询"}', employees)).toBeNull();
   expect(readDecision('{"action":"assign","employeeId":"emp-ops","task":"  "}', employees)).toBeNull();
   expect(readDecision('{"action":"reply","reply":"好的，我们先聊聊目标。"}', employees)).toEqual({ answer: '好的，我们先聊聊目标。' });
-  expect(readDecision('not json', employees)).toBeNull();
+  // A model that answers in prose, or labels its reply differently, is still answering.
+  expect(readDecision('你好！我在，有什么需要？', employees)).toEqual({ answer: '你好！我在，有什么需要？' });
+  expect(readDecision('{"action":"reply","message":"在的。"}', employees)).toEqual({ answer: '在的。' });
+  expect(readDecision('{"reply":"在的。"}', employees)).toEqual({ answer: '在的。' });
+  // An employee named instead of given by id.
+  expect(readDecision(`{"action":"assign","employee":"@${employees[0]!.name}","task":"查询"}`, employees)).toEqual({ employeeId: employees[0]!.id, work: '查询' });
+  // Broken JSON is not a decision.
+  expect(readDecision('{"action":"reply", "reply": ', employees)).toBeNull();
+});
+
+it('a message that @mentions an employee but only talks gets Super Agent\'s reply, not a task', () => {
+  const room = new CommandRoom(employees);
+  const name = employees[0]!.name;
+  const talk = post(room, owner, `@${name} 你觉得这个方案怎么样`, { answer: '方案方向是对的，要让它先列个改动清单吗？' });
+  expect(talk.task).toBeNull();
+  expect(talk.reply?.body).toBe('方案方向是对的，要让它先列个改动清单吗？');
+  // Work for the named employee still becomes its task, as Super Agent restated it.
+  const work = post(room, owner, `@${name} 查一下最近的订单`, { employeeId: employees[0]!.id, work: '查询最近 7 天的订单' });
+  expect(work.task).toMatchObject({ employeeId: employees[0]!.id, title: '查询最近 7 天的订单' });
+  // Without the model, naming an employee with work is still a task (the fixed rules).
+  expect(post(room, owner, `@${name} 整理客户名单`, null).task).toMatchObject({ employeeId: employees[0]!.id });
 });
 
 it('a message that names nobody goes to the employee Super Agent picked, as the restated work', () => {
@@ -78,7 +98,7 @@ it('sends the roster and the message, and gives up when the model is slow', asyn
     chat: async () => ({ text: '', toolCalls: [], usage: { inputTokens: 1, outputTokens: 3000 }, stopReason: 'length', model: 'm', reservedMicroUsd: 0, costMicroUsd: 0 }),
   }, 1000, (why) => misses.push(why));
   expect(await empty.understand({ tenantId: 't', body: '你能做什么', roster: employees, history: [] })).toBeNull();
-  expect(misses).toEqual(['no answer within 20 ms', 'unusable answer (stop: length, 0 chars)']);
+  expect(misses).toEqual(['no answer within 20 ms', 'unusable answer (stop: length, 0 chars): ""']);
 });
 
 it('a lookup names one of the platform sources the person has; anything else is not a decision', () => {

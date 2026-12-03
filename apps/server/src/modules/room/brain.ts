@@ -52,10 +52,14 @@ export interface RoomBrainInput {
   history: { from: 'user' | 'super-agent' | 'employee'; text: string }[];
   /** Knowledge that bears on the message (see BackgroundNote). */
   background?: BackgroundNote[];
+  /** The employees the message @mentions, by id. Talking to one is not by itself a request for work. */
+  mentioned?: string[];
 }
 
 export interface RoomBrain {
   understand(input: RoomBrainInput): Promise<Decision | null>;
+  /** Whether a model is set up for this company now. Without one the fixed rules answer at once. */
+  ready?(tenantId: string): Promise<boolean>;
 }
 
 type Gateway = Pick<LlmGateway, 'check' | 'chat'>;
@@ -97,9 +101,15 @@ const SYSTEM = [
   '- To have an employee install a platform source on their computer, assign a task that names the source and its',
   '  endpoint URL and says how to add it (for Claude Code: claude mcp add --transport http <name> <url>).',
   'Rules:',
-  '- Any request for something to be made, changed, checked or run is work for an employee: "assign" it. Greetings,',
-  '  questions about you or about progress, opinions and planning are replies. Never answer a request for work by doing it',
-  '  in your reply (writing the code, the copy, the analysis): assign it.',
+  '- Talking is the default; a task is the exception. "assign" only when the person clearly asks for something to be',
+  '  made, changed, checked, looked up or run now. Greetings, chat, complaints ("怎么不回复我"), questions about you, an',
+  '  employee or progress, opinions, ideas, brainstorming and planning are replies, even when they @mention an employee:',
+  '  "@开发 你在吗", "@开发 你觉得这个方案怎么样", "@开发 你会什么" are replies. When it is unclear whether they want work',
+  '  done now, reply and ask ONE short question instead of assigning. Never answer a request for work by doing it in your',
+  '  reply (writing the code, the copy, the analysis): assign it.',
+  '- "mentioned" lists the employees the message @mentions. Work the message @mentions someone for goes to that employee.',
+  '  When you reply to a message that @mentions an employee, answer for the team in its place: say what it can do or what',
+  '  it is working on, from "employees" and "tasks".',
   '- Pick the employee from the list whose duty fits the work best. Use only an id from the list. If none fits, reply,',
   '  say so, and say which kind of employee the group would need.',
   '- If the person says "a digital employee" without a name and exactly one listed employee fits, assign it; do not ask which.',
@@ -144,21 +154,31 @@ function parse(text: string): Record<string, unknown> | null {
 /** Reads a model answer into a decision the room can use, or null when it is not one. */
 export function readDecision(text: string, roster: EmployeeRef[], sources: PlatformSource[] = []): Decision | null {
   const value = parse(text);
-  if (!value) return null;
+  // A model that just talks, in prose instead of the JSON it was asked for, is still answering: show what it said.
+  if (!value) {
+    const prose = text.trim().replace(/^```\w*\s*|\s*```$/g, '').trim();
+    return prose && !prose.startsWith('{') ? { answer: prose.slice(0, 1200) } : null;
+  }
   if (value.action === 'ask' && typeof value.sourceId === 'string' && typeof value.question === 'string') {
     const question = value.question.trim().slice(0, 1000);
     if (question && sources.some((source) => source.id === value.sourceId)) return { ask: { sourceId: value.sourceId, question } };
     return null;
   }
-  if (value.action === 'assign' && typeof value.employeeId === 'string' && typeof value.task === 'string') {
+  if (value.action === 'assign' && typeof value.task === 'string') {
     const task = value.task.trim().slice(0, 500);
-    if (!task || !roster.some((employee) => employee.id === value.employeeId)) return null;
+    // Models sometimes name the employee instead of giving its id ("@开发", "开发").
+    const named = [value.employeeId, value.employee, value.name].find((item): item is string => typeof item === 'string' && item.trim() !== '');
+    const who = named === undefined ? undefined
+      : roster.find((employee) => employee.id === named) ?? roster.find((employee) => employee.name === named.trim().replace(/^@/, ''));
+    if (!task || !who) return null;
     // The brief explains the task to the employee; a brief that only repeats the task says nothing more.
     const brief = typeof value.brief === 'string' ? value.brief.trim().slice(0, 2000) : '';
-    return brief && brief !== task ? { employeeId: value.employeeId, work: task, brief } : { employeeId: value.employeeId, work: task };
+    return brief && brief !== task ? { employeeId: who.id, work: task, brief } : { employeeId: who.id, work: task };
   }
-  if (value.action === 'reply' && typeof value.reply === 'string' && value.reply.trim()) {
-    return { answer: value.reply.trim().slice(0, 1200) };
+  // A reply, however the model labelled its text ("reply", "message", "answer", "text", "content").
+  if (value.action === undefined || value.action === 'reply' || value.action === 'answer' || value.action === 'chat') {
+    const said = [value.reply, value.message, value.answer, value.text, value.content].find((item): item is string => typeof item === 'string' && item.trim() !== '');
+    if (said) return { answer: said.trim().slice(0, 1200) };
   }
   return null;
 }
@@ -169,6 +189,9 @@ export function readDecision(text: string, roster: EmployeeRef[], sources: Platf
  */
 export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why: string) => void = () => undefined): RoomBrain {
   return {
+    async ready(tenantId) {
+      return (await gateway.check(tenantId, 'economy').catch(() => ({ ok: false }))).ok;
+    },
     async understand(input) {
       const ready = await gateway.check(input.tenantId, 'economy');
       if (!ready.ok) return null;
@@ -194,6 +217,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
             tasks: (input.tasks ?? []).slice(-40),
             background: (input.background ?? []).slice(0, 6),
             conversation: input.history.slice(-12),
+            mentioned: input.mentioned ?? [],
             message: input.body,
           }).slice(0, 20_000) },
         ],
@@ -205,7 +229,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
         if (!response) { onMiss(`no answer within ${timeoutMs} ms`); return null; }
         if (response.toolCalls.length) { onMiss('answered with a tool call'); return null; }
         const decision = readDecision(response.text, input.roster, sources);
-        if (!decision) onMiss(`unusable answer (stop: ${response.stopReason}, ${response.text.length} chars)`);
+        if (!decision) onMiss(`unusable answer (stop: ${response.stopReason}, ${response.text.length} chars): ${JSON.stringify(response.text.slice(0, 300))}`);
         return decision;
       } finally {
         clearTimeout(timer);
