@@ -846,6 +846,52 @@ test('the conversation pane is wider than the task board at 1440 and 1024; the b
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
+test('on a phone the group bar stays inside its box and the composer keeps File, @ Mention and Send whole on one line', async ({ page }) => {
+  const dev = await employee(page, '开发', 'e2e-staff-dev');
+  const created = await ok<{ room: { id: string } }>(page.request.post('/api/v1/room/rooms', {
+    data: { name: `super agent开发群${tag()}`, purpose: 'Super Agent 产品开发、界面优化和上线协调，以及各种上线前的检查', employeeIds: [dev.id] },
+    headers: { 'x-dev-user': OWNER },
+  }));
+  await ok(page.request.post('/api/v1/room/messages', { data: { roomId: created.room.id, body: '手机版看一下', clientMessageId: `e2e-${tag()}` }, headers: { 'x-dev-user': OWNER } }));
+  await as(page, OWNER);
+  await page.locator(`.room-list-item`, { hasText: 'super agent开发群' }).first().click();
+  await expect(page.locator(`.room-title-row[data-room="${created.room.id}"]`)).toBeVisible();
+  await expect(page.locator('.room-head .room-filters')).toBeVisible();
+  for (const width of [320, 375, 414, 800]) {
+    await page.setViewportSize({ width, height: 800 });
+    const m = await page.evaluate(() => {
+      const head = document.querySelector('.room .room-head')!.getBoundingClientRect();
+      const outside = [...document.querySelectorAll('.room .room-head *')].filter((el) => {
+        const b = el.getBoundingClientRect();
+        return b.width > 0 && (b.left < head.left - 0.5 || b.right > head.right + 0.5 || b.top < head.top - 0.5 || b.bottom > head.bottom + 0.5);
+      }).map((el) => el.className);
+      const bar = document.querySelector('.room .room-composer-bar')!;
+      const buttons = [...bar.querySelectorAll(':scope > button')].map((el) => el.getBoundingClientRect());
+      const box = bar.getBoundingClientRect();
+      return {
+        outside,
+        oneLine: Math.max(...buttons.map((b) => b.top + b.height / 2)) - Math.min(...buttons.map((b) => b.top + b.height / 2)) < 2,
+        inside: buttons.every((b) => b.left >= box.left - 0.5 && b.right <= box.right + 0.5),
+        whole: [...bar.querySelectorAll(':scope > button')].every((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height < 50),
+        hint: getComputedStyle(bar.querySelector(':scope > span')!).display,
+        pageW: document.documentElement.scrollWidth,
+      };
+    });
+    expect(m.outside, `${width}: nothing sticks out of the group bar`).toEqual([]);
+    expect(m.oneLine, `${width}: composer buttons on one line`).toBe(true);
+    expect(m.inside, `${width}: composer buttons inside the composer`).toBe(true);
+    expect(m.whole, `${width}: button words whole`).toBe(true);
+    expect(m.hint, `${width}: keyboard hint hidden on a phone`).toBe('none');
+    expect(m.pageW).toBeLessThanOrEqual(width);
+  }
+  // Desktop keeps the one-row bar and the keyboard hint.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const titleTop = await page.locator('.room-head .room-title-row').evaluate((el) => el.getBoundingClientRect().top);
+  const filtersTop = await page.locator('.room-head .room-filters').evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs(filtersTop - titleTop)).toBeLessThan(20);
+  await expect(page.locator('.room-composer-bar > span')).toBeVisible();
+});
+
 test.describe('T-21 screenshots', () => {
   test.skip(!process.env.T21_SHOTS, 'set T21_SHOTS=1 to capture command-room layout screenshots');
 
