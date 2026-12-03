@@ -5,6 +5,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { WorkerLink, withMcpTools } from './link.mjs';
+import { mentionsRepository } from './agent.mjs';
 import { logLine } from './run-log.mjs';
 
 const fakeAgent = `
@@ -128,6 +129,22 @@ test('Codex gets the background browser and is told to use it instead of the scr
   assert.match(overrides[2], /SUPERAGENT_BROWSER = ".+", SUPERAGENT_BROWSER_PROFILE = ".+browser-profile", SUPERAGENT_BROWSER_OUT = ".+"/);
   assert.ok(agent.prompt.startsWith('（SuperAgent Link：'));
   assert.ok(agent.prompt.endsWith('Open the supplier site'));
+});
+
+test('a task on a code repository is told that Git needs its own GitHub sign-in, not the employee browser', async (t) => {
+  const f = await fixture(t, 'codex');
+  f.wake(1, '把 GitHub 项目 https://github.com/robinAKL/autogmail 克隆到自己的电脑本地');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  const [agent] = await f.args();
+  assert.match(agent.prompt, /gh auth login/);
+  assert.match(agent.prompt, /gh auth setup-git/);
+  assert.match(agent.prompt, /网页上的登录对 git 没有用/);
+  // Other work is sent without it.
+  assert.equal(mentionsRepository('Open the supplier site'), false);
+  assert.equal(mentionsRepository('整理本周客户跟进'), false);
+  for (const work of ['git pull 一下', '推送代码到 main', 'clone the repo', '看下 GitLab 上的合并请求']) assert.equal(mentionsRepository(work), true, work);
 });
 
 test('a locked screen is said in the room before the task, and the client is told not to try it', async (t) => {
