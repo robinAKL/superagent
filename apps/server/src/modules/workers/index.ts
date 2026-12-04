@@ -2,7 +2,8 @@ import { isLinkAgent } from '@superagent/shared';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { enterTenant } from '../../tenancy.js';
 import { createHash } from 'node:crypto';
-import { documentView, flushRoom, roomState, shareWorkerFile, taskKnowledgeRead, taskKnowledgeSearch } from '../room/index.js';
+import { documentView, flushRoom, roomState, shareWorkerFile, taskKnowledgeRead, taskKnowledgeSearch, workerSecretAction, WorkerSecretError } from '../room/index.js';
+import { redactFor } from '../room/secrets.js';
 import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
 import { DEFAULT_ROOM_ID, taskCode, type RoomTask } from '../room/room.js';
 import { ownEmployees } from './own-employee.js';
@@ -923,8 +924,8 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     const id = roomTaskOfRun(runId);
     if (action !== 'report' && action !== 'progress') return reply.code(404).send({ error: 'not_found' });
     const worker = req.worker!;
-    const body = (req.body as { body?: unknown } | undefined)?.body;
-    if (typeof body !== 'string' || !body.trim() || body.length > 65_536) {
+    const sent = (req.body as { body?: unknown } | undefined)?.body;
+    if (typeof sent !== 'string' || !sent.trim() || sent.length > 65_536) {
       return reply.code(400).send({ error: 'bad_report' });
     }
     if (!(await stillValid(worker, workersState.now()))) return reply.code(401).send({ error: 'bad_worker_token' });
@@ -940,6 +941,8 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     if (!(await workersState.registry.hasRoomDispatch(worker.tenantId, worker.id, id)) && !ownComputer) {
       return reply.code(404).send({ error: 'task_not_found' });
     }
+    // A credential the employee was given never lands in the conversation, even if it repeats one in its report.
+    const body = current ? await redactFor(worker.tenantId, current.employeeId, sent, Date.now()).catch(() => sent) : sent;
     const digest = createHash('sha256').update(body).digest('hex');
     // Updates belong to the run that sent them. A run Super Agent has since replaced (it was retried or resumed) may
     // still deliver late, for instance after its computer timed out and sent again: that must not be counted as the
@@ -974,13 +977,24 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     return bound ? task : null;
   }
 
+  const SECRET_ACTIONS = ['secret-list', 'secret-request', 'secret-wait', 'secret-value'] as const;
+
   app.post('/room-documents/:action', { bodyLimit: Math.ceil(MAX_DOCUMENT_BYTES / 3) * 4 + 64 * 1024 }, async (req, reply) => {
     const { action } = req.params as { action: string };
-    const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown };
-    if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read'].includes(action)) return reply.code(404).send({ error: 'not_found' });
+    const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown; secretId?: unknown; label?: unknown; kind?: unknown; note?: unknown; waitMs?: unknown };
+    if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read', ...SECRET_ACTIONS].includes(action)) return reply.code(404).send({ error: 'not_found' });
     const worker = req.worker!;
     const task = await documentTask(worker, body.roomTaskId);
     if (!task) return reply.code(404).send({ error: 'task_not_found' });
+    // Credentials people gave this task's employee in the room (room/secrets.ts): only ever its own.
+    if ((SECRET_ACTIONS as readonly string[]).includes(action)) {
+      try {
+        return await workerSecretAction(task, action as typeof SECRET_ACTIONS[number], body);
+      } catch (error) {
+        if (error instanceof WorkerSecretError) return reply.code(error.status).send({ error: error.code });
+        throw error;
+      }
+    }
     // The knowledge base as this task's employee may read it: its owner's own knowledge, the task's group, company
     // sources open to its owner. Never another person's personal knowledge.
     if (action === 'knowledge-search') {

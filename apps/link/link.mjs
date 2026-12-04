@@ -438,7 +438,7 @@ export class WorkerLink {
     const expected = Buffer.from('Bearer ' + secret);
     const server = createServer(async (req, res) => {
       const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read)$/.exec(req.url ?? '')?.[1];
+      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value)$/.exec(req.url ?? '')?.[1];
       const given = Buffer.from(String(req.headers.authorization ?? ''));
       if (req.method !== 'POST' || !op) return reply(404, {});
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, {});
@@ -458,6 +458,12 @@ export class WorkerLink {
         ...(typeof body?.base64 === 'string' ? { base64: body.base64 } : {}),
         ...(typeof body?.query === 'string' ? { query: body.query.slice(0, 200) } : {}),
         ...(typeof body?.version === 'string' ? { version: body.version.slice(0, 200) } : {}),
+        // Sealed credentials the room gave this task's employee (secret-list / -request / -wait / -value).
+        ...(typeof body?.secretId === 'string' ? { secretId: body.secretId.slice(0, 64) } : {}),
+        ...(typeof body?.label === 'string' ? { label: body.label.slice(0, 80) } : {}),
+        ...(typeof body?.kind === 'string' ? { kind: body.kind.slice(0, 20) } : {}),
+        ...(typeof body?.note === 'string' ? { note: body.note.slice(0, 300) } : {}),
+        ...(typeof body?.waitMs === 'number' ? { waitMs: body.waitMs } : {}),
         roomTaskId: job.id,
       };
       try {

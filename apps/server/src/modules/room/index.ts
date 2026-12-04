@@ -14,6 +14,10 @@ import {
 } from './documents.js';
 import { type MessageAttachment } from './room.js';
 import {
+  bindSecretStore, cleanLabel, cleanNote, cleanUsername, cleanValue, countOpenRequests, employeeView, isKind, MAX_OPEN_REQUESTS, newSecret,
+  personView, revoke, seal, secretStatus, secretStore, unseal, type RoomSecret, type SecretKind,
+} from './secrets.js';
+import {
   CommandRoom, DEFAULT_ROOM_ID, roomHooks, stateText, taskCode, taskForViewer,
   type EmployeeRef, type EmployeeSource, type KnowledgeNote, type RoomInfo, type RoomSnapshot, type Viewer,
 } from './room.js';
@@ -281,6 +285,7 @@ export function bindRoomBrain(brain: RoomBrain | null, lookups: RoomLookups | nu
 export function bindRoomStore(db: Queryable | null): void {
   roomStore = db;
   bindDocumentStore(db);
+  bindSecretStore(db);
 }
 
 export function reloadRoom(saved: RoomSnapshot): void {
@@ -597,6 +602,7 @@ export const roomModule: FastifyPluginAsync = async (app) => {
 
   registerRoomRoutes(app);
   registerDocumentRoutes(app);
+  registerSecretRoutes(app);
 
   /**
    * Who is looking, and which digital employees they may name (in this group, when one is given). Read from the
@@ -1148,4 +1154,139 @@ function registerDocumentRoutes(app: import('fastify').FastifyInstance): void {
       return reply.code(refused.code).send(refused.body);
     }
   });
+}
+
+const SECRET_KIND_ZH: Record<SecretKind, string> = { login: '账号密码', password: '密码', token: '密钥（Token）', code: '验证码', other: '内容' };
+
+/** The card's conversation line when an employee asks. Never the value. */
+function secretAskBody(secret: RoomSecret): string {
+  const what = secret.kind === 'login' ? '账号和密码' : SECRET_KIND_ZH[secret.kind];
+  return `🔒 需要你提供${what}：${secret.label}${secret.note ? `（${secret.note}）` : ''}。请在下面的密文框里填写，内容加密保存，只有我在执行任务时能用，对话里不会显示。`;
+}
+
+/** Sealed credentials in the room (secrets.ts): list the cards one may see, fill in an employee's request, take one back. */
+function registerSecretRoutes(app: import('fastify').FastifyInstance): void {
+  const tenantOf = (req: import('fastify').FastifyRequest) => req.user?.tenantId ?? currentTenant();
+  const managerOf = (viewer: Viewer) => viewer.roles.includes('owner') || viewer.roles.includes('admin');
+  const sees = (secret: RoomSecret, viewer: Viewer) => secret.messageId !== null && roomState.current.canSeeMessageId(secret.roomId, secret.messageId, viewer);
+  /** Who answers for the work: a manager, whoever gave the task, or the person responsible for the employee. */
+  const answersFor = (secret: RoomSecret, viewer: Viewer) => managerOf(viewer)
+    || roomState.current.employeeOwnerId(secret.employeeId) === viewer.userId
+    || (secret.taskId !== null && roomState.current.taskById(secret.taskId)?.createdByUserId === viewer.userId);
+  const view = (secret: RoomSecret, viewer: Viewer, now: number) => {
+    const status = secretStatus(secret, now);
+    return personView(secret, now, {
+      provide: status === 'requested' && answersFor(secret, viewer),
+      revoke: (status === 'provided' || status === 'requested') && (secret.providedBy === viewer.userId || answersFor(secret, viewer)),
+    });
+  };
+  /** The card if this person may see it; otherwise it reads as missing. */
+  const visible = async (req: import('fastify').FastifyRequest) => {
+    const id = (req.params as { id?: string }).id ?? '';
+    const secret = /^[\w-]{1,64}$/.test(id) ? await secretStore().get(tenantOf(req), id) : null;
+    return secret && sees(secret, viewerFrom(req.headers, req.user)) ? secret : null;
+  };
+
+  app.get('/secrets', async (req, reply) => {
+    const roomId = (req.query as { roomId?: string }).roomId ?? DEFAULT_ROOM_ID;
+    const viewer = viewerFrom(req.headers, req.user);
+    if (!/^[\w-]{1,64}$/.test(roomId) || !roomState.current.canSee(roomId, viewer)) {
+      return roomId === DEFAULT_ROOM_ID ? { secrets: [] } : reply.code(404).send({ error: 'room_not_found' });
+    }
+    const now = Date.now();
+    const secrets = (await secretStore().listRoom(tenantOf(req), roomId)).filter((secret) => sees(secret, viewer));
+    return { secrets: secrets.map((secret) => view(secret, viewer, now)) };
+  });
+
+  /** Filling in what an employee asked for. The first answer counts. */
+  app.post('/secrets/:id/provide', async (req, reply) => {
+    const secret = await visible(req);
+    if (!secret) return reply.code(404).send({ error: 'secret_not_found' });
+    const viewer = viewerFrom(req.headers, req.user);
+    const now = Date.now();
+    if (!answersFor(secret, viewer)) return reply.code(403).send({ error: 'forbidden' });
+    if (secretStatus(secret, now) !== 'requested') return reply.code(409).send({ error: 'not_open', secret: view(secret, viewer, now) });
+    const body = (req.body ?? {}) as { username?: unknown; value?: unknown };
+    const value = cleanValue(body.value, secret.kind);
+    if (!value) return reply.code(400).send({ error: 'bad_value' });
+    const username = body.username === undefined || body.username === '' ? null : cleanUsername(body.username);
+    if (body.username !== undefined && body.username !== '' && !username) return reply.code(400).send({ error: 'bad_username' });
+    if (secret.kind === 'login' && !username) return reply.code(400).send({ error: 'missing_username' });
+    const sealed = await seal(secret, { value, ...(username ? { username } : {}) }, viewer.userId, now);
+    return { secret: view(sealed, viewer, now) };
+  });
+
+  /** Taking a credential back (or closing a request nobody will answer): the employee can no longer read it. */
+  app.post('/secrets/:id/revoke', async (req, reply) => {
+    const secret = await visible(req);
+    if (!secret) return reply.code(404).send({ error: 'secret_not_found' });
+    const viewer = viewerFrom(req.headers, req.user);
+    const now = Date.now();
+    if (!view(secret, viewer, now).canRevoke) return reply.code(403).send({ error: 'forbidden' });
+    return { secret: view(await revoke(secret), viewer, now) };
+  });
+}
+
+export class WorkerSecretError extends Error {
+  constructor(readonly code: string, readonly status: number) { super(code); }
+}
+
+export const SECRET_WAIT_MAX_MS = 25_000;
+
+/**
+ * The employee working `task` on its Link computer: list the credentials given to it, ask for one (a sealed card in
+ * the room), wait until a person fills it in, and read one back to use. Only ever this task's own employee's.
+ */
+export async function workerSecretAction(
+  task: import('./room.js').RoomTask,
+  action: 'secret-list' | 'secret-request' | 'secret-wait' | 'secret-value',
+  body: { secretId?: unknown; label?: unknown; kind?: unknown; note?: unknown; waitMs?: unknown },
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<Record<string, unknown>> {
+  const store = secretStore();
+  const own = async () => {
+    const id = typeof body.secretId === 'string' && /^[\w-]{1,64}$/.test(body.secretId) ? body.secretId : '';
+    const secret = id ? await store.get(task.tenantId, id) : null;
+    if (!secret || secret.employeeId !== task.employeeId) throw new WorkerSecretError('secret_not_found', 404);
+    return secret;
+  };
+  if (action === 'secret-list') {
+    const now = Date.now();
+    const usable = (await store.listEmployee(task.tenantId, task.employeeId)).filter((secret) => {
+      const status = secretStatus(secret, now);
+      return status === 'provided' || status === 'requested';
+    });
+    return { secrets: usable.map((secret) => employeeView(secret, now)) };
+  }
+  if (action === 'secret-request') {
+    const label = cleanLabel(body.label);
+    if (!label) throw new WorkerSecretError('bad_label', 400);
+    const kind = isKind(body.kind) ? body.kind : 'other';
+    const now = Date.now();
+    if (await countOpenRequests(task.tenantId, task.employeeId, now) >= MAX_OPEN_REQUESTS) throw new WorkerSecretError('too_many_requests', 429);
+    let secret = newSecret({ tenantId: task.tenantId, roomId: task.roomId, employeeId: task.employeeId, taskId: task.id, label, kind, note: cleanNote(body.note), requestedBy: 'employee' }, now);
+    await store.create(secret);
+    const message = roomState.current.secretNote({
+      roomId: task.roomId, tenantId: task.tenantId, authorUserId: task.assigneeUserId, body: secretAskBody(secret),
+      clientMessageId: `worker-secret:${secret.id}`, taskIds: [task.id],
+    });
+    secret = { ...secret, messageId: message.id };
+    await store.update(secret);
+    await flushRoom();
+    return { secret: employeeView(secret, now) };
+  }
+  if (action === 'secret-wait') {
+    const waitMs = typeof body.waitMs === 'number' && Number.isFinite(body.waitMs) ? Math.min(Math.max(0, body.waitMs), SECRET_WAIT_MAX_MS) : SECRET_WAIT_MAX_MS;
+    const start = Date.now();
+    for (;;) {
+      const secret = await own();
+      const now = Date.now();
+      if (secretStatus(secret, now) !== 'requested' || now - start >= waitMs) return { secret: employeeView(secret, now) };
+      await sleep(Math.min(1_000, waitMs - (now - start)));
+    }
+  }
+  const secret = await own();
+  const value = await unseal(secret, Date.now());
+  if (!value) throw new WorkerSecretError(secretStatus(secret, Date.now()) === 'requested' ? 'not_provided' : 'secret_unavailable', 409);
+  return { value: value.value, ...(value.username ? { username: value.username } : {}) };
 }

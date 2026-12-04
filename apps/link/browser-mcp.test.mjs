@@ -57,7 +57,7 @@ describe('employee browser window', () => {
 });
 
 describe('employee browser for signing in', () => {
-  it('opens the employees\' window (the one later tasks use), and waits while a headless task holds the profile', async () => {
+  it('opens the employees\' window, waits while a task drives it, and replaces one a finished task left in the background', async () => {
     const launched = [];
     const launch = (file, args) => { launched.push([file, args]); return { unref() {} }; };
     const profile = await mkdtemp(join(tmpdir(), 'superagent-signin-'));
@@ -81,8 +81,22 @@ describe('employee browser for signing in', () => {
     };
     assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, request: running(false) }), 'opened');
     assert.deepEqual(asked.at(-1), [`http://127.0.0.1:9333/json/new?${SIGN_IN_PAGE}`, 'PUT']);
-    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, request: running(true) }), 'busy');
+    // A task is driving the background browser now: it keeps it.
+    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, request: running(true), busy: () => true }), 'busy');
     assert.equal(launched.length, 2);
+    // A finished task left it open in the background: it is closed and the window opens on the same profile.
+    let up = true;
+    const leftOpen = async (url) => {
+      if (!up) throw new Error('closed');
+      asked.push([url, 'GET']);
+      return { json: async () => ({ 'User-Agent': 'Mozilla/5.0 HeadlessChrome/140' }) };
+    };
+    const replaced = await openForSignIn({
+      executable: 'chrome.exe', profile, launch, request: leftOpen, inUse: () => false, busy: () => false, sleep: async () => { up = false; },
+    });
+    assert.equal(replaced, 'opened');
+    assert.equal(launched.length, 3);
+    assert.ok(!launched[2][1].includes('--headless=new'), 'the person gets a normal window');
     await rm(profile, { recursive: true, force: true });
   });
 });
@@ -112,8 +126,11 @@ describe('background browser: a real headless browser', { skip: executable ? fal
     await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
     const base = `http://127.0.0.1:${server.address().port}`;
     const folder = await mkdtemp(join(tmpdir(), 'superagent-browser-'));
-    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile') });
-    t.after(async () => { browser.close(); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
+    const profile = join(folder, 'profile');
+    const sealed = { 'secret-1': { value: 'S3cret!', username: 'dev@example.com' } };
+    const secrets = async (id) => { if (!sealed[id]) throw new Error('No such credential was given to you.'); return sealed[id]; };
+    const browser = new BackgroundBrowser({ executable, profile, secrets });
+    t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
 
     const opened = await browser.open(base + '/');
     assert.equal(opened.title, '询价单');
@@ -131,5 +148,22 @@ describe('background browser: a real headless browser', { skip: executable ? fal
     const saved = await browser.screenshot(folder, 'page.png');
     assert.equal(saved, join(folder, 'page.png'));
     assert.ok(existsSync(saved));
+
+    // A sealed credential is typed by id; the model never sees its value.
+    await browser.open(base + '/');
+    const typed = await browser.type({ selector: 'input[name=q]', secretId: 'secret-1', field: 'username', submit: true });
+    assert.match(typed.text, /你搜索了：dev@example\.com/);
+    await assert.rejects(() => browser.type({ selector: 'input[name=q]', secretId: 'nope' }), /No such credential/);
+
+    // The task ends: the browser stays on its last page, and the next task carries on there.
+    browser.close();
+    const later = new BackgroundBrowser({ executable, profile, secrets });
+    const still = await later.read();
+    assert.equal(still.title, '结果');
+    assert.match(still.text, /dev@example\.com/);
+    // Closed only when asked.
+    assert.deepEqual(await later.quit(), { closed: true });
+    for (let waited = 0; waited < 5_000 && await runningBrowser(profile); waited += 200) await new Promise((ok) => setTimeout(ok, 200));
+    assert.equal(await runningBrowser(profile), null);
   });
 });

@@ -60,6 +60,35 @@ export const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: 'room_secrets_list',
+    description: 'List the sealed credentials people in the command room gave you (account and password, API key or token, verification code): id, what it is for, its type and whether it is ready. The values are not shown. Check here first whenever a website or tool asks you to sign in.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'room_secret_request',
+    description: 'Ask the person who gave you this task for a credential you do not have: an account and password (kind login), a password, an API key or token, or a verification code sent to their phone or email (kind code). A sealed input card appears in the command room; what they type is never shown in the conversation. Then call room_secret_wait with the returned secretId.',
+    inputSchema: {
+      type: 'object', required: ['label', 'kind'],
+      properties: {
+        label: { type: 'string', description: 'What it is for, short, for example "GitHub 登录" or "GitHub 邮箱验证码" (at most 80 characters).' },
+        kind: { type: 'string', enum: ['login', 'password', 'token', 'code', 'other'], description: 'login = account and password together.' },
+        note: { type: 'string', description: 'Optional: why you need it, or where they will find it (for example "验证码已发到 eb***@gmail.com").' },
+      },
+    },
+  },
+  {
+    name: 'room_secret_wait',
+    description: 'Wait (up to about 25 seconds) for a person to fill in a credential you asked for. Returns its status: "requested" means not yet, so call again; "provided" means it is ready to use by its secretId; "expired" or "revoked" means it will not come. Keep waiting while the task allows (a person may need a few minutes), and say in your report if nobody answered.',
+    inputSchema: { type: 'object', required: ['secretId'], properties: { secretId: { type: 'string' } } },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'room_secret_read',
+    description: 'Read the value of a credential you were given, only for a command line that needs it (for example an API key in an environment variable). For a web page never use this: type it with browser_type and its secretId, so the value never passes through you. Never write the value into files you share, the conversation or your report.',
+    inputSchema: { type: 'object', required: ['secretId'], properties: { secretId: { type: 'string' } } },
+  },
+  {
     name: 'room_document_upload',
     description: 'Upload a file from the project folder to the command room: it appears in the room conversation as your message, where the people and other employees can open and download it (for example the deliverable of this task). At most 20 MB.',
     inputSchema: {
@@ -133,7 +162,7 @@ async function call(op, body, env, fetcher) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.' }[data?.error];
+    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.', secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.', too_many_requests: 'You already have many open credential requests. Wait for them first.', bad_label: 'label is required (at most 80 characters).' }[data?.error];
     throw new Error(reason ?? `Room documents request failed (HTTP ${response.status}).`);
   }
   return data;
@@ -179,6 +208,29 @@ export async function runTool(name, args = {}, { env = process.env, fetcher = fe
   if (name === 'knowledge_read') {
     if (typeof args.documentId !== 'string' || typeof args.version !== 'string') throw new Error('documentId and version are required.');
     return call('knowledge-read', { documentId: args.documentId, version: args.version }, env, fetcher);
+  }
+  if (name === 'room_secrets_list') {
+    const { secrets } = await call('secret-list', {}, env, fetcher);
+    const list = Array.isArray(secrets) ? secrets : [];
+    return list.length ? { secrets: list } : { secrets: [], note: 'Nobody has given you a credential. Use room_secret_request to ask for one.' };
+  }
+  if (name === 'room_secret_request') {
+    if (typeof args.label !== 'string' || !args.label.trim()) throw new Error('label is required.');
+    const { secret } = await call('secret-request', { label: args.label.trim(), kind: typeof args.kind === 'string' ? args.kind : 'other', ...(typeof args.note === 'string' ? { note: args.note } : {}) }, env, fetcher);
+    return { ...secret, next: 'A sealed card is now in the command room. Call room_secret_wait with this secretId until it is provided.' };
+  }
+  if (name === 'room_secret_wait') {
+    if (typeof args.secretId !== 'string') throw new Error('secretId is required.');
+    const { secret } = await call('secret-wait', { secretId: args.secretId }, env, fetcher);
+    const next = secret?.status === 'provided'
+      ? 'Ready. For a web page: browser_type with this secretId (field "username" for the account). For a command line: room_secret_read.'
+      : secret?.status === 'requested' ? 'Not filled in yet: call room_secret_wait again.' : 'It will not come. Say so in your report.';
+    return { ...secret, next };
+  }
+  if (name === 'room_secret_read') {
+    if (typeof args.secretId !== 'string') throw new Error('secretId is required.');
+    const value = await call('secret-value', { secretId: args.secretId }, env, fetcher);
+    return { ...value, note: 'Use it only in the command that needs it. Never repeat it in files you share, the room or your report.' };
   }
   if (name === 'room_document_upload') {
     const path = insideFolder(folder, args.path, { mustExist: true });

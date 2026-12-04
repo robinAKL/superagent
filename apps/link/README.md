@@ -36,6 +36,21 @@ In **Admin settings → Linked computers**, bind the project to a digital employ
 employee and one project, both are selected automatically. In the Command room, mention that employee to assign
 work. The employee card shows whether the binding is ready, the device is offline, or sign-in is required.
 
+### Sealed credentials and the employee browser
+
+When a website asks an employee to sign in, the employee says so in the command room chat (`room_secret_request`),
+and its message carries an input card with the fields it needs: account and password, API key or token, or a
+verification code. The person who gave the work fills them in right there and confirms. The value goes to
+the secret store (Key Vault in production) and is never shown in the conversation, the API or the logs. The card
+only shows `••••••••`. Only the employee it was given to can use it, from the Link computer working one of its tasks:
+`browser_type` with a `secretId` types it into the page without the value passing through the model, and
+`room_secret_read` returns it for a command line. If a report repeats a value, the server hides it. Codes expire after
+30 minutes. Other credentials stay usable for 30 days, unless the person takes them back from the card.
+
+The employee browser stays open after a task, on its last page, and the next task carries on in the same tab. It is
+closed only when someone asks the employee to close it (`browser_close`). Opening the browser to sign in replaces a
+background browser that no task is using.
+
 ### Manual setup
 
 Run from a machine with Node.js 22+ and an authenticated Codex or Claude Code CLI. Link opens the sign-in and pairing page on first run, then stores its worker credential locally. For an existing manually registered worker, set `SUPERAGENT_WORKER_TOKEN` in the Link process environment instead.
