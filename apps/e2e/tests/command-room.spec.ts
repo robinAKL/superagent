@@ -846,7 +846,8 @@ test('the conversation pane is wider than the task board at 1440 and 1024; the b
     if (width === 1440) {
       expect(chatBox!.width / (chatBox!.width + boardBox!.width), '1440 conversation share of the main grid').toBeGreaterThanOrEqual(0.6);
     }
-    expect(boardBox!.width).toBeGreaterThanOrEqual(320);
+    // From 801 to 1200px the board is clamp(240px, 28vw, 320px) so the composer keeps its buttons (#295).
+    expect(boardBox!.width).toBeGreaterThanOrEqual(width <= 1200 ? 240 : 320);
     expect(boardBox!.width).toBeLessThanOrEqual(360);
     // The composer starts at one line so the conversation keeps the height (#285), and grows with the draft.
     const empty = await draft(page).evaluate((el) => el.getBoundingClientRect().height);
