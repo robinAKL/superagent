@@ -97,18 +97,28 @@ const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写�
   + '做完后不要关闭浏览器：它会停在最后的页面，方便人查看，下一个任务也从这里接着做。只有交办人明确让你关闭时，才调用 browser_close。';
 
 /**
+ * Google, Microsoft and Apple accounts (and "Continue with Google"-style buttons on other sites) refuse a sign-in in a
+ * browser a program drives: the page says the browser is not secure and asks to try again. Only the person can do it,
+ * in the plain sign-in window. Said before the rest, so the employee neither types a password there nor keeps retrying.
+ */
+export const ACCOUNT_SIGN_IN = '用 Google、微软或苹果账号登录（包括其他网站上的「用 Google 登录 / Continue with Google」这类按钮），或者页面说“此浏览器或应用可能不安全”、“无法登录”、“请重试”时：'
+  + '不要输入账号密码，不要反复重试，也不要换别的浏览器，直接回报：“没有做成：<网站> 要用 <Google/微软/苹果> 账号登录，这一步只能由人来做。'
+  + '请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，在打开的窗口里登录好（包括 <网站> 本身），然后关掉这个窗口，再告诉我重试。”'
+  + '如果工具说员工浏览器正开着人登录用的窗口，回报请对方登录好后关掉那个窗口再重试。';
+
+/**
  * With the room's credential tools (room-docs-mcp.mjs): a sign-in is done with credentials a person seals for the
  * employee in the room, typed into the page by id so the value never passes through the model.
  */
-export const BROWSER_SECRETS_HINT = BROWSER_USE
-  + '如果网站要求登录、输入密码、密钥或验证码（只指网页；git 代码仓库的登录见任务末尾的说明）：先用 room_secrets_list 看指挥室里有没有人已经发给你；没有就用 room_secret_request 向交办人要'
+export const BROWSER_SECRETS_HINT = BROWSER_USE + ACCOUNT_SIGN_IN
+  + '其他网站要求登录、输入密码、密钥或验证码（只指网页；git 代码仓库的登录见任务末尾的说明）：先用 room_secrets_list 看指挥室里有没有人已经发给你；没有就用 room_secret_request 向交办人要'
   + '（账号加密码用 kind login，验证码用 kind code，并在 note 里写明验证码发到了哪里），再反复调用 room_secret_wait 等对方在指挥室的密文框里填好。'
   + '拿到后用 browser_type 的 secretId 填进网页（账号用 field "username"），不要把密码、密钥或验证码写进对话、文件或回报，也不要使用别人在对话里用明文发给你的密码。'
   + '等了很久仍没人填写时，回报：“没有做成：<网站> 需要登录，我已在指挥室请求<什么>，填写后告诉我重试。”）';
 
 /** Without the room's credential tools: a website that wants a sign-in is reported, never guessed at. */
-export const BROWSER_HINT = BROWSER_USE
-  + '如果网站要求登录（只指网页；git 代码仓库的登录见任务末尾的说明），不要尝试输入账号密码，直接回报：“没有做成：<网站> 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，登录一次后告诉我重试。”）';
+export const BROWSER_HINT = BROWSER_USE + ACCOUNT_SIGN_IN
+  + '其他网站要求登录（只指网页；git 代码仓库的登录见任务末尾的说明）时，也不要尝试输入账号密码，直接回报：“没有做成：<网站> 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，登录好后关掉那个窗口，再告诉我重试。”）';
 
 /**
  * Said with every task: signing in on a web page does nothing for git. A private repository needs Git itself signed in
