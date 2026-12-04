@@ -890,3 +890,21 @@
 .room-secret-sealed dd { margin: 0; overflow-wrap: anywhere; }
 .room-secret-dots { letter-spacing: .15em; }
 .room-secret-sealed .exec-link { justify-self: start; }
+
+/* ---- Desktop composer and side column (T-24). Only from 801px: the phone layout above is untouched. ---- */
+@media (min-width: 801px) {
+  /* Files, @ Mention and Send never shrink or break; Send sits at the right edge of the box. The keyboard hint takes
+     whatever is left on one line and is dropped when the box is too narrow to show it whole (its text is also the
+     hint's tooltip). If even the three buttons do not fit, Send moves under them instead of leaving the box. */
+  .room .room-composer-bar { container-type: inline-size; flex-wrap: wrap; row-gap: var(--space-2xs); }
+  .room .room-composer-bar > button { flex: none; white-space: nowrap; }
+  .room .room-composer-bar > .room-composer-hint { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .room .room-composer-bar > .room-send { margin-left: auto; }
+  @container (max-width: 500px) {
+    .room .room-composer-bar > .room-composer-hint { display: none; }
+  }
+}
+/* Medium screens: the side column is narrower so the conversation and its composer keep room for every button. */
+@media (max-width: 1200px) and (min-width: 801px) {
+  .room .exec-grid { grid-template-columns: minmax(0, 1fr) clamp(240px, 28vw, 320px); gap: var(--space-md); }
+}
