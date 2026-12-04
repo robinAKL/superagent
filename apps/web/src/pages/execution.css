@@ -234,6 +234,11 @@
 }
 /* The tasks column scrolls as one: the list never collapses under the tabs and summary when the drawer narrows it. */
 .room .room-tasks { overflow-y: auto; overscroll-behavior: contain; }
+/* On a phone the board stacks under the conversation at its full height and the page scrolls. As a scroll box with
+   nothing of its own to scroll, "contain" kept a finger's swipe on it from reaching the page: the page froze there. */
+@media (max-width: 800px) {
+  .room .room-tasks { overflow: visible; overscroll-behavior: auto; }
+}
 .room .room-task-list { flex: none; overflow: visible; min-height: 0; }
 .room .room-summary { flex: none; }
 .room-welcome { padding: var(--space-sm) 0; gap: var(--space-xs); }

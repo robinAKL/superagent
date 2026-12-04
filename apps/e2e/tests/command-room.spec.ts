@@ -862,6 +862,13 @@ test('the conversation pane is wider than the task board at 1440 and 1024; the b
   const phoneBoard = await board.boundingBox();
   expect(phoneBoard!.y).toBeGreaterThan((phoneChat!.y + phoneChat!.height) - 8);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  // On a phone the board is not a scroll box of its own: a swipe on the task list (even one a pixel taller than its
+  // box after rounding) must reach the page, or the page freezes under the finger there.
+  const boardScroll = await board.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { overflowY: style.overflowY, overscroll: style.overscrollBehaviorY };
+  });
+  expect(boardScroll).toEqual({ overflowY: 'visible', overscroll: 'auto' });
 });
 
 test('on a phone the group bar stays inside its box and the composer keeps File, @ Mention and Send whole on one line', async ({ page }) => {
