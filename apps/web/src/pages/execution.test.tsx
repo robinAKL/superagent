@@ -118,6 +118,10 @@ describe('execution pages reuse the v12 copy', () => {
     expect(taskLine(task({ employeeId: 'emp-gone' }), EMPLOYEES)).toBe('进行中 · 数字员工');
     expect(taskStatusLabel({ status: 'reviewed', waitingReason: null })).toBe('已完成');
     expect(taskStatusLabel({ status: 'cancelled', waitingReason: null })).toBe('已取消');
+    expect(taskStatusLabel({ status: 'waiting', waitingReason: '没有做成' })).toBe('未完成');
+    expect(taskStatusLabel({ status: 'waiting', waitingReason: '执行失败' })).toBe('未完成 · 执行失败');
+    expect(taskStatusLabel({ status: 'waiting', waitingReason: '等待补充' })).toBe('阻塞 · 等待补充');
+    expect(taskStatusLabel({ status: 'waiting', waitingReason: '没有做成' }, 'en')).toBe('Not done');
   });
 
   it('names speakers and message kinds from the server data', () => {
