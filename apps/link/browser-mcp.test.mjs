@@ -120,7 +120,9 @@ describe('the employees\' browser outlives the task', () => {
     assert.equal(child.pid, 4242);
     const stopped = new Promise((ok) => child.once('exit', ok));
     alive = false;
-    await stopped;
+    // The watch timer is unref'd (it must not keep Link alive): hold the event loop open while waiting for it.
+    const hold = setInterval(() => {}, 50);
+    try { await stopped; } finally { clearInterval(hold); }
   });
 });
 
