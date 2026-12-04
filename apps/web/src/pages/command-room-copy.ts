@@ -24,7 +24,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "看看团队状态": "Check the team",
   "了解谁在线、谁可以接单": "See who is online and can take work",
   "发消息，或 @数字员工…": "Write a message or @mention a digital employee to assign work.",
-  "Enter 发送，Shift+Enter 换行": "Enter to send, Shift+Enter for a new line",
+  "Enter 发送，Shift+Enter 换行": "Enter sends · Shift+Enter new line",
   "交办": "Assign",
   "待复核": "To review",
   "全部": "All",

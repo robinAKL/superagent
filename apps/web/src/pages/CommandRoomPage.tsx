@@ -1384,7 +1384,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                 <button type="button" className="room-chip room-chip-action" data-attach disabled={!viewer || pendingFiles.length >= MAX_FILES_PER_MESSAGE}
                   title={`${t('添加文件')}（${t('单个文件不超过')} ${sizeLabel(maxFileBytes)}）`} onClick={() => filePicker.current?.click()}><Icon name="file" size={14} />{t('文件')}</button>
                 <button type="button" className="room-chip room-chip-action" data-mention-toggle aria-haspopup="listbox" aria-expanded={mentionOpen} disabled={!viewer} onClick={() => { setMentionActive(0); setMentionOpen((open) => !open); input.current?.focus(); }}>{t('@ 提及')}</button>
-                <span>{t('Enter 发送，Shift+Enter 换行')}</span>
+                <span className="room-composer-hint" title={t('Enter 发送，Shift+Enter 换行')}>{t('Enter 发送，Shift+Enter 换行')}</span>
                 <button type="submit" className="room-send" disabled={sending || !viewer || pendingFiles.some((file) => file.state === 'uploading')}><Icon name="send" size={16} />{t('发送')}</button>
               </div>
             </div>
