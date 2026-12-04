@@ -15,7 +15,8 @@
  *
  * No dependencies: Node's own fetch and WebSocket speak to the browser; MCP is newline-delimited JSON-RPC on stdio.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -146,6 +147,40 @@ export const TOOLS = [
   },
 ];
 
+/**
+ * Starts the employees' browser so that it is not part of the task's process tree. When a task ends, Link stops the
+ * employee's client with everything it started (taskkill /T on Windows): a browser started straight from this MCP
+ * server went with it, so the window the person was told to look at vanished. On Windows a short-lived launcher
+ * starts it and exits, which leaves the browser without a living parent and outside that tree. Returns an object
+ * like a child process: its pid, and an 'exit' event (polled) for a browser that stops while starting.
+ */
+export function launchOutsideTask(file, args, options = {}, { platform = process.platform, run = spawnSync, alive = isAlive } = {}) {
+  if (platform !== 'win32') return spawn(file, args, options);
+  const starter = 'const { spawn } = require("node:child_process");'
+    + 'const [file, hide, ...args] = process.argv.slice(1);'
+    + 'const child = spawn(file, args, { detached: true, stdio: "ignore", windowsHide: hide === "1" });'
+    + 'child.on("error", () => process.exit(2)); if (child.pid) { process.stdout.write(String(child.pid)); child.unref(); }';
+  const started = run(process.execPath, ['-e', starter, file, options.windowsHide ? '1' : '0', ...args], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+  const pid = Number(String(started.stdout ?? '').trim()) || 0;
+  if (!pid) throw new Error('The background browser could not be started.' + (started.stderr ? ' ' + String(started.stderr).trim().slice(-300) : ''));
+  const child = new EventEmitter();
+  child.pid = pid;
+  child.stderr = null;
+  let watch = null;
+  child.on('newListener', (event) => {
+    if (event !== 'exit' || watch) return;
+    watch = setInterval(() => { if (!alive(pid)) { clearInterval(watch); child.emit('exit', null); } }, 250);
+    watch.unref?.();
+  });
+  // Started: stop watching (the browser outlives this process on purpose).
+  child.unref = () => { if (watch) clearInterval(watch); };
+  return child;
+}
+
+function isAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
+}
+
 /** One headless browser for this MCP session, started on first use. */
 export class BackgroundBrowser {
   #executable;
@@ -162,7 +197,7 @@ export class BackgroundBrowser {
   #waiters = [];
 
   /** `visible`: a window the person at the computer can watch; otherwise headless. Driven the same way either way. */
-  constructor({ executable = findBrowser(), profile, visible = false, launch = spawn, request = fetch, secrets = roomSecret } = {}) {
+  constructor({ executable = findBrowser(), profile, visible = false, launch = launchOutsideTask, request = fetch, secrets = roomSecret } = {}) {
     this.#secrets = secrets;
     this.#executable = executable;
     this.#profile = profile;
@@ -179,7 +214,9 @@ export class BackgroundBrowser {
     const running = await runningBrowser(this.#profile, this.#request);
     if (running) return this.#connect(running.port, true);
     if (profileInUse(this.#profile)) {
-      throw new Error('The employees\' browser is open on this computer in a way Link cannot use. Close its window, then try again.');
+      // Most often the plain window a person opened to sign in (plain, so websites such as Google accept the sign-in).
+      throw new Error('The employees\' browser is open on this computer as the window a person signs in with, which you cannot drive. '
+        + 'Ask the person to finish signing in and close that window, then try again. Do not try another browser.');
     }
     const portFile = join(this.#profile, 'DevToolsActivePort');
     rmSync(portFile, { force: true });
@@ -422,21 +459,21 @@ export async function openForSignIn({ executable = findBrowser(), profile = brow
   if (!executable) return 'missing';
   mkdirSync(profile, { recursive: true });
   const page = webUrl(url) ?? SIGN_IN_PAGE;
-  // The employees' window is already open: show the sign-in page in it.
+  // The browser a task drives (headless or a window) has remote debugging on, and sign-in pages such as Google's refuse
+  // a browser like that ("This browser or app may not be secure"). A task using it now keeps it; one a finished task
+  // left open makes way for a plain window.
   const running = await runningBrowser(profile, request);
   if (running) {
-    if (!running.headless) {
-      await request(`http://127.0.0.1:${running.port}/json/new?${page}`, { method: 'PUT' });
-      return 'opened';
-    }
-    // A background browser a task is using now keeps it. One a finished task left open makes way for the window.
     if (busy(profile)) return 'busy';
     await closeBrowser(running.port, request);
     for (let waited = 0; waited < 10_000 && (await runningBrowser(profile, request) || inUse(profile)); waited += 250) await sleep(250);
   }
-  if (inUse(profile)) return 'busy';
-  // The same window the employees work in afterwards: loopback-only debugging lets the next task use it.
-  const child = launch(executable, [`--user-data-dir=${profile}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
+  if (inUse(profile) && busy(profile)) return 'busy';
+  // A plain window on the employees' profile: no debugging, nothing automated, so the person signs in as anywhere else.
+  // The sign-ins stay in the profile; the next task starts its own browser on it once this window is closed. (Already
+  // open: the browser opens the page in a new window of that one.)
+  rmSync(join(profile, 'DevToolsActivePort'), { force: true });
+  const child = launch(executable, [`--user-data-dir=${profile}`,
     '--no-first-run', '--no-default-browser-check', '--new-window', page], {
     detached: true, stdio: 'ignore',
   });

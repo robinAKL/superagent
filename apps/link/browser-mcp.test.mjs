@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { existsSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BackgroundBrowser, SIGN_IN_PAGE, TOOLS, findBrowser, handle, openForSignIn, runningBrowser, screenshotPath, webUrl } from './browser-mcp.mjs';
+import { BackgroundBrowser, SIGN_IN_PAGE, TOOLS, findBrowser, handle, launchOutsideTask, openForSignIn, runningBrowser, screenshotPath, webUrl } from './browser-mcp.mjs';
 
 describe('background browser: rules', () => {
   it('opens only web pages', () => {
@@ -57,47 +58,69 @@ describe('employee browser window', () => {
 });
 
 describe('employee browser for signing in', () => {
-  it('opens the employees\' window, waits while a task drives it, and replaces one a finished task left in the background', async () => {
+  it('opens a plain window (no remote debugging, so Google accepts the sign-in), waits while a task drives the browser, and replaces one a finished task left open', async () => {
     const launched = [];
     const launch = (file, args) => { launched.push([file, args]); return { unref() {} }; };
     const profile = await mkdtemp(join(tmpdir(), 'superagent-signin-'));
     const none = async () => { throw new Error('nothing running'); };
     assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, inUse: () => false, request: none }), 'opened');
-    assert.deepEqual(launched[0], ['chrome.exe', [`--user-data-dir=${profile}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
-      '--no-first-run', '--no-default-browser-check', '--new-window', SIGN_IN_PAGE]]);
-    assert.ok(!launched[0][1].includes('--headless=new'), 'a person signs in to a normal window');
+    assert.deepEqual(launched[0], ['chrome.exe', [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--new-window', SIGN_IN_PAGE]]);
+    assert.ok(!launched[0][1].some((arg) => /remote-debugging|headless|automation/.test(arg)), 'a person signs in to a plain window nothing drives');
     assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, inUse: () => false, request: none, url: 'javascript:alert(1)' }), 'opened');
     assert.equal(launched[1][1].at(-1), SIGN_IN_PAGE);
-    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, inUse: () => true, request: none }), 'busy');
+    // The sign-in window is already open: the browser opens another window of it. A task driving it keeps it.
+    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, inUse: () => true, busy: () => false, request: none }), 'opened');
+    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, inUse: () => true, busy: () => true, request: none }), 'busy');
     assert.equal(await openForSignIn({ executable: null, profile, launch }), 'missing');
-    assert.equal(launched.length, 2);
+    assert.equal(launched.length, 3);
 
-    // The window is already open: the sign-in page opens as a tab in it, nothing new is started.
+    // A task is driving the browser (with debugging) now: it keeps it.
     writeFileSync(join(profile, 'DevToolsActivePort'), '9333\n/devtools/browser/x');
-    const asked = [];
-    const running = (headless) => async (url, init) => {
-      asked.push([url, init?.method ?? 'GET']);
-      return { json: async () => ({ 'User-Agent': headless ? 'Mozilla/5.0 HeadlessChrome/140' : 'Mozilla/5.0 Chrome/140' }) };
-    };
-    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, request: running(false) }), 'opened');
-    assert.deepEqual(asked.at(-1), [`http://127.0.0.1:9333/json/new?${SIGN_IN_PAGE}`, 'PUT']);
-    // A task is driving the background browser now: it keeps it.
-    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, request: running(true), busy: () => true }), 'busy');
-    assert.equal(launched.length, 2);
-    // A finished task left it open in the background: it is closed and the window opens on the same profile.
+    const running = async () => ({ json: async () => ({ 'User-Agent': 'Mozilla/5.0 Chrome/140' }) });
+    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, request: running, busy: () => true }), 'busy');
+    assert.equal(launched.length, 3);
+    // A finished task left it open (a window or headless): it is closed and a plain window opens on the same profile.
     let up = true;
-    const leftOpen = async (url) => {
+    const leftOpen = async () => {
       if (!up) throw new Error('closed');
-      asked.push([url, 'GET']);
-      return { json: async () => ({ 'User-Agent': 'Mozilla/5.0 HeadlessChrome/140' }) };
+      return { json: async () => ({ 'User-Agent': 'Mozilla/5.0 Chrome/140' }) };
     };
     const replaced = await openForSignIn({
       executable: 'chrome.exe', profile, launch, request: leftOpen, inUse: () => false, busy: () => false, sleep: async () => { up = false; },
     });
     assert.equal(replaced, 'opened');
-    assert.equal(launched.length, 3);
-    assert.ok(!launched[2][1].includes('--headless=new'), 'the person gets a normal window');
+    assert.equal(launched.length, 4);
+    assert.ok(!launched[3][1].some((arg) => /remote-debugging|headless/.test(arg)), 'the person gets a plain window');
+    assert.equal(existsSync(join(profile, 'DevToolsActivePort')), false, 'the next task does not look for the closed one');
     await rm(profile, { recursive: true, force: true });
+  });
+});
+
+describe('the employees\' browser outlives the task', () => {
+  it('on Windows starts through a launcher that exits, so stopping the task\'s process tree leaves it running', { skip: process.platform !== 'win32' }, async () => {
+    const keep = 'setInterval(() => {}, 1000)';
+    const task = spawn(process.execPath, ['--input-type=module', '-e',
+      `import { launchOutsideTask } from ${JSON.stringify(new URL('./browser-mcp.mjs', import.meta.url).href)};`
+      + `const child = launchOutsideTask(process.execPath, ['-e', ${JSON.stringify(keep)}], { windowsHide: true });`
+      + `console.log(child.pid); setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+    const pid = Number(await new Promise((ok) => task.stdout.once('data', (data) => ok(String(data).trim()))));
+    assert.ok(pid > 0);
+    spawnSync('taskkill', ['/PID', String(task.pid), '/T', '/F'], { stdio: 'ignore' });
+    await new Promise((ok) => setTimeout(ok, 500));
+    let alive = true;
+    try { process.kill(pid, 0); } catch { alive = false; }
+    try { process.kill(pid); } catch { /* gone */ }
+    assert.equal(alive, true, 'the browser survived taskkill /T of the task');
+  });
+
+  it('reports a launcher that could not start it, and watches the started browser for a stop while starting', async () => {
+    assert.throws(() => launchOutsideTask('chrome.exe', [], {}, { platform: 'win32', run: () => ({ stdout: '', stderr: 'ENOENT' }) }), /could not be started\. ENOENT/);
+    let alive = true;
+    const child = launchOutsideTask('chrome.exe', ['--x'], {}, { platform: 'win32', run: () => ({ stdout: '4242' }), alive: () => alive });
+    assert.equal(child.pid, 4242);
+    const stopped = new Promise((ok) => child.once('exit', ok));
+    alive = false;
+    await stopped;
   });
 });
 
