@@ -10,6 +10,7 @@ import { RichText } from '../components/RichText';
 import { McpSignIn } from './McpSignIn';
 import { RoomKnowledge } from './RoomKnowledge';
 import { RoomTimeline } from './RoomTimeline';
+import { loadRoomSecrets, SecretCard, type RoomSecret } from './RoomSecrets';
 import { chooseRoom, DEFAULT_ROOM_ID, markSeen, presenceLabel, type IncomingChat, rememberedRoom, rememberRoom, RoomGroupSheet, RoomList, roomLabel, standsFor, type DirectChat, type RoomGroup } from './RoomGroups';
 import { memberLabel } from './EmployeeOwner';
 import { api } from '../api';
@@ -56,7 +57,9 @@ export interface ApiMessage {
 export function collapseProgress<T extends Pick<ApiMessage, 'id' | 'kind' | 'taskIds' | 'clientMessageId' | 'attachments'>>(messages: readonly T[]): T[] {
   const reported = new Set(messages.filter((message) => message.kind === 'report').flatMap((message) => message.taskIds));
   const latest = new Map<string, string>();
-  const kept = (message: T) => !fromComputer(message) || message.kind === 'report' || (message.attachments?.length ?? 0) > 0;
+  // A report, a file, and an employee's request for a sealed credential (its card) stay; progress lines collapse.
+  const kept = (message: T) => !fromComputer(message) || message.kind === 'report' || (message.attachments?.length ?? 0) > 0
+    || (message.clientMessageId?.startsWith('worker-secret:') ?? false);
   for (const message of messages) {
     if (kept(message)) continue;
     for (const taskId of message.taskIds) latest.set(taskId, message.id);
@@ -650,6 +653,8 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   const [roomFiles, setRoomFiles] = useState<RoomFile[] | null>(null);
   const [maxFileBytes, setMaxFileBytes] = useState(DEFAULT_MAX_BYTES);
   const [previewFile, setPreviewFile] = useState<FileRef | null>(null);
+  /** Sealed credential cards in this room (RoomSecrets.tsx): an employee's request, with its field, in the chat. */
+  const [secrets, setSecrets] = useState<RoomSecret[]>([]);
   const [sideTab, setSideTab] = useState<'tasks' | 'members' | 'files' | 'knowledge' | 'timeline'>('tasks');
   const [dragging, setDragging] = useState(false);
   const filePicker = useRef<HTMLInputElement | null>(null);
@@ -709,11 +714,12 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     pulling.current = true;
     try {
       const headers = await authHeaders();
-      const [rosterRes, streamRes, tasksRes, filesRes] = await Promise.all([
+      const [rosterRes, streamRes, tasksRes, filesRes, sealed] = await Promise.all([
         fetch(`/api/v1/room/roster?roomId=${encodeURIComponent(roomId)}`, { headers }),
         fetch(`/api/v1/room/stream?roomId=${encodeURIComponent(roomId)}&after=${cursor.current}`, { headers }),
         fetch(`/api/v1/room/tasks?roomId=${encodeURIComponent(roomId)}`, { headers }),
         fetch(`/api/v1/room/documents?roomId=${encodeURIComponent(roomId)}`, { headers }).catch(() => null),
+        loadRoomSecrets(roomId),
       ]);
       if (!rosterRes.ok || !streamRes.ok || !tasksRes.ok) {
         setOffline(true);
@@ -733,6 +739,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
         setRoomFiles(Array.isArray(list.documents) ? list.documents : []);
         if (typeof list.maxBytes === 'number') setMaxFileBytes(list.maxBytes);
       }
+      if (sealed) setSecrets(sealed);
     } catch {
       setOffline(true);
     } finally {
@@ -1298,6 +1305,9 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                       ? <RichText text={message.kind === 'report' ? message.body : computerText(message.body, lang)} />
                       : message.body ? <RichText text={message.body} /> : null}
                   {message.attachments?.length ? <MessageFiles files={message.attachments} onOpen={setPreviewFile} /> : null}
+                  {secrets.filter((secret) => secret.messageId === message.id).map((secret) => (
+                    <SecretCard key={secret.id} secret={secret} employee={employeeName(employees, secret.employeeId, lang)} onChanged={() => void pull()} />
+                  ))}
                   {linked ? (
                     <div className="room-task-ref" data-status={linked.status}>
                       <span className="room-task-ref-meta"><i aria-hidden="true" />{taskCode(linked)} · {taskStatusLabel(linked, lang)}</span>

@@ -93,7 +93,21 @@ export function browserServer(project, env = process.env, find = findBrowser, { 
 }
 
 /** Said before the task, so the client reaches for the background browser rather than the screen. */
-export const BROWSER_HINT = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_screenshot）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
+const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_screenshot）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
+  + '做完后不要关闭浏览器：它会停在最后的页面，方便人查看，下一个任务也从这里接着做。只有交办人明确让你关闭时，才调用 browser_close。';
+
+/**
+ * With the room's credential tools (room-docs-mcp.mjs): a sign-in is done with credentials a person seals for the
+ * employee in the room, typed into the page by id so the value never passes through the model.
+ */
+export const BROWSER_SECRETS_HINT = BROWSER_USE
+  + '如果网站要求登录、输入密码、密钥或验证码（只指网页；git 代码仓库的登录见任务末尾的说明）：先用 room_secrets_list 看指挥室里有没有人已经发给你；没有就用 room_secret_request 向交办人要'
+  + '（账号加密码用 kind login，验证码用 kind code，并在 note 里写明验证码发到了哪里），再反复调用 room_secret_wait 等对方在指挥室的密文框里填好。'
+  + '拿到后用 browser_type 的 secretId 填进网页（账号用 field "username"），不要把密码、密钥或验证码写进对话、文件或回报，也不要使用别人在对话里用明文发给你的密码。'
+  + '等了很久仍没人填写时，回报：“没有做成：<网站> 需要登录，我已在指挥室请求<什么>，填写后告诉我重试。”）';
+
+/** Without the room's credential tools: a website that wants a sign-in is reported, never guessed at. */
+export const BROWSER_HINT = BROWSER_USE
   + '如果网站要求登录（只指网页；git 代码仓库的登录见任务末尾的说明），不要尝试输入账号密码，直接回报：“没有做成：<网站> 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，登录一次后告诉我重试。”）';
 
 /**
@@ -131,7 +145,9 @@ const ROOM_TOOL = join(dirname(fileURLToPath(import.meta.url)), 'room-docs-mcp.m
 export const ROOM_DOCS_HINT = '（SuperAgent Link：指挥室里共享的文档可以用 superagent_room 工具访问：room_documents_list 列出文档，room_document_read 读取文本内容，'
   + 'room_document_download 下载到项目文件夹，room_document_upload 把项目文件夹里的文件上传到指挥室。任务提到附件、资料或文档时先列出并读取；'
   + '任务里列出的附件就是交办人发来的文件。交付文件（报告、表格等）请上传到指挥室，它会出现在指挥室对话里，并在回报里写明文件名。'
-  + '需要背景资料时，用 knowledge_search 查你能看的知识库（你负责人的个人知识、本群知识、公司知识），用 knowledge_read 读全文。）';
+  + '需要背景资料时，用 knowledge_search 查你能看的知识库（你负责人的个人知识、本群知识、公司知识），用 knowledge_read 读全文。'
+  + '需要账号密码、API 密钥或验证码时，用 room_secrets_list 查交办人加密发给你的，没有就用 room_secret_request 请求、room_secret_wait 等待；'
+  + '命令行要用时才用 room_secret_read 读取，用完不要留在文件里，也不要写进回报。）';
 
 /**
  * The room-documents MCP server (room-docs-mcp.mjs) for one task, given the loopback bridge Link opened for it. The
@@ -177,9 +193,11 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
   // Claude Code and Codex get the background browser; the hint makes them use it instead of the screen.
   const withBrowser = Boolean(browser) && (codex || claude);
   const aboutRepository = mentionsRepository(prompt); // the task as sent, before Link's own hints
-  if (withBrowser) prompt = `${BROWSER_HINT}\n\n${prompt}`;
-  // ... and the command room's shared documents, through Link's loopback bridge for this task.
+  // ... and the command room's shared documents and sealed credentials, through Link's loopback bridge for this task.
   const room = codex || claude ? roomDocsServer(project, roomDocs) : null;
+  // The browser types sealed credentials by id: it reads them through the same bridge.
+  if (withBrowser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
+  if (withBrowser) prompt = `${room ? BROWSER_SECRETS_HINT : BROWSER_HINT}\n\n${prompt}`;
   if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
   // ... and, for work on code repositories, how to report one Git cannot reach, which no web sign-in fixes.
   if ((codex || claude) && aboutRepository) prompt = `${prompt}\n\n${GIT_HINT}`;

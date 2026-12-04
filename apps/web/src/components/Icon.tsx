@@ -23,6 +23,7 @@ const PATHS: Record<string, string> = {
   file: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6',
   download: 'M12 4v11M7 10.5l5 5 5-5M5 20h14',
   upload: 'M12 16V5M7 9.5l5-5 5 5M5 20h14',
+  lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3M12 15v2',
 };
 
 export type IconName = keyof typeof PATHS;

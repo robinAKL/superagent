@@ -862,3 +862,31 @@
 
 /* My messages: a quieter gold tint so the task card inside reads first. */
 .room .exec-message[data-mine="yes"] { background: color-mix(in srgb, var(--color-accent) 5%, var(--color-paper-2)); border-color: color-mix(in srgb, var(--color-accent) 18%, var(--color-soft-rule)); }
+/* Sealed credentials (RoomSecrets.tsx): the card an employee sends in the chat, with its sealed field. */
+.room-secret-card { margin-top: var(--space-xs); max-width: 460px; border: 1px solid var(--color-rule); border-radius: var(--radius-sm);
+  background: var(--color-paper); padding: var(--space-sm); display: grid; gap: var(--space-sm); }
+.room-secret-card[data-status='requested'] { border-color: var(--color-accent); }
+.room-secret-card[data-status='revoked'], .room-secret-card[data-status='expired'] { opacity: .7; }
+.room-secret-head { display: flex; align-items: center; gap: var(--space-sm); }
+.room-secret-icon { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--radius-sm);
+  background: var(--color-well); color: var(--color-accent); }
+.room-secret-title { display: grid; min-width: 0; flex: 1; }
+.room-secret-title strong { font-weight: 500; overflow-wrap: anywhere; }
+.room-secret-title small, .room-secret-state, .room-secret-sealed small, .room-secret-actions small { color: var(--color-muted); font-size: var(--text-caption); }
+.room-secret-state { flex: none; white-space: nowrap; }
+.room-secret-form { display: grid; gap: var(--space-sm); }
+.room-secret-field { display: grid; gap: 4px; font-size: var(--text-caption); }
+.room-secret-field > span:first-child { color: var(--color-muted); }
+.room-secret-field input, .room-secret-field select { width: 100%; min-height: 34px; padding: 4px 10px; border: 1px solid var(--color-rule);
+  border-radius: var(--radius-sm); background: var(--color-paper-2); color: inherit; font: inherit; font-size: var(--text-body, 14px); }
+.room-secret-input { display: flex; align-items: center; gap: var(--space-xs); }
+.room-secret-input input { flex: 1; min-width: 0; }
+.room-secret-actions { display: flex; align-items: center; gap: var(--space-xs); flex-wrap: wrap; }
+.room-secret-actions small { flex: 1; min-width: 140px; }
+.room-secret-send { display: inline-flex; align-items: center; gap: 4px; }
+.room-secret-sealed { display: grid; gap: 4px; }
+.room-secret-sealed dl { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--space-sm); margin: 0; }
+.room-secret-sealed dt { color: var(--color-muted); }
+.room-secret-sealed dd { margin: 0; overflow-wrap: anywhere; }
+.room-secret-dots { letter-spacing: .15em; }
+.room-secret-sealed .exec-link { justify-self: start; }

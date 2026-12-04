@@ -8,6 +8,11 @@
  * computer's own Chrome or Edge, started headless with a profile that belongs to Link, and driven over the
  * DevTools protocol on loopback. Logins made in it stay in that profile for the next task.
  *
+ * The browser is not closed when a task ends: it stays on the last page (signed in, form half filled, the result on
+ * screen) until a person asks for it to be closed, and the next task carries on in the same tab. Credentials the
+ * command room sealed for the employee (room/secrets.ts on the server) are typed in by id: the value goes from Link
+ * to the page and never through the model.
+ *
  * No dependencies: Node's own fetch and WebSocket speak to the browser; MCP is newline-delimited JSON-RPC on stdio.
  */
 import { spawn } from 'node:child_process';
@@ -118,8 +123,21 @@ export const TOOLS = [
   },
   {
     name: 'browser_type',
-    description: 'Type into a form field in the background browser, found by a CSS selector (for example input[name=q]). Set submit to send the form. Returns the page afterwards.',
-    inputSchema: { type: 'object', properties: { selector: { type: 'string' }, value: { type: 'string' }, submit: { type: 'boolean' } }, required: ['selector', 'value'] },
+    description: 'Type into a form field in the background browser, found by a CSS selector (for example input[name=q]). Set submit to send the form. Returns the page afterwards. '
+      + 'For an account, password, key or verification code a person gave you in the command room, pass its secretId instead of value (field "username" types the account of a login): the value is typed without passing through you. Never type a password you were told in plain text.',
+    inputSchema: {
+      type: 'object', required: ['selector'],
+      properties: {
+        selector: { type: 'string' }, value: { type: 'string' }, submit: { type: 'boolean' },
+        secretId: { type: 'string', description: 'A credential from room_secrets_list / room_secret_wait, typed instead of value.' },
+        field: { type: 'string', enum: ['value', 'username'], description: 'With secretId: "username" types the account of a login, otherwise the secret itself.' },
+      },
+    },
+  },
+  {
+    name: 'browser_close',
+    description: 'Close the employees\' browser on this computer. It is never closed by itself: after a task it stays on the last page so the person can see it and the next task can go on from there. Call this only when the person asks you to close it.',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'browser_screenshot',
@@ -137,12 +155,15 @@ export class BackgroundBrowser {
   #request;
   #child = null;
   #socket = null;
+  #port = 0;
+  #secrets;
   #next = 1;
   #pending = new Map();
   #waiters = [];
 
   /** `visible`: a window the person at the computer can watch; otherwise headless. Driven the same way either way. */
-  constructor({ executable = findBrowser(), profile, visible = false, launch = spawn, request = fetch } = {}) {
+  constructor({ executable = findBrowser(), profile, visible = false, launch = spawn, request = fetch, secrets = roomSecret } = {}) {
+    this.#secrets = secrets;
     this.#executable = executable;
     this.#profile = profile;
     this.#visible = visible;
@@ -154,7 +175,7 @@ export class BackgroundBrowser {
     if (this.#socket) return;
     if (!this.#executable) throw new Error('No Chrome or Edge was found on this computer for the background browser.');
     mkdirSync(this.#profile, { recursive: true });
-    // Already open (the window kept from the last task, or opened to sign in): work in a new tab of it.
+    // Already open (left on its last page by the last task, or opened to sign in): carry on in it.
     const running = await runningBrowser(this.#profile, this.#request);
     if (running) return this.#connect(running.port, true);
     if (profileInUse(this.#profile)) {
@@ -165,8 +186,8 @@ export class BackgroundBrowser {
     this.#child = this.#launch(this.#executable, [
       ...(this.#visible ? [] : ['--headless=new']), `--user-data-dir=${this.#profile}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
       '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--window-size=1366,900', 'about:blank',
-    // A window stays after the task (detached, so it outlives this tool); a headless browser goes with it.
-    ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: !this.#visible, detached: this.#visible });
+    // Detached either way: the browser stays after the task, on its last page, until a person asks to close it.
+    ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: !this.#visible, detached: true });
     // What the browser says on the way up, kept to explain a start that fails.
     let said = '';
     this.#child.stderr?.on('data', (chunk) => { said = (said + String(chunk)).slice(-2_000); });
@@ -180,15 +201,18 @@ export class BackgroundBrowser {
       if (!port) await delay(100);
     }
     if (!port) throw new Error('The background browser did not start in time.' + why());
-    if (this.#visible) { this.#child.stderr?.destroy(); this.#child.unref?.(); }
+    this.#child.stderr?.destroy();
+    this.#child.unref?.();
     return this.#connect(port, false);
   }
 
-  /** Drives one tab: a new one in a browser that was already open, else the first page of the one just started. */
-  async #connect(port, fresh) {
-    const page = fresh
-      ? await (await this.#request(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json()
-      : (await (await this.#request(`http://127.0.0.1:${port}/json/list`)).json()).find((target) => target.type === 'page');
+  /**
+   * Drives one tab: in a browser that was already open, the tab the last task left (so work goes on where it stopped),
+   * else the first page of the one just started.
+   */
+  async #connect(port, running) {
+    const pages = (await (await this.#request(`http://127.0.0.1:${port}/json/list`)).json()).filter((target) => target.type === 'page');
+    const page = pages[0] ?? (running ? await (await this.#request(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json() : null);
     if (!page?.webSocketDebuggerUrl) throw new Error('The background browser has no page to use.');
     const socket = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((ok, fail) => { socket.onopen = ok; socket.onerror = () => fail(new Error('Could not connect to the background browser.')); });
@@ -203,6 +227,8 @@ export class BackgroundBrowser {
       }
     };
     this.#socket = socket;
+    this.#port = port;
+    claimProfile(this.#profile);
     await this.#send('Page.enable');
   }
 
@@ -267,9 +293,15 @@ export class BackgroundBrowser {
     return this.#act(CLICK, { selector, text });
   }
 
-  type({ selector, value, submit = false } = {}) {
+  async type({ selector, value, submit = false, secretId, field } = {}) {
     if (!selector) throw new Error('Give the selector of the field to type into.');
-    return this.#act(TYPE, { selector, value: String(value ?? ''), submit: Boolean(submit) });
+    let text = String(value ?? '');
+    if (typeof secretId === 'string' && secretId) {
+      const sealed = await this.#secrets(secretId);
+      text = field === 'username' ? sealed.username ?? '' : sealed.value;
+      if (!text) throw new Error('This credential has no account name. Ask for a login (kind login) if you need one.');
+    }
+    return this.#act(TYPE, { selector, value: text, submit: Boolean(submit) });
   }
 
   async screenshot(folder, name) {
@@ -280,12 +312,22 @@ export class BackgroundBrowser {
     return path;
   }
 
-  /** A window stays open on the last page for the person to see; a headless browser started here is stopped. */
+  /** The task is over: let go of the browser, which stays open on its last page for the person and the next task. */
   close() {
     try { this.#socket?.close(); } catch { /* closing */ }
-    if (!this.#visible) this.#child?.kill();
+    if (this.#socket) releaseProfile(this.#profile);
     this.#child = null;
     this.#socket = null;
+  }
+
+  /** The person asked: close the employees' browser itself. */
+  async quit() {
+    const port = this.#port || (await runningBrowser(this.#profile, this.#request))?.port;
+    this.close();
+    this.#port = 0;
+    if (!port) return { closed: false, note: 'The employees\' browser was not open.' };
+    await closeBrowser(port, this.#request);
+    return { closed: true };
   }
 }
 
@@ -317,6 +359,57 @@ export async function runningBrowser(profile, request = fetch) {
   }
 }
 
+/** Says who drives the browser now: the MCP process of the task that is working (removed when it ends). */
+const TASK_FILE = 'SuperAgentTask';
+
+export function claimProfile(profile, pid = process.pid) {
+  try { writeFileSync(join(profile, TASK_FILE), String(pid)); } catch { /* best effort */ }
+}
+
+export function releaseProfile(profile, pid = process.pid) {
+  try { if (readFileSync(join(profile, TASK_FILE), 'utf8').trim() === String(pid)) rmSync(join(profile, TASK_FILE), { force: true }); } catch { /* gone */ }
+}
+
+/** Whether a task is driving the employees' browser right now (its process is still alive). */
+export function taskUsing(profile, alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; } }) {
+  let pid = 0;
+  try { pid = Number(readFileSync(join(profile, TASK_FILE), 'utf8').trim()) || 0; } catch { return false; }
+  return pid > 0 && pid !== process.pid && alive(pid);
+}
+
+/** Closes the browser on this loopback port (DevTools Browser.close). */
+export async function closeBrowser(port, request = fetch) {
+  try {
+    const { webSocketDebuggerUrl } = await (await request(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2_000) })).json();
+    if (!webSocketDebuggerUrl) return;
+    const socket = new WebSocket(webSocketDebuggerUrl);
+    await new Promise((ok, fail) => { socket.onopen = ok; socket.onerror = fail; });
+    socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+    await new Promise((ok) => { socket.onclose = ok; setTimeout(ok, 3_000).unref?.(); });
+  } catch { /* already gone */ }
+}
+
+/**
+ * A sealed credential the command room gave this task's employee, read through the Link that started the task (the
+ * same loopback bridge as the room tools). Returns { value, username? }.
+ */
+export async function roomSecret(secretId, env = process.env, request = fetch) {
+  let link = null;
+  try {
+    const { url, secret } = JSON.parse(readFileSync(env.SUPERAGENT_ROOM_DOCS_FILE ?? '', 'utf8'));
+    if (typeof url === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/room-docs$/.test(url) && typeof secret === 'string' && secret) link = { url, secret };
+  } catch { /* not started by Link for a room task */ }
+  if (!link) throw new Error('Credentials from the command room are not available for this task.');
+  const response = await request(`${link.url}/secret-value`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + link.secret }, body: JSON.stringify({ secretId }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || typeof data?.value !== 'string') {
+    throw new Error({ secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.' }[data?.error] ?? 'The credential could not be read.');
+  }
+  return data;
+}
+
 /** The first page shown when the person opens the employees' browser to sign in. */
 export const SIGN_IN_PAGE = 'https://accounts.google.com/';
 
@@ -325,16 +418,21 @@ export const SIGN_IN_PAGE = 'https://accounts.google.com/';
  * need. Nothing is automated in it; the logins it keeps are what the background browser uses afterwards.
  * Returns 'opened', 'busy' (a task is using the browser now) or 'missing' (no Chrome or Edge here).
  */
-export async function openForSignIn({ executable = findBrowser(), profile = browserProfile(), url = SIGN_IN_PAGE, launch = spawn, inUse = profileInUse, request = fetch } = {}) {
+export async function openForSignIn({ executable = findBrowser(), profile = browserProfile(), url = SIGN_IN_PAGE, launch = spawn, inUse = profileInUse, request = fetch, busy = taskUsing, sleep = delay } = {}) {
   if (!executable) return 'missing';
   mkdirSync(profile, { recursive: true });
   const page = webUrl(url) ?? SIGN_IN_PAGE;
-  // The employees' window is already open: show the sign-in page in it. A headless one belongs to a running task.
+  // The employees' window is already open: show the sign-in page in it.
   const running = await runningBrowser(profile, request);
   if (running) {
-    if (running.headless) return 'busy';
-    await request(`http://127.0.0.1:${running.port}/json/new?${page}`, { method: 'PUT' });
-    return 'opened';
+    if (!running.headless) {
+      await request(`http://127.0.0.1:${running.port}/json/new?${page}`, { method: 'PUT' });
+      return 'opened';
+    }
+    // A background browser a task is using now keeps it. One a finished task left open makes way for the window.
+    if (busy(profile)) return 'busy';
+    await closeBrowser(running.port, request);
+    for (let waited = 0; waited < 10_000 && (await runningBrowser(profile, request) || inUse(profile)); waited += 250) await sleep(250);
   }
   if (inUse(profile)) return 'busy';
   // The same window the employees work in afterwards: loopback-only debugging lets the next task use it.
@@ -363,6 +461,7 @@ export async function handle(message, browser, output) {
       else if (params?.name === 'browser_click') value = await browser.click(args);
       else if (params?.name === 'browser_type') value = await browser.type(args);
       else if (params?.name === 'browser_screenshot') value = { saved: await browser.screenshot(output, args.name) };
+      else if (params?.name === 'browser_close') value = await browser.quit();
       else return { id, error: { code: -32602, message: 'Unknown tool' } };
       return { id, result: { content: [{ type: 'text', text: JSON.stringify(value) }] } };
     } catch (error) {

@@ -4,6 +4,7 @@ import { forEachTenant, setFallbackTenant } from './tenancy.js';
 import { dispatchBound, runWorker } from './worker.js';
 import { bindRuntimeDb, runtimeState } from './modules/runtime/index.js';
 import { bindRoomBrain, bindRoomStore, hydrateRoom, startRoomSupervisor } from './modules/room/index.js';
+import { bindSecretValues } from './modules/room/secrets.js';
 import { gatewayBrain } from './modules/room/brain.js';
 import { answerFromMcp } from './modules/knowledge/mcp-answer.js';
 import { KnowledgeService } from './modules/knowledge/service.js';
@@ -57,6 +58,8 @@ if (role === 'web') {
       return { title: doc.title, text: doc.chunks.map((chunk) => chunk.text).join('\n').slice(0, 60_000), truncated: doc.truncated || doc.chunks.reduce((n, c) => n + c.text.length, 0) > 60_000 };
     },
   } : null);
+  // Credentials people hand employees in the room keep their values where the model key is kept (Key Vault).
+  bindSecretValues(runtime.app.setupDeps.secrets);
   let roomHydrated = !runtime.pool;
   let sopHydrated = !runtime.pool;
   let inboxHydrated = !runtime.pool;

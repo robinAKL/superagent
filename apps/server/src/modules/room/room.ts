@@ -1927,6 +1927,34 @@ export class CommandRoom {
     return this.canSeeRoom(roomId, viewer);
   }
 
+  /** Whether this person may see this message of the room (a sealed-credential card follows its message). */
+  canSeeMessageId(roomId: string, messageId: string, viewer: Viewer): boolean {
+    if (!this.canSeeRoom(roomId, viewer)) return false;
+    const message = this.messages.find((item) => item.id === messageId && item.roomId === roomId);
+    return message ? this.canSeeMessage(message, viewer) : false;
+  }
+
+  /** The person who answers for this digital employee, or null when there is no such employee. */
+  employeeOwnerId(employeeId: string): string | null {
+    return this.employees().find((employee) => employee.id === employeeId)?.ownerUserId ?? null;
+  }
+
+  /** The task, as the room has it now (any status), or undefined. */
+  taskById(taskId: string): RoomTask | undefined {
+    return this.tasks.find((task) => task.id === taskId);
+  }
+
+  /**
+   * The conversation line of a sealed credential (secrets.ts). It never carries the value. Asked for by an employee
+   * while working a task: the employee's message on that task. Sent by a person: their own message, seen by them,
+   * the room's owners and the group, like anything else they write. The same client id twice returns the first.
+   */
+  secretNote(input: { roomId: string; tenantId: string; authorUserId: string; body: string; clientMessageId: string; taskIds: string[] }): RoomMessage {
+    const prior = this.byClientId.get(`${input.roomId}:${input.clientMessageId}`);
+    if (prior) return prior;
+    return this.push({ ...input, mentions: [], kind: 'message' });
+  }
+
   /** The digital employee's display name, for notes about what it did. */
   employeeName(employeeId: string): string | null {
     return this.employees().find((employee) => employee.id === employeeId)?.name ?? null;

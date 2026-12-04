@@ -98,3 +98,31 @@ test('knowledge_search goes through Link for this task and says where each passa
   assert.equal(read.text, '全文');
   await assert.rejects(runTool('knowledge_search', { query: ' ' }, { env, fetcher }), /query is required/);
 });
+
+test('asks the room for a sealed credential, waits for it, and reads it only by id', async () => {
+  const { folder, env } = setup();
+  const calls = [];
+  let status = 'requested';
+  const fetcher = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ op: url.split('/').pop(), body });
+    const json = (code, data) => ({ ok: code < 300, status: code, json: async () => data });
+    const op = url.split('/').pop();
+    if (op === 'secret-list') return json(200, { secrets: [] });
+    if (op === 'secret-request') return json(200, { secret: { secretId: 's-1', label: body.label, kind: body.kind, status: 'requested' } });
+    if (op === 'secret-wait') return json(200, { secret: { secretId: 's-1', label: 'GitHub 登录', kind: 'login', status, username: 'eb***@gmail.com' } });
+    if (op === 'secret-value') return status === 'provided' ? json(200, { value: 'pw', username: 'eb@gmail.com' }) : json(409, { error: 'not_provided' });
+    return json(404, {});
+  };
+  assert.match((await runTool('room_secrets_list', {}, { env, fetcher })).note, /room_secret_request/);
+  const asked = await runTool('room_secret_request', { label: 'GitHub 登录', kind: 'login', note: '提交 PR' }, { env, fetcher });
+  assert.equal(asked.secretId, 's-1');
+  assert.deepEqual(calls.at(-1).body, { label: 'GitHub 登录', kind: 'login', note: '提交 PR' });
+  assert.match((await runTool('room_secret_wait', { secretId: 's-1' }, { env, fetcher })).next, /again/);
+  await assert.rejects(runTool('room_secret_read', { secretId: 's-1' }, { env, fetcher }), /room_secret_wait/);
+  status = 'provided';
+  assert.match((await runTool('room_secret_wait', { secretId: 's-1' }, { env, fetcher })).next, /browser_type/);
+  assert.equal((await runTool('room_secret_read', { secretId: 's-1' }, { env, fetcher })).value, 'pw');
+  await assert.rejects(runTool('room_secret_request', {}, { env, fetcher }), /label/);
+  assert.ok(existsSync(folder));
+});

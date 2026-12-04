@@ -768,3 +768,12 @@ test('a group folder name cannot leave the workspace root, and a task with no gr
   await other.runNext();
   assert.equal((await g.args())[0].prompt.endsWith('Company work'), true);
 });
+
+test('tells the employee to sign in with sealed credentials and to leave the browser open when the room is there', async () => {
+  const { BROWSER_SECRETS_HINT, BROWSER_HINT } = await import('./agent.mjs');
+  assert.match(BROWSER_SECRETS_HINT, /room_secret_request/);
+  assert.match(BROWSER_SECRETS_HINT, /secretId/);
+  assert.match(BROWSER_SECRETS_HINT, /不要关闭浏览器/);
+  assert.match(BROWSER_HINT, /不要关闭浏览器/);
+  assert.doesNotMatch(BROWSER_SECRETS_HINT, /不要尝试输入账号密码/);
+});
