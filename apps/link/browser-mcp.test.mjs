@@ -192,3 +192,42 @@ describe('background browser: a real headless browser', { skip: executable ? fal
     assert.equal(await runningBrowser(profile), null);
   });
 });
+
+describe('a sign-in only the person can do', () => {
+  it('closes the background browser and opens the plain window on the site to sign in to, or where the employee stopped', async () => {
+    const profile = await mkdtemp(join(tmpdir(), 'superagent-person-'));
+    writeFileSync(join(profile, 'DevToolsActivePort'), '9444\n/devtools/browser/x');
+    const tab = (url) => async (address) => ({
+      json: async () => (address.endsWith('/json/list') ? [{ type: 'page', url }] : { 'User-Agent': 'Mozilla/5.0 HeadlessChrome/140' }),
+    });
+    const opened = [];
+    const open = async (options) => { opened.push(options); return 'opened'; };
+
+    let browser = new BackgroundBrowser({ executable: 'chrome.exe', profile, request: tab('https://github.com/session') });
+    const named = await browser.signInWindow('https://github.com/login', open);
+    assert.equal(named.opened, true);
+    assert.equal(opened[0].url, 'https://github.com/login');
+    assert.equal(opened[0].profile, profile);
+    assert.match(named.note, /Do not use the browser tools again/);
+
+    // No page given: the one the employee stopped at. Google's refusal page starts Google's sign-in afresh.
+    await browser.signInWindow(undefined, open);
+    assert.equal(opened[1].url, 'https://github.com/session');
+    browser = new BackgroundBrowser({ executable: 'chrome.exe', profile, request: tab('https://accounts.google.com/v3/signin/rejected?x=1') });
+    await browser.signInWindow('javascript:alert(1)', open);
+    assert.equal(opened[2].url, SIGN_IN_PAGE);
+
+    const busy = await browser.signInWindow('https://github.com/login', async () => 'busy');
+    assert.equal(busy.opened, false);
+    await rm(profile, { recursive: true, force: true });
+  });
+
+  it('is offered to the employee as a tool', async () => {
+    assert.ok(TOOLS.some((tool) => tool.name === 'browser_sign_in_window'));
+    const calls = [];
+    const reply = await handle({ id: 7, method: 'tools/call', params: { name: 'browser_sign_in_window', arguments: { url: 'https://github.com/login' } } },
+      { signInWindow: async (url) => { calls.push(url); return { opened: true }; } }, tmpdir());
+    assert.deepEqual(calls, ['https://github.com/login']);
+    assert.equal(reply.result.isError, undefined);
+  });
+});

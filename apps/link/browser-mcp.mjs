@@ -141,6 +141,13 @@ export const TOOLS = [
     inputSchema: { type: 'object', properties: {} },
   },
   {
+    name: 'browser_sign_in_window',
+    description: 'Open a normal browser window on this computer for the person to sign in themselves, on the employees\' profile (the sign-in is kept for later tasks). '
+      + 'Use it when a sign-in only a person can do is needed: a Google, Microsoft or Apple account, a "Continue with Google" button, or a page saying the browser is not secure. '
+      + 'Closes the background browser first. Pass the sign-in page of the site the task needs (for example https://github.com/login); without url it opens the page you stopped at.',
+    inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'The http(s) page to open for the person.' } } },
+  },
+  {
     name: 'browser_screenshot',
     description: 'Save a PNG screenshot of the page in the background browser into the project folder and return its path.',
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'File name, for example result.png.' } } },
@@ -357,6 +364,31 @@ export class BackgroundBrowser {
     this.#socket = null;
   }
 
+  /**
+   * A sign-in only the person can do (Google and the like refuse a browser a program drives): close this browser and
+   * open the plain sign-in window on this computer, on `url` or else the page the employee stopped at.
+   */
+  async signInWindow(url, open = openForSignIn) {
+    let page = webUrl(url);
+    if (!page) {
+      const port = this.#port || (await runningBrowser(this.#profile, this.#request))?.port;
+      try {
+        const tabs = port ? (await (await this.#request(`http://127.0.0.1:${port}/json/list`)).json()).filter((tab) => tab.type === 'page') : [];
+        page = webUrl(tabs[0]?.url);
+      } catch { /* no page to go back to */ }
+    }
+    // Google's own pages after a refusal only say "try again": start its sign-in afresh instead.
+    if (!page || /(^|\.)accounts\.google\.com$/.test(new URL(page).hostname)) page = SIGN_IN_PAGE;
+    this.close();
+    this.#port = 0;
+    const result = await open({ executable: this.#executable, profile: this.#profile, url: page, request: this.#request });
+    if (result === 'opened') {
+      return { opened: true, url: page, note: 'A normal browser window is now open on this computer at that page. Nothing drives it, so the sign-in works there. '
+        + 'Do not use the browser tools again in this task: tell the person to sign in in that window, close it when done, and then ask you to retry.' };
+    }
+    return { opened: false, note: result === 'missing' ? 'No Chrome or Edge was found on this computer.' : 'Another task is using the employees\' browser right now; ask the person to try again later.' };
+  }
+
   /** The person asked: close the employees' browser itself. */
   async quit() {
     const port = this.#port || (await runningBrowser(this.#profile, this.#request))?.port;
@@ -455,7 +487,7 @@ export const SIGN_IN_PAGE = 'https://accounts.google.com/';
  * need. Nothing is automated in it; the logins it keeps are what the background browser uses afterwards.
  * Returns 'opened', 'busy' (a task is using the browser now) or 'missing' (no Chrome or Edge here).
  */
-export async function openForSignIn({ executable = findBrowser(), profile = browserProfile(), url = SIGN_IN_PAGE, launch = spawn, inUse = profileInUse, request = fetch, busy = taskUsing, sleep = delay } = {}) {
+export async function openForSignIn({ executable = findBrowser(), profile = browserProfile(), url = SIGN_IN_PAGE, launch = launchOutsideTask, inUse = profileInUse, request = fetch, busy = taskUsing, sleep = delay } = {}) {
   if (!executable) return 'missing';
   mkdirSync(profile, { recursive: true });
   const page = webUrl(url) ?? SIGN_IN_PAGE;
@@ -499,6 +531,7 @@ export async function handle(message, browser, output) {
       else if (params?.name === 'browser_type') value = await browser.type(args);
       else if (params?.name === 'browser_screenshot') value = { saved: await browser.screenshot(output, args.name) };
       else if (params?.name === 'browser_close') value = await browser.quit();
+      else if (params?.name === 'browser_sign_in_window') value = await browser.signInWindow(args.url);
       else return { id, error: { code: -32602, message: 'Unknown tool' } };
       return { id, result: { content: [{ type: 'text', text: JSON.stringify(value) }] } };
     } catch (error) {
