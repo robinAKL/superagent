@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { asksAvailability, isExternalAction, isGreeting, needsParameters, workText } from './intent.js';
-import { CommandRoom, taskCode, type EmployeeRef, type Viewer } from './room.js';
+import { CommandRoom, stateText, taskCode, type EmployeeRef, type Viewer } from './room.js';
 
 const employees: EmployeeRef[] = [
   { id: 'emp-sales', name: '销售员工', ownerUserId: 'user-sales', status: 'active', promptVersion: 3, modelTier: 'default' },
@@ -85,6 +85,12 @@ it('a report saying the work was not done is not a completion: Super Agent says 
   const screen = say(service, owner, '@销售员工 打开记账软件').task!;
   service.report(screen.id, 'user-sales', '没有做成：这台电脑的屏幕不可用（已锁屏）', 'r3');
   expect(service.listTasks(owner).find((item) => item.id === screen.id)).toMatchObject({ status: 'waiting', waitingReason: '没有做成' });
+  expect(stateText({ status: 'waiting', waitingReason: '没有做成' })).toBe('未完成（没有做成）');
+  // Asking about the employee no longer lists not-done work as if it were queued: it is counted as needing a person.
+  const status = say(service, owner, '@销售员工 怎么样了').reply!.body;
+  expect(status).toContain('2 个未完成，需要你处理');
+  expect(status).not.toContain('在排队');
+  expect(status).toContain(`重试 ${code}`);
 
   // A real result that mentions an error further down is still a result.
   const listed = say(service, owner, '@销售员工 列出项目文件').task!;

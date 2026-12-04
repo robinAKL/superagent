@@ -379,8 +379,25 @@ export function taskStatusLabel(task: Pick<ApiTask, 'status' | 'waitingReason'>,
   if (task.status === 'cancelled') return roomText('已取消', lang);
   if (task.status === 'rejected') return roomText('已退回', lang);
   if (task.status === 'outcome_unknown') return roomText('结果未知', lang);
-  if (task.status === 'waiting') return roomText(task.waitingReason ?? '等待', lang);
+  if (task.status === 'waiting') {
+    const kind = taskWaitKind(task);
+    const reason = task.waitingReason ?? '等待';
+    if (kind === 'not_done') return task.waitingReason === '没有做成' ? roomText('未完成', lang) : `${roomText('未完成', lang)} · ${roomText(reason, lang)}`;
+    if (kind === 'blocked') return `${roomText('阻塞', lang)} · ${roomText(reason, lang)}`;
+    return roomText(reason, lang);
+  }
   return roomText('进行中', lang);
+}
+
+/**
+ * What a waiting task is really waiting on (the server classifies it the same way): it resumes by itself ("waiting"),
+ * a person has to act ("blocked"), or the employee tried and could not do it ("not_done").
+ */
+export function taskWaitKind(task: Pick<ApiTask, 'status' | 'waitingReason'>): 'waiting' | 'blocked' | 'not_done' | null {
+  if (task.status !== 'waiting') return null;
+  if (task.waitingReason === '没有做成' || task.waitingReason === '执行失败') return 'not_done';
+  if (task.waitingReason === '等待连接' || !task.waitingReason) return 'waiting';
+  return 'blocked';
 }
 
 export function taskLine(task: ApiTask, employees: readonly RosterEmployee[], lang: Lang = 'zh'): string {
@@ -1473,7 +1490,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                     <button type="button" className="exec-task" key={task.id} data-task={task.id} data-status={task.status} aria-current={openTaskId === task.id ? 'true' : undefined} onClick={() => openTaskDrawer(task.id)}>
                       <span className="room-task-code">{taskCode(task)} · @{employeeName(employees, task.employeeId, lang)}</span>
                       <strong>{task.title}</strong>
-                      <span className={`room-task-state${task.status === 'waiting' ? ' is-waiting' : ''}`}>{taskLine(task, employees, lang)}</span>
+                      <span className={`room-task-state${task.status === 'waiting' ? ` is-${taskWaitKind(task) === 'not_done' ? 'not-done' : taskWaitKind(task) === 'blocked' ? 'blocked' : 'waiting'}` : ''}`}>{taskLine(task, employees, lang)}</span>
                       {refusedLine(task, lang) ? <span className="room-task-state is-refused" data-refused>{refusedLine(task, lang)}</span> : null}
                     </button>
                   ))}

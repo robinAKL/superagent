@@ -452,9 +452,24 @@ const STATE_TEXT: Record<string, string> = {
   completed: '已完成', reviewed: '已复核', cancelled: '已取消',
 };
 
-/** "进行中" / "等待（等待连接）", for the board and the people reading it. */
+/**
+ * What a "waiting" task is really waiting on. Only a task that resumes by itself is "waiting"; one that needs a
+ * person to act is "blocked"; one the employee tried and could not do is "not_done". Status stays 'waiting' for all
+ * three (the stored state and the API do not change); this only decides how it is shown and counted.
+ */
+export type WaitKind = 'waiting' | 'blocked' | 'not_done';
+export function waitKind(task: Pick<RoomTask, 'status' | 'waitingReason'>): WaitKind | null {
+  if (task.status !== 'waiting') return null;
+  if (task.waitingReason === WAITING_NOT_DONE || task.waitingReason === WAITING_FAILED) return 'not_done';
+  if (task.waitingReason === WAITING_CONNECTION || !task.waitingReason) return 'waiting';
+  return 'blocked';
+}
+
+/** "进行中" / "等待（等待连接）" / "阻塞（等待补充）" / "未完成（没有做成）", for the board and the people reading it. */
 export function stateText(task: Pick<RoomTask, 'status' | 'waitingReason'>): string {
-  return `${STATE_TEXT[task.status] ?? task.status}${task.waitingReason ? `（${task.waitingReason}）` : ''}`;
+  const kind = waitKind(task);
+  const head = kind === 'not_done' ? '未完成' : kind === 'blocked' ? '阻塞' : STATE_TEXT[task.status] ?? task.status;
+  return `${head}${task.waitingReason ? `（${task.waitingReason}）` : ''}`;
 }
 
 function minutesSince(iso: string, now: Date): number {
@@ -1618,6 +1633,7 @@ export class CommandRoom {
     if (task.waitingReason === WAITING_SIGN_IN) return '需要那台电脑完成本地登录。';
     if (task.waitingReason === '等待补充') return '需要你补充信息。';
     if (task.waitingReason === '等待模型') return '需要检查模型设置。';
+    if (task.waitingReason === WAITING_NOT_DONE) return `员工没能做成，需要你补充说明后说“重试 ${taskCode(task)}”，或取消。`;
     return '';
   }
 
@@ -1875,7 +1891,8 @@ export class CommandRoom {
         : employee.status === 'unconnected' ? '还没有连接电脑' : '的电脑现在不在线';
     const open = this.tasks.filter((task) => task.employeeId === employee.id && OPEN.has(task.status) && this.canSeeTask(task, viewer));
     const running = open.filter((task) => task.status === 'running');
-    const queued = open.filter((task) => task.status !== 'running');
+    const queued = open.filter((task) => task.status !== 'running' && waitKind(task) !== 'not_done' && waitKind(task) !== 'blocked');
+    const needsYou = open.filter((task) => waitKind(task) === 'not_done' || waitKind(task) === 'blocked');
     const quiet = (task: RoomTask) => task.watch?.state === `${task.status}:${task.waitingReason ?? ''}` ? minutesSince(task.watch.since, now) : 0;
     const parts: string[] = [];
     if (running.length) {
@@ -1887,14 +1904,21 @@ export class CommandRoom {
       parts.push('现在空闲');
     }
     if (queued.length) {
-      parts.push(`还有 ${queued.length} 个任务在等：${queued.slice(0, 3).map((task) => `${taskCode(task)}（${stateText(task)}）`).join('、')}`);
+      parts.push(`还有 ${queued.length} 个任务在排队：${queued.slice(0, 3).map((task) => `${taskCode(task)}（${stateText(task)}）`).join('、')}`);
+    }
+    if (needsYou.length) {
+      const notDone = needsYou.filter((task) => waitKind(task) === 'not_done').length;
+      const blocked = needsYou.length - notDone;
+      const counts = [notDone ? `${notDone} 个未完成` : '', blocked ? `${blocked} 个阻塞` : ''].filter(Boolean).join('、');
+      parts.push(`${counts}，需要你处理：${needsYou.slice(0, 3).map((task) => `${taskCode(task)}（${stateText(task)}）`).join('、')}`);
     }
     const stuck = running.find((task) => quiet(task) >= 30);
     const next = stuck
       ? `如果 ${taskCode(stuck)} 卡住了，可以在任务上取消，或告诉我“重试 ${taskCode(stuck)}”。`
       : employee.status === 'paused' ? '恢复这名员工后，它才会接新任务。'
         : !online ? '那台电脑上线后，我会把它的任务继续派过去。'
-          : '要派活请直接 @它 并说清楚要做的事。';
+          : needsYou[0] ? `未完成或阻塞的任务可以补充说明后说“重试 ${taskCode(needsYou[0])}”，用不着了就在任务上取消。`
+            : '要派活请直接 @它 并说清楚要做的事。';
     return `@${employee.name} ${where}${parts.length ? '，' + parts.join('；') : ''}。${next}`;
   }
 
