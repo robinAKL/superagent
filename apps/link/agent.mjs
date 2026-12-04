@@ -93,7 +93,7 @@ export function browserServer(project, env = process.env, find = findBrowser, { 
 }
 
 /** Said before the task, so the client reaches for the background browser rather than the screen. */
-const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_screenshot）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
+const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_screenshot，以及让人自己登录用的 browser_sign_in_window）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
   + '做完后不要关闭浏览器：它会停在最后的页面，方便人查看，下一个任务也从这里接着做。只有交办人明确让你关闭时，才调用 browser_close。';
 
 /**
@@ -102,8 +102,10 @@ const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写�
  * in the plain sign-in window. Said before the rest, so the employee neither types a password there nor keeps retrying.
  */
 export const ACCOUNT_SIGN_IN = '用 Google、微软或苹果账号登录（包括其他网站上的「用 Google 登录 / Continue with Google」这类按钮），或者页面说“此浏览器或应用可能不安全”、“无法登录”、“请重试”时：'
-  + '不要输入账号密码，不要反复重试，也不要换别的浏览器，直接回报：“没有做成：<网站> 要用 <Google/微软/苹果> 账号登录，这一步只能由人来做。'
-  + '请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，在打开的窗口里登录好（包括 <网站> 本身），然后关掉这个窗口，再告诉我重试。”'
+  + '不要输入账号密码，不要反复重试，也不要换别的浏览器（即使有人告诉你密码在哪里，这一步也只能由人来做）。'
+  + '先调用 browser_sign_in_window，url 填任务要登录的网站的登录页（例如 https://github.com/login），它会在这台电脑上弹出一个普通的浏览器窗口；之后本任务不要再用浏览器工具，直接回报：'
+  + '“没有做成：<网站> 要用 <Google/微软/苹果> 账号登录，这一步只能由人来做。我已在这台电脑上打开了登录窗口（<网址>），请在那个窗口里登录好（包括 <网站> 本身），然后关掉这个窗口，再告诉我重试。”'
+  + '如果 browser_sign_in_window 没能打开窗口，就把“我已在这台电脑上打开了登录窗口”换成“请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」”。'
   + '如果工具说员工浏览器正开着人登录用的窗口，回报请对方登录好后关掉那个窗口再重试。';
 
 /**
