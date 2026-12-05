@@ -376,7 +376,8 @@ export function employeeName(employees: readonly RosterEmployee[], employeeId: s
 }
 
 export function taskStatusLabel(task: Pick<ApiTask, 'status' | 'waitingReason'>, lang: Lang = 'zh'): string {
-  if (task.status === 'completed' || task.status === 'reviewed' || task.status === 'reported') return roomText('已完成', lang);
+  if (task.status === 'completed' || task.status === 'reviewed') return roomText('已完成', lang);
+  if (task.status === 'reported') return roomText('待复核', lang);
   if (task.status === 'cancelled') return roomText('已取消', lang);
   if (task.status === 'rejected') return roomText('已退回', lang);
   if (task.status === 'outcome_unknown') return roomText('结果未知', lang);
@@ -436,7 +437,7 @@ export function taskReports(task: Pick<ApiTask, 'id'>, messages: readonly ApiMes
 const OPEN_STATUS = new Set(['assigned', 'running', 'waiting']);
 
 /** What this person may do with a task. The server decides again on every call; this only hides dead buttons. */
-export interface TaskActions { report: boolean; review: boolean; cancel: boolean; followup: boolean; resume: boolean; contract: boolean }
+export interface TaskActions { report: boolean; review: boolean; cancel: boolean; followup: boolean; resume: boolean; contract: boolean; retry: boolean }
 
 /** A task held because its employee disconnected. Only reconnecting the employee and resuming it moves it on. */
 export function waitingForConnection(task: Pick<ApiTask, 'status' | 'waitingReason'>): boolean {
@@ -444,7 +445,7 @@ export function waitingForConnection(task: Pick<ApiTask, 'status' | 'waitingReas
 }
 
 export function taskActions(task: ApiTask, viewer: RoomViewer | null): TaskActions {
-  if (!viewer) return { report: false, review: false, cancel: false, followup: false, resume: false, contract: false };
+  if (!viewer) return { report: false, review: false, cancel: false, followup: false, resume: false, contract: false, retry: false };
   const asked = viewer.owner || task.createdByUserId === viewer.userId;
   return {
     report: task.assigneeUserId === viewer.userId && OPEN_STATUS.has(task.status),
@@ -453,7 +454,29 @@ export function taskActions(task: ApiTask, viewer: RoomViewer | null): TaskActio
     followup: (asked || task.assigneeUserId === viewer.userId) && task.status !== 'cancelled',
     resume: asked && waitingForConnection(task),
     contract: asked && task.status !== 'cancelled',
+    // Not done, or stuck on something a person fixed outside the room (a sign-in): send the same task again.
+    retry: asked && needsPerson(task) && task.status === 'waiting' && task.approval !== 'required' && !task.hold,
   };
+}
+
+/**
+ * Where a task sits on the board, by who has to act next.
+ * - attention: a person must act: the employee could not do it (未完成), it is blocked on a person (阻塞), or a report
+ *   waits to be checked (待复核).
+ * - open: the employee has it or it resumes by itself: sent, working, waiting for its computer to connect.
+ * - done / cancelled.
+ */
+export type BoardLane = 'attention' | 'open' | 'done' | 'cancelled';
+export function boardLane(task: Pick<ApiTask, 'status' | 'waitingReason'>): BoardLane {
+  if (task.status === 'cancelled' || task.status === 'rejected') return 'cancelled';
+  if (task.status === 'completed' || task.status === 'reviewed') return 'done';
+  if (needsPerson(task) || task.status === 'reported' || task.status === 'outcome_unknown') return 'attention';
+  return 'open';
+}
+
+function needsPerson(task: Pick<ApiTask, 'status' | 'waitingReason'>): boolean {
+  const kind = taskWaitKind(task);
+  return kind === 'not_done' || kind === 'blocked';
 }
 
 export function messageKindLabel(message: ApiMessage, tasks: readonly ApiTask[], lang: Lang = 'zh'): string {
@@ -962,6 +985,29 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     }
   }
 
+  /** "重试 T-5" said in the room for the person: Super Agent sends the same task again and says so under it. */
+  async function retryTask(task: ApiTask) {
+    if (sending || !viewerId) return;
+    setSending(true);
+    setNotice('');
+    try {
+      const response = await fetch('/api/v1/room/messages', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(await authHeaders()) },
+        body: JSON.stringify({ roomId, body: `重试 ${taskCode(task)}`, clientMessageId: newId('web-retry') }),
+      });
+      if (!response.ok) { setNotice('这个操作没有成功。'); return; }
+      const data = (await response.json()) as { message: ApiMessage; reply: ApiMessage | null };
+      stick.current = true;
+      setMessages((current) => mergeRoomMessages(current, [data.message, ...(data.reply ? [data.reply] : [])]));
+      void pull();
+    } catch {
+      setNotice('这个操作没有成功。');
+    } finally {
+      setSending(false);
+    }
+  }
+
   /** report / review / cancel. The same click retried keeps its client id, so it lands once. */
   async function act(task: ApiTask, action: 'report' | 'review' | 'cancel' | 'resume', text?: string) {
     if (acting) return;
@@ -1102,7 +1148,6 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   const [lang] = useLang();
   const t = (copy: string) => roomText(copy, lang);
 
-  const reviewStatus = new Set(['reported', 'outcome_unknown']);
   const firstEmployee = employees.find((employee) => employee.status === 'active') ?? employees[0];
   const thinking = awaiting !== null || (outbox !== null && outbox.body.trim() !== '' && !direct && !namesAnEmployee(outbox.body, employees));
   const states = agentStates(employees, tasks, thinking);
@@ -1143,8 +1188,12 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   // The task column: progress, then groups by what each task needs.
   const liveTasks = tasks.filter((task) => task.status !== 'cancelled');
   const doneTasks = tasks.filter((task) => task.status === 'completed' || task.status === 'reviewed');
-  const reviewTasks = tasks.filter((task) => reviewStatus.has(task.status));
-  const openTasks = tasks.filter((task) => OPEN_STATUS.has(task.status))
+  // Needs a person first (not done, then blocked, then a report to check; newest first in each), then the work the
+  // employees have (working first). 未完成 is never shown as 进行中.
+  const attentionRank = (task: ApiTask) => taskWaitKind(task) === 'not_done' ? 0 : taskWaitKind(task) === 'blocked' ? 1 : 2;
+  const attentionTasks = tasks.filter((task) => boardLane(task) === 'attention').reverse()
+    .sort((a, b) => attentionRank(a) - attentionRank(b));
+  const openTasks = tasks.filter((task) => boardLane(task) === 'open')
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'));
   const cancelledTasks = tasks.filter((task) => task.status === 'cancelled');
   // Short lists show whole; a long one folds to the latest three until asked.
@@ -1487,9 +1536,10 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                 <div><strong>{doneTasks.length} / {liveTasks.length}</strong> {t('已完成')}</div>
                 <div className="room-progress-bar" aria-hidden="true"><i style={{ width: `${liveTasks.length ? Math.round((doneTasks.length / liveTasks.length) * 100) : 0}%` }} /></div>
               </section>
-              {([['review', '待复核', reviewTasks], ['open', '进行中', openTasks]] as const).map(([key, label, list]) => list.length === 0 ? null : (
-                <section key={key} className={`room-task-group is-${key}`} aria-label={t(label)}>
+              {([['attention', '需要你处理', attentionTasks], ['open', '进行中', openTasks]] as const).map(([key, label, list]) => list.length === 0 ? null : (
+                <section key={key} className={`room-task-group is-${key}`} aria-label={t(label)} data-lane={key}>
                   <h3>{t(label)} <span>{list.length}</span></h3>
+                  {key === 'attention' ? <p className="room-lane-hint">{t('员工没做成或在等人：点开任务，补充说明后重试，或取消。')}</p> : null}
                   {list.map((task) => (
                     <button type="button" className="exec-task" key={task.id} data-task={task.id} data-status={task.status} aria-current={openTaskId === task.id ? 'true' : undefined} onClick={() => openTaskDrawer(task.id)}>
                       <span className="room-task-code">{taskCode(task)} · @{employeeName(employees, task.employeeId, lang)}</span>
@@ -1674,6 +1724,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
             <div className="exec-composer-actions">
               {may.review ? <button type="button" data-review disabled={acting || openTask.verification === 'failed'} onClick={() => void act(openTask, 'review')}>{t('复核通过')}</button> : null}
               {may.followup ? <button type="button" onClick={() => startFollowup(openTask)}>{t('追问')}</button> : null}
+              {may.retry ? <button type="button" data-retry disabled={acting || sending} onClick={() => void retryTask(openTask)}>{t('重试')}</button> : null}
               {may.resume ? <button type="button" disabled={acting} onClick={() => void act(openTask, 'resume')}>{t('恢复任务')}</button> : null}
               {may.cancel ? <button type="button" disabled={acting} onClick={() => void act(openTask, 'cancel')}>{t('取消任务')}</button> : null}
             </div>
