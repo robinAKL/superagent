@@ -25,6 +25,7 @@ interface MessageRow {
   task_ids: unknown;
   kind?: string | null;
   attachments?: unknown;
+  sent_at?: Date | string | null;
 }
 
 interface TaskRow {
@@ -131,6 +132,7 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
       JSON.stringify(message.taskIds),
       message.kind,
       JSON.stringify(message.attachments ?? []),
+      message.at ?? null,
     ]);
   }
   for (const task of snapshot.tasks) {
@@ -235,6 +237,7 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
       // A row from before migration 0006 has no kind; CommandRoom.restore works it out.
       kind: (KINDS.has(row.kind as MessageKind) ? row.kind : undefined) as MessageKind,
       ...attachmentsOf(row.attachments),
+      ...(row.sent_at ? { at: iso(row.sent_at)! } : {}),
     })),
     tasks: tasks.rows.map((row) => {
       const context = asContext(row.context);

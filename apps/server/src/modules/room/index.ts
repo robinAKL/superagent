@@ -512,10 +512,13 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
 
   /** Send a task Super Agent created to the employee's computer, as an @mention would. */
   const dispatch = async (task: import('./room.js').RoomTask | null) => {
-    const scopes = viewer.roles.includes('owner') || viewer.roles.includes('admin') ? null : viewer.projectScopes;
+    // The computer is the employee's administrator-granted binding, not the author's choice: a member's project scopes
+    // do not pick it. (A message that names a project outside them was already refused: outsideProject.) Scoping it
+    // here found no computer for any member's message, which then waited for Link's next heartbeat: 30 to 90 seconds
+    // before the employee even started.
     const target = req.user && task && task.tenantId === req.user.tenantId && task.createdByUserId === viewer.userId
       && roomState.current.roster(viewer, task.roomId).some((employee) => employee.id === task.employeeId && employee.status !== 'paused')
-      ? await resolveRoomDispatch(task, scopes)
+      ? await resolveRoomDispatch(task, null)
       : undefined;
     if (task && target) task.projectId = target.projectId;
     if (task && req.user && task.createdByUserId === viewer.userId) await briefWithKnowledge(task);

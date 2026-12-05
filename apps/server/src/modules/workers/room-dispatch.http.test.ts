@@ -112,3 +112,34 @@ it('assigns once to the bound device while offline and accepts only its report',
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('a member\'s message reaches the employee\'s computer at once, not at its next heartbeat', async () => {
+  resetWorkers();
+  bindRoomStore(null);
+  roomState.current = createCommandRoom([{ id: employeeId, name: 'Analyst', ownerUserId: 'member', status: 'active' }]);
+  const target = await registerWorker(workersState.registry, {
+    tenantId, name: 'Link', kind: 'link', createdBy: 'owner', capabilities: { roomAssignments: [{ projectId, employeeId }] },
+  }, Date.now());
+  const app = Fastify();
+  // An ordinary member with no project scopes of their own (the usual case), talking to the employee they answer for.
+  const member = { userId: 'member', roles: ['employee' as const], projectScopes: [] };
+  app.addHook('preHandler', async (request) => {
+    request.user = { tenantId, ...member };
+  });
+  await app.register(roomModule, { prefix: '/room' });
+  await app.register(workerLinkModule, { prefix: '/link' });
+  try {
+    const chat = roomState.current.openDirect(member, employeeId);
+    for (const [roomId, body, id] of [['room-1', '@Analyst Review the repository', 'm-1'], [chat.id, '在啊', 'm-2']] as const) {
+      const posted = await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId, body, clientMessageId: id } });
+      expect(posted.statusCode).toBe(200);
+      // Every message says when it was said, so the conversation can show the time.
+      expect(Date.parse(posted.json().message.at)).toBeGreaterThan(Date.now() - 60_000);
+    }
+    const polled = await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + target.token }, payload: { waitMs: 0 } });
+    expect(polled.json().events.map((event: { kind: string; payload: { projectId: string } }) => [event.kind, event.payload.projectId]))
+      .toEqual([['wake', projectId], ['wake', projectId]]);
+  } finally {
+    await app.close();
+  }
+});

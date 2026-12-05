@@ -916,3 +916,7 @@
 @media (max-width: 1200px) and (min-width: 801px) {
   .room .exec-grid { grid-template-columns: minmax(0, 1fr) clamp(240px, 28vw, 320px); gap: var(--space-md); }
 }
+
+/* When each message was sent or arrived: beside the name for others, under the bubble's text for your own. */
+.room-msg-time { font-size: 11px; color: var(--color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.room-msg-time-mine { display: block; margin-top: 2px; text-align: right; }

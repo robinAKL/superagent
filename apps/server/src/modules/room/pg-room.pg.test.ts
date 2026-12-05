@@ -46,6 +46,7 @@ CREATE TABLE "${SCHEMA}".room_members (
   PRIMARY KEY (tenant_id, room_id, user_id)
 );
 ALTER TABLE "${SCHEMA}".room_messages ADD COLUMN attachments jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE "${SCHEMA}".room_messages ADD COLUMN sent_at timestamptz;
 CREATE TABLE "${SCHEMA}".rooms (
   tenant_id text NOT NULL,
   id text NOT NULL,

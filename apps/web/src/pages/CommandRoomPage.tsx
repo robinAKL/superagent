@@ -15,6 +15,7 @@ import { chooseRoom, DEFAULT_ROOM_ID, markSeen, presenceLabel, type IncomingChat
 import { memberLabel } from './EmployeeOwner';
 import { api } from '../api';
 import { sendWithRetry } from './room-send';
+import { messageTime } from './room-time';
 import {
   carriesFiles, discardRoomFile, FilePreview, MAX_FILES_PER_MESSAGE, MessageFiles, PendingFiles, RoomFilesList, sizeLabel, uploadRoomFile,
   DEFAULT_MAX_BYTES, type FileRef, type PendingFile, type RoomFile,
@@ -46,6 +47,8 @@ export interface ApiMessage {
   taskIds: string[];
   kind?: MessageKind;
   clientMessageId?: string;
+  /** When it was said (ISO time); absent on messages from before times were kept. */
+  at?: string;
   /** Files sent with the message. */
   attachments?: FileRef[];
 }
@@ -1376,6 +1379,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
               const linked = messageTask(message, mine, board, messages);
               // Said to an employee who is away: the person sees it is waiting, without a task card.
               const awaited = mine && tasks.some((task) => isTurn(task) && task.messageId === message.id && task.status === 'waiting');
+              const sentAt = messageTime(message.at, lang);
               return (
               <article
                 key={message.id}
@@ -1395,6 +1399,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                   <header>
                     <strong>{who}</strong>
                     <span className={`room-tag kind-${message.kind ?? 'message'}`}>{messageKindLabel(message, tasks, lang)}</span>
+                    {sentAt ? <time className="room-msg-time" dateTime={message.at} title={sentAt.full}>{sentAt.short}</time> : null}
                   </header>
                   {message.authorUserId === 'super-agent'
                     ? <RichText text={roomMessage(message.body, lang)} />
@@ -1406,6 +1411,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                     <SecretCard key={secret.id} secret={secret} employee={employeeName(employees, secret.employeeId, lang)} onChanged={() => void pull()} />
                   ))}
                   {awaited ? <p className="room-turn-wait" data-turn-waiting>{t('对方现在不在线，上线后会回复。')}</p> : null}
+                  {mine && sentAt ? <time className="room-msg-time room-msg-time-mine" dateTime={message.at} title={sentAt.full}>{sentAt.short}</time> : null}
                   {linked ? (
                     <div className="room-task-ref" data-status={linked.status}>
                       <span className="room-task-ref-meta"><i aria-hidden="true" />{taskCode(linked)} · {taskStatusLabel(linked, lang)}</span>
