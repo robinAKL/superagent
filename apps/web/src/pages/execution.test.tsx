@@ -157,7 +157,7 @@ describe('execution pages reuse the v12 copy', () => {
     // Retry: the person who asked (or the owner), for a task the employee could not do or a person unblocked.
     expect(taskActions(task({ status: 'waiting', waitingReason: '没有做成' }), OWNER).retry).toBe(true);
     expect(taskActions(task({ status: 'waiting', waitingReason: '等待本地登录' }), OWNER).retry).toBe(true);
-    expect(taskActions(task({ status: 'waiting', waitingReason: '没有做成' }), SALES).retry).toBe(false);
+    expect(taskActions(task({ status: 'waiting', waitingReason: '没有做成' }), SALES)).toMatchObject({ retry: true, cancel: true }); // the person whose employee has it
     expect(taskActions(task({ status: 'waiting', waitingReason: '等待连接' }), OWNER).retry).toBe(false);
     expect(taskActions(task({ status: 'waiting', waitingReason: '没有做成', approval: 'required' }), OWNER).retry).toBe(false);
   });

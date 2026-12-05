@@ -450,13 +450,23 @@ export function taskActions(task: ApiTask, viewer: RoomViewer | null): TaskActio
   return {
     report: task.assigneeUserId === viewer.userId && OPEN_STATUS.has(task.status),
     review: false,
-    cancel: asked && OPEN_STATUS.has(task.status),
+    // The person whose employee has it may withdraw it once the employee could not do it, and send it again.
+    cancel: (asked || (task.assigneeUserId === viewer.userId && needsPerson(task))) && OPEN_STATUS.has(task.status),
     followup: (asked || task.assigneeUserId === viewer.userId) && task.status !== 'cancelled',
     resume: asked && waitingForConnection(task),
     contract: asked && task.status !== 'cancelled',
     // Not done, or stuck on something a person fixed outside the room (a sign-in): send the same task again.
-    retry: asked && needsPerson(task) && task.status === 'waiting' && task.approval !== 'required' && !task.hold,
+    retry: (asked || task.assigneeUserId === viewer.userId) && needsPerson(task) && task.status === 'waiting' && task.approval !== 'required' && !task.hold,
   };
+}
+
+/** For a task that needs a person: what that person does next, in one sentence. */
+export function nextStepHint(task: Pick<ApiTask, 'status' | 'waitingReason'>): string | null {
+  const kind = taskWaitKind(task);
+  if (kind === 'not_done') return '员工试过但没做成，原因见下方「结果与证据」。先把它说的问题解决（例如按提示登录），再点「重试」；不需要了就点「取消任务」。';
+  if (kind === 'blocked') return '员工在等人处理（见状态里的原因）。处理好后点「重试」；不需要了就点「取消任务」。';
+  if (task.status === 'reported' || task.status === 'outcome_unknown') return '员工已回报，看一下下方的结果是否符合要求；有问题就点「追问」。';
+  return null;
 }
 
 /**
@@ -1597,6 +1607,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
             <dl>
               <div><dt>{t('概览')}</dt><dd data-overview>{resultOverview(openTask, lang)}</dd></div>
               <div><dt>{t('状态')}</dt><dd data-status>{taskStatusLabel(openTask, lang)}</dd></div>
+              {nextStepHint(openTask) ? <div><dt>{t('你要做的')}</dt><dd data-next-step>{t(nextStepHint(openTask)!)}</dd></div> : null}
               <div><dt>{t('指派')}</dt><dd data-assignee>@{employeeName(employees, openTask.employeeId, lang)}{openTask.assigneeUserId === viewerId ? t('（由你负责）') : ''}</dd></div>
               <div>
                 <dt>{t('来源消息')}</dt>
