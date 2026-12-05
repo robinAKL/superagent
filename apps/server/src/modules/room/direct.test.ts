@@ -50,10 +50,10 @@ it('what the person says in a chat goes to its employee as if it were @mentioned
   // Not written out: the HTTP layer still answers "T-1是什么任务" from the task.
   assert.equal(room.namesEmployee('T-1是什么任务', chat.id), false);
 
-  // A greeting gets the employee's state, not a task, exactly as "@开发员工 你好" would.
-  const hello = post(room, chat.id, me, '你好', 'd-2');
-  assert.equal(hello.task, null);
-  assert.match(hello.reply!.body, /开发员工/);
+  // A greeting goes to the employee too, who answers it itself: Super Agent says nothing in a one-to-one chat.
+  const hello = post(room, chat.id, me, '在吗', 'd-2');
+  assert.equal(hello.task?.employeeId, 'emp-dev');
+  assert.equal(hello.reply, null);
 
   // Writing the @ out is the same thing; another employee is not in this chat.
   assert.equal(post(room, chat.id, me, '@开发员工 再写个接口', 'd-3').task?.employeeId, 'emp-dev');
@@ -65,7 +65,7 @@ it('a chat is between the person and the one the employee stands for; nobody els
   const chat = room.openDirect(me, 'emp-sales');
   const task = post(room, chat.id, me, '整理本周询价', 'p-1').task!;
   const smallTalk = post(room, chat.id, me, '谢谢', 'p-2');
-  assert.equal(smallTalk.task, null);
+  assert.equal(smallTalk.reply, null); // said to the employee, not answered by Super Agent
   const report = room.updateFromWorker(task.id, 't', '询价已整理好', 'worker-1', true, () => true);
 
   // The person reads all of it.
@@ -96,9 +96,8 @@ it('the person an employee stands for sees chats started with it, with what is n
   assert.deepEqual(room.othersSeqs(chat.id, sales), [asked.message.seq]);
   assert.deepEqual(room.othersSeqs(chat.id, me), []);
   assert.deepEqual(room.othersSeqs(chat.id, dev), []);
-  // Super Agent's notes are not someone talking to you: not counted, not the preview.
   const hello = post(room, chat.id, me, '你好', 'i-0');
-  assert.ok(hello.reply);
+  assert.equal(hello.reply, null); // Super Agent does not speak in a one-to-one chat
   assert.deepEqual(room.othersSeqs(chat.id, sales), [asked.message.seq, hello.message.seq]);
   assert.equal(room.lastMessage(chat.id, sales, true)?.preview, '你好');
 
@@ -109,7 +108,7 @@ it('the person an employee stands for sees chats started with it, with what is n
   assert.ok(room.isOwnerReply(chat.id, 'user-sales'));
   assert.equal(room.isOwnerReply(chat.id, 'user-me'), false);
   assert.deepEqual(room.othersSeqs(chat.id, me), [answer.message.seq]);
-  assert.equal(room.listTasks(sales, chat.id).length, 1);
+  assert.equal(room.listTasks(sales, chat.id).length, 2); // the work and the greeting, both for the employee
 });
 
 beforeEach(() => {

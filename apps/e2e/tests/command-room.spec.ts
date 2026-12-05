@@ -972,3 +972,19 @@ test('the board puts what needs a person in its own lane, never under 进行中;
   // Super Agent sends the same task again (no new task); with no computer here it stays where it was.
   await expect(taskCards(page)).toHaveCount(2);
 });
+
+test('a one-to-one chat with an employee has no Super Agent: "在吗" goes to the employee and nobody else answers', async ({ page }) => {
+  const staff = `e2e-room-dm-${tag()}`;
+  const dev = await employee(page, '私聊员工', staff);
+  await as(page, OWNER);
+  await page.locator(`[data-employee-option="${dev.id}"]`).click();
+  await expect(page.locator(`[data-direct-employee="${dev.id}"]`)).toBeVisible();
+  await expect(page.locator('.room-faces .is-agent')).toHaveCount(0);
+  await say(page, '在吗');
+  await expect(taskCards(page)).toHaveCount(1); // said to the employee, who answers it on its computer
+  await page.waitForTimeout(1500);
+  await expect(stream(page).locator('[data-author="super-agent"], [data-kind="reply"]')).toHaveCount(0);
+  await expect(stream(page)).not.toContainText('超级智能体');
+  await page.locator('[data-side-tab="members"]').click();
+  await expect(page.locator('[data-agent="super-agent"]')).toHaveCount(0);
+});
