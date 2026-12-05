@@ -687,7 +687,8 @@ test('qa-outcomes#18 / qa-outcomes#23: a task held for a missing tool resumes th
   await expect(taskCards(page)).toHaveCount(1);
   await expect(taskCards(page).first()).toContainText('等待企业负责人授权');
   await taskCards(page).first().click();
-  await expect(drawer(page).locator('[data-status]')).toHaveText('等待企业负责人授权');
+  // Waiting on the owner's authorisation is blocked on a person (#299).
+  await expect(drawer(page).locator('[data-status]')).toHaveText('阻塞 · 等待企业负责人授权');
   await expect(drawer(page).locator('[data-blocker]')).toContainText('企业负责人');
   expect((await tasksOf(page, OWNER))[0]).toMatchObject({
     id: originalTask!.id,

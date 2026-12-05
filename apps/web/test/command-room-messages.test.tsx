@@ -28,8 +28,9 @@ describe('command room messages from a Link computer', () => {
   });
 
   it('task status names a failed run and a computer waiting for sign-in', () => {
-    expect(taskStatusLabel({ status: 'waiting', waitingReason: '执行失败' }, 'en')).toBe('Failed on the computer');
-    expect(taskStatusLabel({ status: 'waiting', waitingReason: '等待本地登录' }, 'zh')).toBe('等待本地登录');
+    // A failed run is not done; a computer waiting for sign-in is blocked on a person (#299).
+    expect(taskStatusLabel({ status: 'waiting', waitingReason: '执行失败' }, 'en')).toBe('Not done · Failed on the computer');
+    expect(taskStatusLabel({ status: 'waiting', waitingReason: '等待本地登录' }, 'zh')).toBe('阻塞 · 等待本地登录');
     expect(taskStatusLabel({ status: 'running', waitingReason: null }, 'zh')).toBe('进行中');
   });
 });
