@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BackgroundBrowser, SIGN_IN_PAGE, TOOLS, findBrowser, handle, launchOutsideTask, openForSignIn, runningBrowser, screenshotPath, webUrl } from './browser-mcp.mjs';
+import { BackgroundBrowser, SIGN_IN_PAGE, TOOLS, findBrowser, handle, launchOutsideTask, openForSignIn, requestSignIn, runningBrowser, screenshotPath, takeSignInRequest, webUrl } from './browser-mcp.mjs';
 
 describe('background browser: rules', () => {
   it('opens only web pages', () => {
@@ -225,6 +225,31 @@ describe('a sign-in only the person can do', () => {
 
     const busy = await browser.signInWindow('https://github.com/login', async () => 'busy');
     assert.equal(busy.opened, false);
+    await rm(profile, { recursive: true, force: true });
+  });
+
+  it('started by Link: frees the profile and leaves the page for Link to open when the task ends, opening nothing itself', async () => {
+    // A window started from inside the client ended with the client (Codex), so the person saw it open and close.
+    const profile = await mkdtemp(join(tmpdir(), 'superagent-vialink-'));
+    writeFileSync(join(profile, 'DevToolsActivePort'), '9445\n/devtools/browser/x');
+    let up = true;
+    const request = async (address) => {
+      if (!up) throw new Error('closed');
+      return { json: async () => (address.endsWith('/json/list') ? [{ type: 'page', url: 'https://github.com/session' }] : { 'User-Agent': 'Mozilla/5.0 HeadlessChrome/140' }) };
+    };
+    const opened = [];
+    const browser = new BackgroundBrowser({ executable: 'chrome.exe', profile, request, viaLink: true });
+    const asked = await browser.signInWindow('https://github.com/login', async (options) => { opened.push(options); return 'opened'; }, async () => { up = false; });
+    assert.equal(asked.opened, true);
+    assert.equal(asked.url, 'https://github.com/login');
+    assert.match(asked.note, /as soon as this task ends/);
+    assert.deepEqual(opened, [], 'nothing is started from inside the client');
+    assert.equal(up, false, 'the driven browser was closed, so the profile is free for the plain window');
+    // Link takes the page once.
+    assert.equal(takeSignInRequest(profile), 'https://github.com/login');
+    assert.equal(takeSignInRequest(profile), null);
+    requestSignIn(profile, 'javascript:alert(1)');
+    assert.equal(takeSignInRequest(profile), null);
     await rm(profile, { recursive: true, force: true });
   });
 

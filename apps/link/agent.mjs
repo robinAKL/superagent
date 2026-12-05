@@ -88,6 +88,8 @@ export function browserServer(project, env = process.env, find = findBrowser, { 
       SUPERAGENT_BROWSER_PROFILE: browserProfile(env),
       SUPERAGENT_BROWSER_OUT: project.directory,
       SUPERAGENT_BROWSER_VISIBLE: visible ? '1' : '0',
+      // The person's sign-in window is opened by Link when the task ends, not from inside the client (browser-mcp.mjs).
+      SUPERAGENT_BROWSER_SIGN_IN: 'link',
     },
   };
 }
