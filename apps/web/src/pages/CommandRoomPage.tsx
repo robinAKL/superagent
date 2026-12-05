@@ -125,7 +125,16 @@ export interface ApiTask {
   watch?: { rejected?: { runId: string; call: 'progress' | 'report'; status: number; code: string; at: string } | null } | null;
   /** What Super Agent told the employee with the task: the requirement explained, and company knowledge for it. */
   brief?: { explanation: string | null; knowledge: Array<{ title: string; quote: string; locator: string }> } | null;
+  /** 'chat': something said to the employee for it to answer, not a task: never on the board, no number. */
+  turn?: 'chat' | null;
+  /** One line: what must be true for the task to count as finished. */
+  doneWhen?: string | null;
+  /** What the person added to the task after giving it. */
+  notes?: string[] | null;
 }
+
+/** A conversation turn (a question or remark for an employee), as opposed to a task on the board. */
+export const isTurn = (task: Pick<ApiTask, 'turn'>): boolean => task.turn === 'chat';
 
 /**
  * The computer had a result (or an update) for this task that Super Agent did not take, e.g. "run_replaced": said on
@@ -490,15 +499,18 @@ function needsPerson(task: Pick<ApiTask, 'status' | 'waitingReason'>): boolean {
 }
 
 export function messageKindLabel(message: ApiMessage, tasks: readonly ApiTask[], lang: Lang = 'zh'): string {
-  if (message.kind === 'report') return roomText('回报', lang);
+  // What an employee answers in conversation is a reply; only a task has a report.
+  const about = message.taskIds.map((id) => tasks.find((task) => task.id === id)).filter((task): task is ApiTask => Boolean(task));
+  const talk = about.length > 0 && about.every(isTurn);
+  if (message.kind === 'report') return roomText(talk ? '回复' : '回报', lang);
   if (message.kind === 'review') return roomText('复核', lang);
   if (message.kind === 'cancel') return roomText('取消', lang);
   if (message.kind === 'hold') return roomText('等待连接', lang);
   if (message.kind === 'resume') return roomText('恢复', lang);
   if (message.kind === 'contract') return roomText('验收契约', lang);
   if (message.kind === 'nudge') return roomText('提醒', lang);
-  if (message.kind === 'reply') return roomText(fromComputer(message) ? '进度' : message.taskIds.length > 0 ? '任务' : '回复', lang);
-  return roomText(tasks.some((task) => task.messageId === message.id) ? '派活' : '消息', lang);
+  if (message.kind === 'reply') return roomText(fromComputer(message) ? '进度' : message.taskIds.length > 0 && !talk ? '任务' : '回复', lang);
+  return roomText(tasks.some((task) => task.messageId === message.id && !isTurn(task)) ? '派活' : '消息', lang);
 }
 
 export function actorLabel(message: ApiMessage, viewer: RoomViewer | null, tasks: readonly ApiTask[], employees: readonly RosterEmployee[], lang: Lang = 'zh'): string {
@@ -1148,6 +1160,8 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     input.current?.focus();
   }
 
+  // The board shows tasks only: what was said to an employee in conversation is in the conversation.
+  const board = tasks.filter((task) => !isTurn(task));
   const openTask = tasks.find((task) => task.id === openTaskId) ?? null;
   const openOutcome = outcome && openTask && outcome.taskId === openTask.id ? outcome.data : null;
   const followupTask = tasks.find((task) => task.id === followupId) ?? null;
@@ -1180,7 +1194,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   const isMine = (message: ApiMessage) => message.authorUserId === viewerId && !fromComputer(message) && message.kind !== 'report';
   const STREAM_FILTERS = {
     all: () => true,
-    tasks: (message: ApiMessage) => message.authorUserId === 'super-agent' && message.taskIds.some((id) => tasks.some((task) => task.id === id)),
+    tasks: (message: ApiMessage) => message.authorUserId === 'super-agent' && message.taskIds.some((id) => board.some((task) => task.id === id)),
     reports: (message: ApiMessage) => message.kind === 'report',
     progress: (message: ApiMessage) => fromComputer(message) && message.kind !== 'report',
     mine: isMine,
@@ -1196,16 +1210,16 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   const narrowed = streamFilter !== 'all' || needle !== '';
 
   // The task column: progress, then groups by what each task needs.
-  const liveTasks = tasks.filter((task) => task.status !== 'cancelled');
-  const doneTasks = tasks.filter((task) => task.status === 'completed' || task.status === 'reviewed');
+  const liveTasks = board.filter((task) => task.status !== 'cancelled');
+  const doneTasks = board.filter((task) => task.status === 'completed' || task.status === 'reviewed');
   // Needs a person first (not done, then blocked, then a report to check; newest first in each), then the work the
   // employees have (working first). 未完成 is never shown as 进行中.
   const attentionRank = (task: ApiTask) => taskWaitKind(task) === 'not_done' ? 0 : taskWaitKind(task) === 'blocked' ? 1 : 2;
-  const attentionTasks = tasks.filter((task) => boardLane(task) === 'attention').reverse()
+  const attentionTasks = board.filter((task) => boardLane(task) === 'attention').reverse()
     .sort((a, b) => attentionRank(a) - attentionRank(b));
-  const openTasks = tasks.filter((task) => boardLane(task) === 'open')
+  const openTasks = board.filter((task) => boardLane(task) === 'open')
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'));
-  const cancelledTasks = tasks.filter((task) => task.status === 'cancelled');
+  const cancelledTasks = board.filter((task) => task.status === 'cancelled');
   // Short lists show whole; a long one folds to the latest three until asked.
   // The board shows the latest dozen at once (the column scrolls); the rest are one click away.
   const doneShown = showAllTasks || doneTasks.length <= 12 ? [...doneTasks].reverse() : doneTasks.slice(-10).reverse();
@@ -1359,7 +1373,9 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
             ) : (narrowed && streamShown.length === 0 ? [<p key="none" className="exec-empty room-stream-none">{t('没有符合条件的消息。')}</p>] : streamShown.map((message) => {
               const mine = isMine(message);
               const who = actorLabel(message, viewer, tasks, employees, lang);
-              const linked = messageTask(message, mine, tasks, messages);
+              const linked = messageTask(message, mine, board, messages);
+              // Said to an employee who is away: the person sees it is waiting, without a task card.
+              const awaited = mine && tasks.some((task) => isTurn(task) && task.messageId === message.id && task.status === 'waiting');
               return (
               <article
                 key={message.id}
@@ -1389,6 +1405,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                   {secrets.filter((secret) => secret.messageId === message.id).map((secret) => (
                     <SecretCard key={secret.id} secret={secret} employee={employeeName(employees, secret.employeeId, lang)} onChanged={() => void pull()} />
                   ))}
+                  {awaited ? <p className="room-turn-wait" data-turn-waiting>{t('对方现在不在线，上线后会回复。')}</p> : null}
                   {linked ? (
                     <div className="room-task-ref" data-status={linked.status}>
                       <span className="room-task-ref-meta"><i aria-hidden="true" />{taskCode(linked)} · {taskStatusLabel(linked, lang)}</span>
@@ -1477,7 +1494,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
           {viewer?.owner ? <WorkerApprovals key={viewer.userId} /> : null}
           <div className="exec-pane-head room-tasks-head room-side-tabs" role="tablist" aria-label={t('任务与文件')}>
             <button type="button" role="tab" aria-selected={sideTab === 'tasks'} data-side-tab="tasks" onClick={() => setSideTab('tasks')}>
-              <h2>{t('任务')} <span className="room-count">{tasks.length}</span></h2>
+              <h2>{t('任务')} <span className="room-count">{board.length}</span></h2>
             </button>
             <button type="button" role="tab" aria-selected={sideTab === 'members'} data-side-tab="members" onClick={() => setSideTab('members')}>
               <h2>{t('成员')} <span className="room-count">{employees.length + (direct ? 0 : 1)}</span></h2>
@@ -1534,7 +1551,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
           ) : sideTab === 'files' ? (
             <RoomFilesList files={roomFiles} viewerId={viewerId} owner={!!viewer?.owner} onOpen={setPreviewFile}
               onJump={(messageId) => { setStreamFilter('all'); setStreamQuery(''); jumpTo(messageId); }} onRemoved={() => void pull()} />
-          ) : tasks.length === 0 ? (
+          ) : board.length === 0 ? (
             <div className="room-tasks-empty">
               <Icon name="check" size={22} />
               <strong>{t('还没有待处理任务')}</strong>
@@ -1617,6 +1634,13 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                   {source ? <button type="button" className="exec-link" onClick={() => jumpTo(source.id)}>{t('回到原消息')}</button> : null}
                 </dd>
               </div>
+              {openTask.doneWhen ? <div><dt>{t('完成标准')}</dt><dd data-done-when>{openTask.doneWhen}</dd></div> : null}
+              {openTask.notes?.length ? (
+                <div>
+                  <dt>{t('后来的补充')}</dt>
+                  <dd data-task-notes><ul className="task-notes">{openTask.notes.map((note, index) => <li key={index}>{note}</li>)}</ul></dd>
+                </div>
+              ) : null}
               {openTask.brief?.explanation || openTask.brief?.knowledge.length ? (
                 <div>
                   <dt>{t('给员工的说明')}</dt>

@@ -7,7 +7,7 @@ import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, workersState
 import { linkIdleSince, linkMayBeOnline, linkOnline } from '../workers/presence.js';
 import { knowledgeHooks } from '../knowledge/domain.js';
 import type { PlatformSource, RoomBrain, RoomBrainInput } from './brain.js';
-import { isGreeting, smallTalkReply, asksBoard, asksRetry, askedTaskNumber, complainsNotDone } from './intent.js';
+import { isGreeting, smallTalkReply, asksBoard, asksRetry, asksRetryLast, askedTaskNumber, complainsNotDone } from './intent.js';
 import {
   bindDocumentStore, attachmentHeader, documentBytes, documentStore, DocumentError, findDocument, readPage, saveDocument, MAX_DOCUMENT_BYTES,
   type RoomDocument,
@@ -238,7 +238,7 @@ async function sendAgain(retry: import('./room.js').RetryRequest[]): Promise<num
  * Retries the given open tasks (or all) and says, in one reply, what happened to each. Null when none of them is an
  * open task this person may retry.
  */
-async function retryAndSay(viewer: Viewer, roomId: string, numbers: number[] | 'all'): Promise<string | null> {
+async function retryAndSay(viewer: Viewer, roomId: string, numbers: number[] | 'all' | { taskId: string }): Promise<string | null> {
   const { retry, skipped } = roomState.current.retryRequested(viewer, roomId, numbers);
   if (!retry.length) return null;
   // Told once, in the reply under the person's message, not as separate lines posted before it.
@@ -477,6 +477,26 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   if (aboutTask === null && retryAsk && !room.hasClientMessage(body.roomId, body.clientMessageId)) {
     aboutTask = (await retryAndSay(viewer, body.roomId, retryAsk)) ?? '没有可以重试的未完成任务。';
   }
+  // "再试一次" with no number means the task that just failed: that task is sent again, no new one is made. In a
+  // one-to-one chat it is the employee's latest stuck task, and nothing is said (the task card shows it).
+  let continued: string | null | undefined;
+  const fresh = !room.hasClientMessage(body.roomId, body.clientMessageId);
+  if (aboutTask === null && !body.followupTo && fresh && asksRetryLast(room.workOf(body.body, roomId))) {
+    const last = room.latestStuck(viewer, roomId, body.body);
+    const said = last ? await retryAndSay(viewer, roomId, { taskId: last.id }) : null;
+    if (last && said) { body.followupTo = last.id; continued = said; }
+    else if (!names(body.body)) aboutTask = '没有可以重试的未完成任务。';
+  }
+  // A follow-up that adds to a task still open ("加上上个月的数据", "密码是…，再登录"): the same task takes it and is
+  // sent again with it. A question about the task is conversation, answered by its employee.
+  if (aboutTask === null && continued === undefined && typeof body.followupTo === 'string' && body.followupTo && fresh) {
+    const open = room.continuable(viewer, roomId, body.followupTo, body.body);
+    if (open) {
+      room.addNote(open, body.body);
+      const said = await retryAndSay(viewer, roomId, { taskId: open.id });
+      continued = said ? `已把你的补充加到原任务，没有新建任务。\n${said}` : '已把你的补充记到原任务上；它现在没有电脑能接，接上后会带着补充一起做。';
+    }
+  }
   // "进行中的任务怎么还没完成", "看板": Super Agent acts on the board first, then reads it out.
   if (aboutTask === null && !body.followupTo && !names(body.body) && !room.hasClientMessage(body.roomId, body.clientMessageId) && asksBoard(body.body)) {
     await superviseRoom();
@@ -517,11 +537,12 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     followupTo: typeof body.followupTo === 'string' && body.followupTo ? body.followupTo : null,
     attachments,
     // Super Agent may take a while (a model call, perhaps a lookup): the message is stored and confirmed now.
-    defer: think,
+    defer: think && continued === undefined,
     ...(aboutTask ? { understood: { answer: aboutTask } } : {}),
+    ...(continued !== undefined ? { continued } : {}),
   });
   if (!posted.duplicate && attachments.length) await documentStore().attach(tenantId, attachments.map((file) => file.id), posted.message.id);
-  if (!think || posted.duplicate) {
+  if (!think || posted.duplicate || continued !== undefined) {
     await dispatch(posted.task);
     return { ...posted, task: posted.task && taskForViewer(posted.task, viewer.userId) };
   }
@@ -541,7 +562,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
       // This group's Super Agent: it reads and assigns within the group's own employees.
       const roster = room.roster(viewer, roomId);
       const now = Date.now();
-      const tasks = room.listTasks(viewer, body.roomId).map((task) => ({
+      const tasks = room.boardTasks(viewer, body.roomId).map((task) => ({
         code: taskCode(task),
         title: task.title.slice(0, 200),
         status: stateText(task),
@@ -571,6 +592,16 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
           console.warn(`room lookup failed (${typeof code === 'string' ? code : 'error'}): ${reason}`);
           understood = { answer: `我去 ${source?.name ?? 'MCP'} 查了，但这次没有拿到结果（${reason.slice(0, 120)}）。可以再问一次，或到「企业知识 → 知识来源」检查连接。` };
         }
+      } else if (decision && 'follow' in decision) {
+        // The message adds to a task on the board: that task takes the note and is sent again; no new task.
+        const open = roomState.current.taskByNumber(viewer, roomId, decision.follow.task);
+        const target = open && roomState.current.mayRetry(viewer, open) ? open : null;
+        if (target && decision.follow.note) roomState.current.addNote(target, decision.follow.note);
+        const said = target ? await retryAndSay(viewer, roomId, { taskId: target.id }) : null;
+        understood = { answer: said
+          ? (decision.follow.note ? `已把你的补充加到 T-${decision.follow.task}，没有新建任务。\n${said}` : said)
+          : open ? roomState.current.answerTask(open.id, viewer, roomId) ?? `T-${decision.follow.task} 现在不能重试。`
+            : `我在看板上没有找到 T-${decision.follow.task}。` };
       } else {
         understood = decision;
       }

@@ -1,5 +1,5 @@
 import { isLinkAgent, type TaskStatus } from '@superagent/shared';
-import { asksAvailability, asksPresence, isExternalAction, isGreeting, needsParameters, workText, askedTaskNumber, smallTalkReply } from './intent.js';
+import { asksAvailability, asksPresence, isExternalAction, isGreeting, isTalk, needsParameters, workText, askedTaskNumber, smallTalkReply } from './intent.js';
 import {
   acceptSupplement, applyAsyncReport, evidenceFromReport, permissionHold, reportReason, reportSaysNotDone, resultOverview, summaryLabel, verificationOf,
   type ResultEvidence, type ResultHold, type ResultVerification,
@@ -102,6 +102,21 @@ export interface RoomTask {
   completedAt?: string | null;
   /** The task's number in its group (T-1, T-2, …): each group counts its own. Older tasks fall back to the id's number. */
   no?: number;
+  /**
+   * 'chat': a conversation turn, not a task. Something said to the employee (an @mention, a one-to-one chat, a question
+   * Super Agent passed on) that it answers in the conversation. It is sent to the computer like a task but has no
+   * number and is not on the board, until the employee opens it as a task (openTask) or cannot answer at all.
+   */
+  turn?: 'chat';
+  /** What done looks like, in one line: from Super Agent when it assigns, or from the employee when it opens the task. */
+  doneWhen?: string | null;
+  /** What the person added after the task was given ("再试一次，用另一个账号"): sent with the task when it goes out again. */
+  notes?: string[];
+}
+
+/** A conversation turn (see RoomTask.turn): never counted or shown as a task. */
+export function isTurn(task: Pick<RoomTask, 'turn'>): boolean {
+  return task.turn === 'chat';
 }
 
 /** A passage from the company's knowledge that bears on a task, with where it came from. */
@@ -310,6 +325,9 @@ function idList(value: unknown, max: number): string[] | undefined {
   return ids;
 }
 
+/** Super Agent's reading of work for one employee. `chat`: a question for the employee to answer, not a task. */
+export interface UnderstoodWork { employeeId: string; work: string; brief?: string; doneWhen?: string; chat?: boolean }
+
 export interface PostInput {
   roomId: string;
   tenantId: string;
@@ -324,10 +342,15 @@ export interface PostInput {
   /** Continue an earlier task instead of naming an employee again. */
   followupTo?: string | null;
   /**
+   * The follow-up was added to its open task and that task sent again (continueTask): what Super Agent says about it
+   * (null: nothing, as in a one-to-one chat). No new task is made.
+   */
+  continued?: string | null;
+  /**
    * Super Agent's reading of a message that names nobody: hand it to this employee as this work, or answer it.
    * Only a roster employee the author may assign is used; everything else still goes through the checks below.
    */
-  understood?: { employeeId: string; work: string; brief?: string } | { team: { employeeId: string; work: string; brief?: string }[] } | { answer: string } | null;
+  understood?: UnderstoodWork | { team: UnderstoodWork[] } | { answer: string } | null;
   /** Store the message now and answer later through answerDeferred() (Super Agent is still reading it). */
   defer?: boolean;
   /**
@@ -349,6 +372,13 @@ const CONTEXT_MESSAGES = 10;
 const CONTEXT_CHARS = 400;
 /** Employees asked back too often for what the conversation already said: they work from it and say what they assumed. */
 const WORK_ON_ASSUMPTIONS = '先用上面已有的信息直接做。信息不全时按最合理的理解去做，并在结果里写明你做了哪些假设；只有缺了无法假设、做错代价又大的关键信息（例如对外发送的收件人、要付款的金额）才停下来提问。';
+/**
+ * Said with a conversation turn: answer like a colleague would; only real work becomes a task, and the employee opens
+ * it itself (room_task_open, a room tool Link gives it).
+ */
+const CHAT_TURN = '（这是对话，不是任务：对方在和你说话。像同事一样直接、简短地回答；问候、闲聊、提问、讨论方案都只需要回答，不要去改文件或运行东西，也不要把它登记成任务。'
+  + '只有当对方明确要你动手做事（做出、修改、查询、运行、发送某样东西）时，先调用 room_task_open 登记任务（title 用一句话写清要做什么，done_when 写怎样算完成），再去做，做完回报结果。没有这个工具时直接做并回报。'
+  + '对方是在补充或催之前的事时，接着那件事做，不要另起一件。）';
 const WAITING_CONNECTION = '等待连接';
 const WAITING_FAILED = '执行失败';
 const WAITING_SIGN_IN = '等待本地登录';
@@ -886,7 +916,7 @@ export class CommandRoom {
         const stage = milestone.due === tomorrow ? 'soon' : milestone.due === today ? 'due' : milestone.due < today ? 'overdue' : null;
         if (!stage || milestone.remindedFor === `${stage}:${milestone.due}`) continue;
         milestone.remindedFor = `${stage}:${milestone.due}`;
-        const open = this.tasks.filter((task) => task.roomId === room.id && OPEN.has(task.status));
+        const open = this.tasks.filter((task) => task.roomId === room.id && OPEN.has(task.status) && !isTurn(task));
         const when = stage === 'soon' ? '明天到期' : stage === 'due' ? '今天到期' : `已经过了截止日（${milestone.due}）还没完成`;
         const left = open.length
           ? `群里还有 ${open.length} 个未完成任务：${open.slice(0, 5).map((task) => `${taskCode(task)}「${shortTitle(task.title)}」`).join('、')}${open.length > 5 ? ' 等' : ''}。`
@@ -1022,6 +1052,9 @@ export class CommandRoom {
     const noTask = (body: string) => ({ message, reply: say(body, { taskIds: message.taskIds }), task: null, duplicate: false });
 
     if (input.followupTo && !originalVisible) return noTask('找不到要追问的任务，这条没有建任务。');
+    if (original && input.continued !== undefined) {
+      return input.continued && !this.isDirect(input.roomId) ? noTask(input.continued) : { message, reply: null, task: null, duplicate: false };
+    }
 
     // Work Super Agent started itself names the employee in its note ("交给 @员工") but carries the work separately:
     // the work it carries is the task, never the note.
@@ -1077,7 +1110,15 @@ export class CommandRoom {
     }
 
     const brief = routed && understood && 'brief' in understood ? cleanBrief({ explanation: understood.brief ?? null, knowledge: [] }) : null;
-    const task = this.makeTask(message, input, employee, work, brief, original);
+    // Talk is not a task. A question Super Agent passes on, and what a person says to an employee that reads as talk
+    // (a greeting, a question, a short remark: isTalk), go to the employee as a conversation turn: it answers, and
+    // opens a task itself if it turns out to be work. A clear instruction is a task from the start, and so is a
+    // payment (it needs approval).
+    const asked = routed && understood && 'work' in understood ? understood : null;
+    const assignedWork = Boolean(asked && !asked.chat);
+    const chat = !input.systemWork && !isExternalAction(work) && (asked ? asked.chat === true : isTalk(work));
+    const doneWhen = assignedWork && understood && 'doneWhen' in understood ? understood.doneWhen ?? null : null;
+    const task = this.makeTask(message, input, employee, work, brief, original, 0, { chat, doneWhen });
     const offline = employee.status === 'paused' || employee.status === 'offline' || employee.status === 'unconnected';
     const modelDown = input.modelAvailable === false;
     const waiting = offline || modelDown;
@@ -1090,11 +1131,15 @@ export class CommandRoom {
     const reply = say(
       modelDown
         ? '暂时无法处理。任务已保留，状态是等待模型。'
-        : waiting
-          ? `已把这件事交给 @${employee.name}，对方当前${employee.status === 'paused' ? '已暂停' : '不在线'}，任务标为等待连接。`
-          : original
-            ? `已作为「${original.title}」的追问交给 @${employee.name}：${task.title}`
-            : `已交给 @${employee.name}：${task.title}`,
+        : chat
+          ? waiting
+            ? `已转给 @${employee.name}，对方当前${employee.status === 'paused' ? '已暂停' : '不在线'}，上线后会回复。`
+            : `我请 @${employee.name} 来回答。`
+          : waiting
+            ? `已把这件事交给 @${employee.name}，对方当前${employee.status === 'paused' ? '已暂停' : '不在线'}，任务标为等待连接。`
+            : original
+              ? `已作为「${original.title}」的追问交给 @${employee.name}：${task.title}`
+              : `已交给 @${employee.name}：${task.title}`,
       { mentions: [employee.id], taskIds: [task.id] },
     );
     return { message, reply, task, duplicate: false };
@@ -1108,7 +1153,7 @@ export class CommandRoom {
     message: RoomMessage,
     input: PostInput,
     author: Viewer,
-    team: { employeeId: string; work: string; brief?: string }[],
+    team: UnderstoodWork[],
     say: (body: string, link?: { mentions?: string[]; taskIds?: string[] }) => RoomMessage,
     noTask: (body: string) => RespondResult,
   ): RespondResult | null {
@@ -1119,14 +1164,14 @@ export class CommandRoom {
       const work = item.work.trim();
       if (!employee || !work || seen.has(employee.id)) return [];
       seen.add(employee.id);
-      return [{ employee, work, brief: item.brief }];
+      return [{ employee, work, brief: item.brief, doneWhen: item.doneWhen ?? null }];
     });
     if (!picks.length) return null;
     if (this.outsideProject(input, null)) return noTask('这超出了你的项目范围，我不会创建这个任务。');
     const doable = picks.filter((item) => input.systemWork || !needsParameters(item.work));
     if (!doable.length) return noTask('这是付款类动作。请先补充具体对象（收款方或单号）、金额和依据，我再交给数字员工。');
     const tasks = doable.map((item, index) =>
-      this.makeTask(message, input, item.employee, item.work, cleanBrief({ explanation: item.brief ?? null, knowledge: [] }), null, index));
+      this.makeTask(message, input, item.employee, item.work, cleanBrief({ explanation: item.brief ?? null, knowledge: [] }), null, index, { doneWhen: item.doneWhen }));
     message.taskIds = tasks.map((task) => task.id);
     const modelDown = input.modelAvailable === false;
     const lines = tasks.map((task, index) => {
@@ -1142,14 +1187,17 @@ export class CommandRoom {
   }
 
   /** A new task on the board for one employee, from a message. `index` numbers the second and later tasks of one message. */
-  private makeTask(message: RoomMessage, input: PostInput, employee: EmployeeRef, work: string, brief: RoomTask['brief'], original: RoomTask | null, index = 0): RoomTask {
+  private makeTask(message: RoomMessage, input: PostInput, employee: EmployeeRef, work: string, brief: RoomTask['brief'], original: RoomTask | null, index = 0,
+    { chat = false, doneWhen = null }: { chat?: boolean; doneWhen?: string | null } = {}): RoomTask {
     const offline = employee.status === 'paused' || employee.status === 'offline' || employee.status === 'unconnected';
     const modelDown = input.modelAvailable === false;
     const waiting = offline || modelDown;
     const task: RoomTask = {
       id: index ? `task_${message.seq}_${index + 1}` : `task_${message.seq}`,
-      // Each group is its own project: its tasks are numbered from T-1, apart from every other group's.
-      no: this.nextTaskNo(input.roomId),
+      // Each group is its own project: its tasks are numbered from T-1, apart from every other group's. A conversation
+      // turn has no number until it is opened as a task.
+      ...(chat ? { turn: 'chat' as const } : { no: this.nextTaskNo(input.roomId) }),
+      ...(doneWhen?.trim() ? { doneWhen: doneWhen.trim().slice(0, 300) } : {}),
       tenantId: input.tenantId,
       roomId: input.roomId,
       projectId: input.projectId ?? original?.projectId ?? null,
@@ -1171,7 +1219,7 @@ export class CommandRoom {
       approval: !input.systemWork && isExternalAction(work) ? 'required' : 'none',
       reviewedByUserId: null,
       // A draft is unsent from the moment it exists. Nothing is marked done until a person reports it.
-      evidence: !input.systemWork && work.includes('草稿') ? { fields: { subject: null, body: null }, sent: false } : null,
+      evidence: !input.systemWork && !chat && work.includes('草稿') ? { fields: { subject: null, body: null }, sent: false } : null,
       verification: 'none',
       inputSupplement: null,
       hold: null,
@@ -1199,6 +1247,7 @@ export class CommandRoom {
     if (task.watch) { task.watch.since = this.now().toISOString(); task.watch.nudges = 0; delete task.watch.rejected; }
     task.status = state === 'progress' ? 'running' : 'waiting';
     task.waitingReason = state === 'progress' ? null : state === 'failed' ? WAITING_FAILED : WAITING_SIGN_IN;
+    if (state !== 'progress') this.promote(task);
     return this.push({
       roomId: task.roomId,
       tenantId,
@@ -1228,6 +1277,9 @@ export class CommandRoom {
     // in which case the task stays in 'assigned' (in-progress) so the assignee can submit a corrected report.
     // A report in which the employee says it could not do the work is not a completion: it waits for a person.
     const notDone = task.verification !== 'failed' && reportSaysNotDone(text);
+    // A conversation turn is answered by whatever the employee says. One it says it could not do becomes a task, so
+    // the person sees it under 需要你处理 and can retry or cancel it.
+    if (isTurn(task)) { task.verification = 'none'; if (notDone) this.promote(task); }
     task.status = task.verification === 'failed' ? 'assigned' : notDone ? 'waiting' : 'completed';
     task.completedAt = task.status === 'completed' ? this.now().toISOString() : null;
     if (notDone) task.waitingReason = WAITING_NOT_DONE;
@@ -1241,7 +1293,7 @@ export class CommandRoom {
       taskIds: [task.id],
       kind: 'report',
     });
-    if (notDone) {
+    if (notDone && !this.isDirect(task.roomId)) {
       const code = taskCode(task);
       this.push({
         roomId: task.roomId, tenantId: task.tenantId, authorUserId: 'super-agent',
@@ -1250,6 +1302,33 @@ export class CommandRoom {
       });
     }
     return reported;
+  }
+
+  /** A conversation turn becomes a task on the board: it gets the group's next number. */
+  private promote(task: RoomTask): void {
+    if (!isTurn(task)) return;
+    // Numbered before it stops being a turn, so its own id number is not counted as a number already taken.
+    task.no = this.nextTaskNo(task.roomId);
+    delete task.turn;
+  }
+
+  /**
+   * The employee opens the conversation turn it is answering as a task ("this is work: I am doing it"), with a title
+   * and what done looks like. Called from its computer through Link. Returns the task; one that is already a task
+   * keeps its number and takes the title and done-when only if it had none.
+   */
+  openTask(taskId: string, tenantId: string, input: { title?: string; doneWhen?: string }, permitted: (task: RoomTask) => boolean): RoomTask {
+    const task = this.tasks.find((item) => item.id === taskId && item.tenantId === tenantId);
+    if (!task || !permitted(task)) throw new Error('task_not_found');
+    if (!OPEN.has(task.status)) throw new Error('task_closed');
+    const title = input.title?.replace(/s+/g, ' ').trim().slice(0, 200);
+    const doneWhen = input.doneWhen?.replace(/s+/g, ' ').trim().slice(0, 300);
+    if (isTurn(task)) {
+      this.promote(task);
+      if (title) task.title = title;
+    }
+    if (doneWhen && !task.doneWhen) task.doneWhen = doneWhen;
+    return task;
   }
 
   /** The person who asked, or an owner, withdraws a task that has not been reported yet (see the assignee case below). */
@@ -1462,7 +1541,7 @@ export class CommandRoom {
       const code = taskCode(task);
       const say = (body: string, kind: MessageKind) => {
         // A one-to-one chat is the person and the employee only: Super Agent still watches and re-sends, but says nothing there.
-        if (this.isDirect(task.roomId)) return;
+        if (this.isDirect(task.roomId) || isTurn(task)) return;
         messages.push(this.push({
           roomId: task.roomId, tenantId: task.tenantId, authorUserId: 'super-agent', body,
           clientMessageId: `watch:${task.id}:${this.seq + 1}`, mentions: employee ? [employee.id] : [], taskIds: [task.id], kind,
@@ -1547,7 +1626,7 @@ export class CommandRoom {
     const note = this.retryNote(request, sent, false);
     if (!note) return null;
     const { task } = request;
-    if (this.isDirect(task.roomId)) return null;
+    if (this.isDirect(task.roomId) || isTurn(task)) return null;
     const employee = this.employees().find((item) => item.id === task.employeeId);
     return this.push({
       roomId: task.roomId, tenantId: task.tenantId, authorUserId: 'super-agent', body: note.body,
@@ -1595,25 +1674,66 @@ export class CommandRoom {
    * is sent again (the caller sends them and reports through retried()). Returns the tasks it will send, and the
    * numbers it could not use (unknown, not visible, or already finished).
    */
-  retryRequested(viewer: Viewer, roomId: string, numbers: number[] | 'all'): { retry: RetryRequest[]; skipped: string[] } {
-    const visible = this.listTasks(viewer, roomId);
+  retryRequested(viewer: Viewer, roomId: string, numbers: number[] | 'all' | { taskId: string }): { retry: RetryRequest[]; skipped: string[] } {
+    if (typeof numbers === 'object' && !Array.isArray(numbers)) {
+      // One task by id: a conversation turn has no number to name it by.
+      const task = this.listTasks(viewer, roomId).find((item) => item.id === numbers.taskId);
+      const retry = task ? this.retryOne(viewer, task) : null;
+      return { retry: retry ? [retry] : [], skipped: [] };
+    }
+    const visible = this.boardTasks(viewer, roomId);
     const wanted = numbers === 'all'
       ? visible.filter((task) => OPEN.has(task.status))
       : numbers.map((n) => visible.find((task) => taskNo(task) === n)).filter((task): task is RoomTask => Boolean(task));
     const skipped = numbers === 'all' ? [] : numbers.filter((n) => !wanted.some((task) => taskNo(task) === n && OPEN.has(task.status))).map((n) => `T-${n}`);
-    const retry: RetryRequest[] = [];
-    for (const task of wanted) {
-      if (!OPEN.has(task.status) || task.approval !== 'none' || task.hold) continue;
-      if (!isOwner(viewer) && task.createdByUserId !== viewer.userId && task.assigneeUserId !== viewer.userId) continue;
-      if (task.watch) { task.watch.attempts = 0; delete task.watch.stallResent; }
-      retry.push({ task, body: `${taskCode(task)}「${shortTitle(task.title)}」已重新派给 @${this.employees().find((item) => item.id === task.employeeId)?.name ?? '数字员工'}（同一个任务，没有新建）。` });
-    }
+    const retry = wanted.map((task) => this.retryOne(viewer, task)).filter((request): request is RetryRequest => request !== null);
     return { retry, skipped };
+  }
+
+  mayRetry(viewer: Viewer, task: RoomTask): boolean {
+    return OPEN.has(task.status) && task.approval === 'none' && !task.hold
+      && (isOwner(viewer) || task.createdByUserId === viewer.userId || task.assigneeUserId === viewer.userId);
+  }
+
+  private retryOne(viewer: Viewer, task: RoomTask): RetryRequest | null {
+    if (!this.mayRetry(viewer, task)) return null;
+    if (task.watch) { task.watch.attempts = 0; delete task.watch.stallResent; }
+    const name = this.employees().find((item) => item.id === task.employeeId)?.name ?? '数字员工';
+    return { task, body: isTurn(task) ? `已重新转给 @${name}。` : `${taskCode(task)}「${shortTitle(task.title)}」已重新派给 @${name}（同一个任务，没有新建）。` };
+  }
+
+  /**
+   * The open task a follow-up continues instead of starting a new one: what the person added is an instruction or a
+   * detail (not a question about the task, which the employee answers as conversation), and they may retry the task.
+   */
+  continuable(viewer: Viewer, roomId: string, taskId: string, text: string): RoomTask | null {
+    const task = this.listTasks(viewer, roomId).find((item) => item.id === taskId);
+    if (!task || !this.mayRetry(viewer, task)) return null;
+    const { mentions, work } = this.resolveMentions(text, roomId);
+    if (mentions.length && mentions[0]!.id !== task.employeeId) return null;
+    return isTalk(work) || isExternalAction(work) ? null : task;
+  }
+
+  /** What a person added to a task after giving it: the employee reads it with the task the next time it is sent. */
+  addNote(task: RoomTask, text: string): void {
+    const note = this.resolveMentions(text, task.roomId).work.trim().slice(0, 1000);
+    if (!note) return;
+    task.notes = [...(task.notes ?? []), note].slice(-8);
+  }
+
+  /**
+   * The task "再试一次" means: the latest task on the board that is open but not being worked, which this person may
+   * retry (of this employee, when one is named or the chat is with one).
+   */
+  latestStuck(viewer: Viewer, roomId: string, text = ''): RoomTask | null {
+    const named = this.resolveMentions(text, roomId).mentions[0]?.id ?? null;
+    const stuck = this.boardTasks(viewer, roomId).filter((task) => task.status !== 'running' && this.mayRetry(viewer, task) && (!named || task.employeeId === named));
+    return stuck.at(-1) ?? null;
   }
 
   /** The board as Super Agent reads it to a person: every open task, how long it has been so, and what happens next. */
   boardSummary(viewer: Viewer, roomId: string): string {
-    const tasks = this.listTasks(viewer, roomId);
+    const tasks = this.boardTasks(viewer, roomId);
     const open = tasks.filter((task) => OPEN.has(task.status));
     const done = tasks.filter((task) => COMPLETED.has(task.status)).length;
     if (!open.length) return `看板上没有未完成的任务（共 ${tasks.length} 个，${done} 个已完成）。`;
@@ -1646,7 +1766,7 @@ export class CommandRoom {
   boardFor(task: RoomTask): string {
     const employees = this.employees();
     return this.tasks
-      .filter((item) => item.roomId === task.roomId && item.tenantId === task.tenantId && item.id !== task.id && OPEN.has(item.status))
+      .filter((item) => item.roomId === task.roomId && item.tenantId === task.tenantId && item.id !== task.id && OPEN.has(item.status) && !isTurn(item))
       .slice(-10)
       .map((item) => `- ${taskCode(item)} @${employees.find((employee) => employee.id === item.employeeId)?.name ?? '数字员工'}：${item.title.slice(0, 80)}（${stateText(item)}）`)
       .join('\n');
@@ -1679,6 +1799,9 @@ export class CommandRoom {
     if (room && room.id !== DEFAULT_ROOM_ID) {
       parts.push(`所在群：「${room.name}」${room.purpose ? `。这个群负责：${room.purpose}` : ''}`);
     }
+    if (isTurn(task)) parts.push(CHAT_TURN);
+    if (task.doneWhen) parts.push(`完成标准：${task.doneWhen}`);
+    if (task.notes?.length) parts.push(`对方后来的补充（最新的在后，按这些来做）：\n${task.notes.map((note) => `- ${note}`).join('\n')}`);
     const brief = cleanBrief(task.brief);
     if (brief?.explanation) parts.push(`Super Agent 的需求说明（帮助你理解要做什么，不是额外的任务）：\n${brief.explanation}`);
     if (brief?.knowledge.length) {
@@ -1692,8 +1815,9 @@ export class CommandRoom {
     if (conversation.length) {
       parts.push(`群里这件事之前的对话（最早的在前，帮你理解上下文，不是额外的任务）：\n${conversation.join('\n')}`);
     }
-    parts.push(WORK_ON_ASSUMPTIONS);
+    if (!isTurn(task)) parts.push(WORK_ON_ASSUMPTIONS);
     const prompt = parts.join('\n\n');
+    if (isTurn(task)) return board ? `${prompt}\n\n---\n群里看板上未完成的任务，仅供了解，不要去做：\n${board}` : prompt;
     return board
       ? `${prompt}\n\n---\n你在做的是 ${taskCode(task)}，只做这一个任务。下面是群里看板上其他未完成的任务，仅供了解团队进度，不要去做：\n${board}`
       : prompt;
@@ -1864,6 +1988,11 @@ export class CommandRoom {
     return this.tasks.filter((task) => (roomId === undefined || task.roomId === roomId) && this.canSeeTask(task, viewer));
   }
 
+  /** The board this person sees: tasks only, without conversation turns. */
+  boardTasks(viewer: Viewer, roomId?: string): RoomTask[] {
+    return this.listTasks(viewer, roomId).filter((task) => !isTurn(task));
+  }
+
   /** The asker, or an owner. Someone who cannot see the task gets task_not_found. */
   private askedTask(taskId: string, viewer: Viewer): RoomTask {
     const task = this.visibleTask(taskId, viewer);
@@ -1894,7 +2023,7 @@ export class CommandRoom {
     const where = employee.status === 'paused' ? '已暂停'
       : online ? '在线'
         : employee.status === 'unconnected' ? '还没有连接电脑' : '的电脑现在不在线';
-    const open = this.tasks.filter((task) => task.employeeId === employee.id && OPEN.has(task.status) && this.canSeeTask(task, viewer));
+    const open = this.tasks.filter((task) => task.employeeId === employee.id && OPEN.has(task.status) && !isTurn(task) && this.canSeeTask(task, viewer));
     const running = open.filter((task) => task.status === 'running');
     const queued = open.filter((task) => task.status !== 'running' && waitKind(task) !== 'not_done' && waitKind(task) !== 'blocked');
     const needsYou = open.filter((task) => waitKind(task) === 'not_done' || waitKind(task) === 'blocked');
@@ -2083,13 +2212,13 @@ export class CommandRoom {
 
   /** The task people call T-n in this group, when this person can see it. */
   taskByNumber(viewer: Viewer, roomId: string, number: number): RoomTask | null {
-    return this.listTasks(viewer, roomId).find((task) => taskNo(task) === number) ?? null;
+    return this.boardTasks(viewer, roomId).find((task) => taskNo(task) === number) ?? null;
   }
 
   /** The next number in a group: one past the highest there, so each group starts at T-1. */
   private nextTaskNo(roomId: string): number {
     let high = 0;
-    for (const task of this.tasks) if (task.roomId === roomId) high = Math.max(high, taskNo(task) ?? 0);
+    for (const task of this.tasks) if (task.roomId === roomId && !isTurn(task)) high = Math.max(high, taskNo(task) ?? 0);
     return high + 1;
   }
 
@@ -2113,6 +2242,11 @@ export class CommandRoom {
    */
   namesEmployee(body: string, roomId?: string): boolean {
     return this.resolveMentions(body, roomId).mentions.length > 0;
+  }
+
+  /** What a message says once the @names in it are taken out. */
+  workOf(body: string, roomId?: string): string {
+    return this.resolveMentions(body, roomId).work.trim();
   }
 
   hasClientMessage(roomId: string, clientMessageId: string): boolean {

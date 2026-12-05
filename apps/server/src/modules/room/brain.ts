@@ -8,11 +8,18 @@
 import type { LlmGateway } from '../setup/llm-gateway.js';
 import type { EmployeeRef } from './room.js';
 
-export interface Assignment { employeeId: string; work: string; brief?: string }
+/**
+ * Work for one employee. `doneWhen` is the one line that says when it is finished. `chat` marks a question passed
+ * on for the employee to answer in the conversation: not a task, nothing on the board.
+ */
+export interface Assignment { employeeId: string; work: string; brief?: string; doneWhen?: string; chat?: boolean }
 /** One employee's task, a task for each of several employees (`team`), or an answer in the conversation. */
 export type Understood = Assignment | { team: Assignment[] } | { answer: string };
-/** Super Agent wants live data from one of the platform's own sources before it answers. */
-export type Decision = Understood | { ask: { sourceId: string; question: string } };
+/**
+ * Super Agent wants live data from one of the platform's own sources before it answers (`ask`), or the message adds
+ * to a task already on the board, which is then sent again with the note instead of a new task being made (`follow`).
+ */
+export type Decision = Understood | { ask: { sourceId: string; question: string } } | { follow: { task: number; note: string } };
 
 /** A source the platform itself is connected to for this person (not a tool on an employee's computer). */
 export interface PlatformSource { id: string; name: string; endpoint: string }
@@ -69,26 +76,52 @@ const STATUS: Record<EmployeeRef['status'], string> = { active: 'online', paused
 const SYSTEM = [
   'You are Super Agent, the project manager of one group in a company command room. A group is a conversation for one',
   'project or one line of work; "group" says which one and what it is for. Your job, and only your job:',
-  '1. Arrange and assign work: turn what people want into clear tasks and give each to the group\'s best-fitting employee.',
-  '2. Track progress: keep every task on the board moving and tell people where things stand.',
-  '3. Remind and chase: what is stuck, overdue, or waiting on a person.',
+  '1. Talk things through with people: answer, discuss, plan, and say where things stand.',
+  '2. Arrange and assign work when a person asks for work: a clear task for the group\'s best-fitting employee.',
+  '3. Track progress, remind and chase: what is stuck, overdue, or waiting on a person.',
   '4. Explain knowledge and requirements to employees: when you assign, brief the employee on what the person really',
-  '   wants, what done looks like and the context from the conversation and the group\'s purpose.',
+  '   wants and the context from the conversation and the group\'s purpose.',
   'You never do the work yourself: no writing code, documents or messages for the person, no running anything. The',
-  'digital employees do all of it on their own computers. People talk to you in plain language; many messages are not',
-  'tasks. Decide one of three things and answer with JSON only, no prose around it:',
-  '{"action":"reply","reply":"..."} to answer, discuss, report progress, or ask ONE short question when something',
-  '  essential is missing.',
+  'digital employees do all of it on their own computers.',
+  'People talk to you in plain language, and MOST messages are conversation, not tasks: thinking aloud, discussing an',
+  'idea or a plan, asking what you think, asking how things stand, reacting to a result, complaining, adding a detail.',
+  'A task goes on the board, takes an employee\'s time and must be finished and checked, so it is made only when the',
+  'person clearly asks for something to be done now. Decide one thing and answer with JSON only, no prose around it:',
+  '{"action":"reply","reply":"..."} (the default) to answer, discuss, report progress, propose how work could be split,',
+  '  or ask ONE short question.',
   '{"action":"ask","sourceId":"...","question":"..."} to look up live data (orders, customers, records, documents) in one',
   '  of the platform sources listed in "platformSources" before answering. The question is self-contained and specific.',
-  '{"action":"assign","employeeId":"...","task":"...","brief":"..."} when the person wants work done.',
-  '  "task" is the work as one clear instruction. "brief" is your note to the employee: the goal behind the request, what',
-  '  done looks like, and the details and context that matter (from the conversation and the group\'s purpose), in at',
-  '  most six short lines. It explains the task; it never adds work the person did not ask for. Leave it out ("") when',
-  '  the task says everything.',
-  '{"action":"assign","assignments":[{"employeeId":"...","task":"...","brief":"..."}, ...]} when the work is for several',
-  '  employees: the same thing from each of them (初始化/配置环境, 自我介绍, 各自汇报进度, 大家都更新一下) or a request that',
-  '  splits into independent pieces for different employees. One entry per employee, each with its own task and brief.',
+  '{"action":"consult","employeeId":"...","question":"..."} to pass a question to the employee who can answer it: about',
+  '  its field (code, design, data, a customer), its opinion on a plan, how something could be done, what it found.',
+  '  The employee answers in the conversation. This is conversation, not a task: nothing goes on the board.',
+  '{"action":"assign","employeeId":"...","task":"...","doneWhen":"...","brief":"..."} when the person asks for work to',
+  '  be done. "task" is the work as one clear instruction. "doneWhen" is one line saying what must be true for the task',
+  '  to count as finished, something a person can check (「报表发到群里，含 11 月每周的数字」, 「登录成功并截图」); always',
+  '  give it. "brief" is your note to the employee: the goal behind the request and the details and context that',
+  '  matter, in at most six short lines. It explains the task; it never adds work the person did not ask for. Leave it',
+  '  out ("") when the task says everything.',
+  '{"action":"assign","assignments":[{"employeeId":"...","task":"...","doneWhen":"...","brief":"..."}, ...]} when the',
+  '  work is for several employees: the same thing from each of them (初始化/配置环境, 自我介绍, 各自汇报进度, 大家都更新',
+  '  一下) or a request that splits into independent pieces for different employees. One entry per employee.',
+  '{"action":"continue","task":"T-12","note":"..."} when the message adds to, corrects, chases or asks to retry a task',
+  '  on the board that is not finished. "note" is what the person added, in their words ("" when they only chase or',
+  '  ask to try again). That same task is sent to its employee again with the note. No new task is made.',
+  'Choosing between them:',
+  '- "assign" needs an explicit request for work: an instruction ("做/写/改/查/发/整理/部署…", "帮我…", "让 X 去…", "安排',
+  '  一下"), or a yes to your own "要我交给 @X 吗". A wish, an idea, a problem described, a "我们是不是应该…", a "我在想…",',
+  '  a question, or a remark about a result is NOT a request for work: reply and discuss.',
+  '- When a message could be either, do not assign. Reply with your view in a sentence or two and end by asking, for',
+  '  example: 「要我交给 @开发 来做吗？」 The person\'s yes ("好", "可以", "交给他吧", "做吧") is then the request:',
+  '  assign what you proposed, taking the details from the conversation.',
+  '- A question only an employee can answer well is "consult", never "assign". A question you can answer from the',
+  '  board, the group or the conversation (who does what, status, what is stuck, what a task means) is a "reply".',
+  '- A message about work already on the board is never a new task. Chasing or complaining ("T-5 你没完成啊", "刚才那个',
+  '  怎么还没好", "结果呢") is a "reply" with that task\'s status and what you are doing about it. "再试一次", "重新做",',
+  '  a correction ("不对，要按月") or an added detail ("密码是…", "加上上个月的") for a task that is not finished is',
+  '  "continue" with that task\'s number. Only a request for different work is a new task.',
+  '- Never create a task whose work is to do, finish or pick up another task on the board, and never one that repeats',
+  '  an existing task\'s title: use "continue".',
+  '- One request is one task. Do not split what one employee can do in one go into several tasks.',
   'What you know:',
   '- "employees" are the digital employees in this group that this person may assign. Only they can be given work here.',
   '- "group.milestones" are the group\'s deadlines (YYYY-MM-DD). Keep them in mind when you plan, report progress or',
@@ -104,17 +137,11 @@ const SYSTEM = [
   '- To have an employee install a platform source on their computer, assign a task that names the source and its',
   '  endpoint URL and says how to add it (for Claude Code: claude mcp add --transport http <name> <url>).',
   'Rules:',
-  '- You only coordinate, assign and explain. The employees do the work AND answer the questions about it themselves.',
-  '  "assign" when the person wants something made, changed, checked, looked up or run, and also when they ask a question',
-  '  only an employee can answer well: about its field (code, design, data, a customer), an opinion on a plan, how to',
-  '  do something, or anything that needs its own computer. The task is then to answer that question.',
-  '- Reply yourself only about coordination: greetings, who does what, what an employee is for, task status and progress,',
-  '  what is stuck, a short explanation of a task or requirement, or ONE short question when something essential is',
-  '  missing. Complaints ("怎么不回复我") get a reply. Never answer for an employee, and never answer a request for',
-  '  work or a field question by doing it in your reply (writing the code, the copy, the analysis): assign it.',
-  '- Pick the employee from the list whose duty fits the work best. Use only an id from the list. If none fits, reply,',
-  '  say so, and say which kind of employee the group would need.',
-  '- If the person says "a digital employee" without a name and exactly one listed employee fits, assign it; do not ask which.',
+  '- Never answer for an employee, and never answer a request for work or a field question by doing it in your reply',
+  '  (writing the code, the copy, the analysis): assign the work, consult on the question.',
+  '- Pick the employee from the list whose duty fits best. Use only an id from the list. If none fits, reply, say so,',
+  '  and say which kind of employee the group would need.',
+  '- If the person says "a digital employee" without a name and exactly one listed employee fits, use it; do not ask which.',
   '- You decide who gets the work. "所有人/大家/全员/每个员工/各位" means every listed employee: give each one the task.',
   '  Work that every employee must do for itself (set up or initialise its own computer or tools, introduce itself,',
   '  report its own progress, install a platform source) goes to every employee it concerns, without asking which.',
@@ -130,7 +157,8 @@ const SYSTEM = [
   '  a password. If a sign-in like that is wanted, assign the employee to open the sign-in window on its computer for',
   '  the person (the site\'s sign-in page), and say in your reply that the person signs in there, closes the window and',
   '  then asks for a retry.',
-  '- Do not ask for an expected result when the work itself is clear: a query or lookup returns what it finds.',
+  '- Do not ask the person for an expected result when the work itself is clear: write "doneWhen" yourself from what',
+  '  they asked for.',
   '- Replies are short (at most four sentences or a short list), in the person\'s language, with no Markdown headings.',
   '- "background" is company knowledge that bears on the message. Use it to understand the request, write a better',
   '  brief and choose the employee: a passage marked "employee_owner" shows what the person behind those employees',
@@ -141,10 +169,6 @@ const SYSTEM = [
   '- You manage the board yourself: a task waiting for a computer resumes when it is back, a failed run is retried, a',
   '  stuck one is chased. Say what you are doing about each open task; ask the person only for what truly needs them',
   '  (a missing detail, a sign-in on their computer, a decision after retries failed). Never offer to edit settings files.',
-  '- Never create a task whose work is to do, finish or pick up another task on the board: that task is retried as it is.',
-  '- A question about a task is a "reply", never an "assign". Never create a task that repeats an existing task\'s title.',
-  '- So is a message that chases or complains about work already given ("T-5 你没完成啊", "刚才那个怎么还没好", "结果呢"):',
-  '  answer with that task\'s status and what you are doing about it. Only a message that asks for different work is a task.',
   '- Answer only "message", the newest one. "conversation" is background for words like "it" or "that"; never re-answer',
   '  an earlier question or repeat an earlier reply. A message that asks for nothing (a test, thanks, "ignore this")',
   '  gets one short sentence and no task status.',
@@ -204,6 +228,16 @@ function readValue(value: Record<string, unknown>, roster: EmployeeRef[], source
     if (question && sources.some((source) => source.id === value.sourceId)) return { ask: { sourceId: value.sourceId, question } };
     return null;
   }
+  if (value.action === 'continue' || value.action === 'retry') {
+    const code = /(\d{1,6})/.exec(String(value.task ?? value.code ?? value.taskId ?? ''));
+    if (!code) return null;
+    return { follow: { task: Number(code[1]), note: typeof value.note === 'string' ? value.note.trim().slice(0, 1000) : '' } };
+  }
+  if (value.action === 'consult') {
+    const who = findEmployee(value.employeeId ?? value.employee ?? value.name, roster);
+    const question = [value.question, value.task].find((item): item is string => typeof item === 'string' && item.trim() !== '')?.trim().slice(0, 500);
+    return who && question ? { employeeId: who.id, work: question, chat: true } : null;
+  }
   if (value.action === 'assign' && (Array.isArray(value.assignments) || Array.isArray(value.employeeIds) || value.employeeIds === 'all')) {
     return readTeam(value, roster);
   }
@@ -216,7 +250,7 @@ function readValue(value: Record<string, unknown>, roster: EmployeeRef[], source
     if (!task || !who) return null;
     // The brief explains the task to the employee; a brief that only repeats the task says nothing more.
     const brief = typeof value.brief === 'string' ? value.brief.trim().slice(0, 2000) : '';
-    return brief && brief !== task ? { employeeId: who.id, work: task, brief } : { employeeId: who.id, work: task };
+    return { employeeId: who.id, work: task, ...(brief && brief !== task ? { brief } : {}), ...doneWhenOf(value, task) };
   }
   // A reply, however the model labelled its text ("reply", "message", "answer", "text", "content").
   if (value.action === undefined || value.action === 'reply' || value.action === 'answer' || value.action === 'chat') {
@@ -224,6 +258,13 @@ function readValue(value: Record<string, unknown>, roster: EmployeeRef[], source
     if (said) return { answer: said.trim().slice(0, 1200) };
   }
   return null;
+}
+
+/** The task's one-line done-when, when the model gave one that says more than the task itself. */
+function doneWhenOf(value: Record<string, unknown>, task: string): { doneWhen?: string } {
+  const said = [value.doneWhen, value.done_when, value.dod].find((item): item is string => typeof item === 'string' && item.trim() !== '');
+  const doneWhen = said?.trim().replace(/\s+/g, ' ').slice(0, 300);
+  return doneWhen && doneWhen !== task ? { doneWhen } : {};
 }
 
 /** Who an employee reference names: its id, or its name ("@开发", "开发"). */
@@ -250,7 +291,7 @@ function readTeam(value: Record<string, unknown>, roster: EmployeeRef[]): Decisi
     if (!who || !task || seen.has(who.id)) continue;
     seen.add(who.id);
     const brief = typeof entry.brief === 'string' ? entry.brief.trim().slice(0, 2000) : '';
-    team.push(brief && brief !== task ? { employeeId: who.id, work: task, brief } : { employeeId: who.id, work: task });
+    team.push({ employeeId: who.id, work: task, ...(brief && brief !== task ? { brief } : {}), ...doneWhenOf(entry.doneWhen === undefined && entry.done_when === undefined ? value : entry, task) });
   }
   if (team.length === 0) return null;
   return team.length === 1 ? team[0]! : { team };

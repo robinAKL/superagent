@@ -345,19 +345,26 @@ test('a new message lands in view; a follow-up keeps the original task; read-onl
   await drawer(page).getByRole('button', { name: '追问' }).click();
   await expect(page.locator(`[data-followup="${first.id}"]`)).toContainText('追问：');
   await say(page, '请补充交期问题');
-  await expect(taskCards(page)).toHaveCount(2);
-  const followup = (await tasksOf(page, OWNER)).find((task) => task.followupTo === first.id);
-  expect(followup).toMatchObject({ employeeId: sales.id, assigneeUserId: staff, title: '请补充交期问题' });
+  // What is added to a task that is still open goes onto that task, which is sent again: no second task.
+  await expect(stream(page)).toContainText('没有新建任务');
+  await expect(taskCards(page)).toHaveCount(1);
+  const all = await tasksOf(page, OWNER) as Array<{ id: string; notes?: string[]; turn?: string }>;
+  expect(all.find((task) => task.id === first.id)?.notes).toEqual(['请补充交期问题']);
   await expect(page.locator('[data-followup]')).toHaveCount(0); // one follow-up, then back to normal sending
-  await page.locator(`[data-task="${followup!.id}"]`).click();
-  await expect(drawer(page).locator('[data-followup-of]')).toContainText('请整理询价草稿');
+  await expect(drawer(page).locator('[data-task-notes]')).toContainText('请补充交期问题');
   await expect(drawer(page).locator('[data-assignee]')).toHaveText(`@${sales.name}`);
+  // A question about the task is conversation for its employee: answered there, nothing new on the board.
+  await drawer(page).getByRole('button', { name: '追问' }).click();
+  await say(page, '大概什么时候能好？');
+  await expect(stream(page)).toContainText(`我请 @${sales.name} 来回答`);
+  await expect(taskCards(page)).toHaveCount(1);
+  expect((await tasksOf(page, OWNER) as Array<{ followupTo?: string | null; turn?: string }>).find((task) => task.followupTo === first.id)?.turn).toBe('chat');
 
   // read-only finance work is a task with no action approval: nothing lands in anyone's approval inbox
   const inbox = async () => (await ok<{ items: unknown[] }>(page.request.get('/api/v1/work-items/', { headers: { 'x-dev-user': OWNER } }))).items.length;
   const approvalsBefore = await inbox();
   await say(page, `@${finance.name} 请核对预算`);
-  await expect(taskCards(page)).toHaveCount(3);
+  await expect(taskCards(page)).toHaveCount(2);
   const budget = (await tasksOf(page, OWNER)).find((task) => task.employeeId === finance.id);
   expect(budget).toMatchObject({ approval: 'none', status: 'assigned' });
   await page.locator(`[data-task="${budget!.id}"]`).click();
@@ -366,7 +373,7 @@ test('a new message lands in view; a follow-up keeps the original task; read-onl
 
   // an employee that is not connected gets a waiting task, never a pretend result; the owner cancels it
   await say(page, `@${ops.name} 请核对当前库存`);
-  await expect(taskCards(page)).toHaveCount(4);
+  await expect(taskCards(page)).toHaveCount(3);
   const stock = (await tasksOf(page, OWNER)).find((task) => task.employeeId === ops.id);
   expect(stock).toMatchObject({ status: 'waiting', waitingReason: '等待连接' });
   await page.locator(`[data-task="${stock!.id}"]`).click();
@@ -374,7 +381,7 @@ test('a new message lands in view; a follow-up keeps the original task; read-onl
   await expect(drawer(page).locator('[data-status]')).toHaveText('已取消');
   await expect(stream(page).locator('[data-kind="cancel"]')).toHaveText(/已取消：请核对当前库存/);
   await expect(drawer(page).getByRole('button', { name: '取消任务' })).toHaveCount(0);
-  await expect(taskCards(page)).toHaveCount(4); // cancelled, not deleted
+  await expect(taskCards(page)).toHaveCount(3); // cancelled, not deleted
   expect((await tasksOf(page, OWNER)).find((task) => task.id === stock!.id)?.status).toBe('cancelled');
 });
 
@@ -980,8 +987,17 @@ test('a one-to-one chat with an employee has no Super Agent: "在吗" goes to th
   await page.locator(`[data-employee-option="${dev.id}"]`).click();
   await expect(page.locator(`[data-direct-employee="${dev.id}"]`)).toBeVisible();
   await expect(page.locator('.room-faces .is-agent')).toHaveCount(0);
+  const roomId = (await page.locator(`[data-direct-employee="${dev.id}"]`).getAttribute('data-room'))!;
   await say(page, '在吗');
-  await expect(taskCards(page)).toHaveCount(1); // said to the employee, who answers it on its computer
+  // Said to the employee, who answers it on its computer: conversation, not a task on the board.
+  await expect.poll(async () => (await ok<{ tasks: Array<{ turn?: string }> }>(page.request.get(`/api/v1/room/tasks?roomId=${roomId}`, { headers: { 'x-dev-user': OWNER } }))).tasks.filter((task) => task.turn === 'chat').length).toBe(1);
+  await expect(taskCards(page)).toHaveCount(0);
+  await say(page, '你觉得首页标题怎么样？');
+  await expect.poll(async () => (await ok<{ tasks: Array<{ turn?: string }> }>(page.request.get(`/api/v1/room/tasks?roomId=${roomId}`, { headers: { 'x-dev-user': OWNER } }))).tasks.filter((task) => task.turn === 'chat').length).toBe(2);
+  await expect(taskCards(page)).toHaveCount(0);
+  // A clear instruction is a task from the start.
+  await say(page, '把首页标题改成新品上市');
+  await expect(taskCards(page)).toHaveCount(1);
   await page.waitForTimeout(1500);
   await expect(stream(page).locator('[data-author="super-agent"], [data-kind="reply"]')).toHaveCount(0);
   await expect(stream(page)).not.toContainText('超级智能体');

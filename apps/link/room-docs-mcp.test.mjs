@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { freePath, insideFolder, runTool, safeName } from './room-docs-mcp.mjs';
+import { freePath, insideFolder, runTool, safeName, TOOLS } from './room-docs-mcp.mjs';
 import { roomDocsServer, ROOM_DOCS_HINT } from './agent.mjs';
 
 function setup() {
@@ -125,4 +125,22 @@ test('asks the room for a sealed credential, waits for it, and reads it only by 
   assert.equal((await runTool('room_secret_read', { secretId: 's-1' }, { env, fetcher })).value, 'pw');
   await assert.rejects(runTool('room_secret_request', {}, { env, fetcher }), /label/);
   assert.ok(existsSync(folder));
+});
+
+test('room_task_open puts what was asked in conversation on the board, with a title and a done-when', async () => {
+  const { env } = setup();
+  const calls = [];
+  const fetcher = async (url, init) => {
+    calls.push({ op: url.split('/').pop(), body: JSON.parse(init.body) });
+    const json = (code, data) => ({ ok: code < 300, status: code, json: async () => data });
+    return calls.length === 1
+      ? json(200, { task: { code: 'T-7', title: '导出上周的销售数据', doneWhen: '表格发到群里' } })
+      : json(409, { error: 'task_closed' });
+  };
+  assert.ok(TOOLS.some((tool) => tool.name === 'room_task_open'));
+  const opened = await runTool('room_task_open', { title: ' 导出上周的销售数据 ', done_when: '表格发到群里' }, { env, fetcher });
+  assert.equal(opened.code, 'T-7');
+  assert.deepEqual(calls[0], { op: 'task-open', body: { title: '导出上周的销售数据', doneWhen: '表格发到群里' } });
+  await assert.rejects(runTool('room_task_open', { title: 'x' }, { env, fetcher }), /already finished or cancelled/);
+  await assert.rejects(runTool('room_task_open', {}, { env, fetcher }), /title is required/);
 });
