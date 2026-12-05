@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { WorkerLink, withMcpTools } from './link.mjs';
+import { SIGN_IN_OPENED, WorkerLink, signInWindowAsked, withMcpTools } from './link.mjs';
 import { mentionsRepository } from './agent.mjs';
 import { logLine } from './run-log.mjs';
 
@@ -158,6 +158,26 @@ test('a locked screen is said in the room before the task, and the client is tol
   const [agent] = await f.args();
   assert.match(agent.prompt, /^（SuperAgent Link：这台电脑的屏幕现在不可用（已锁屏）/);
   assert.ok(agent.prompt.endsWith('Open the accounting app'));
+});
+
+test('a report that sends the person to the tray to sign in: Link opens the sign-in window itself and says so', async (t) => {
+  // T-32: asked "how's going this task", the employee answered from its last record and opened nothing.
+  const report = '我按你问的是 GitHub 登录任务 T-30 来回答。T-30 还没完成，GitHub 仍未登录。\n请在这台电脑的 Link 托盘点「员工浏览器（登录网站）」，完成 Google 登录并确认已进入 GitHub。';
+  assert.deepEqual(signInWindowAsked(report), { url: 'https://github.com/login' });
+  assert.deepEqual(signInWindowAsked('没有做成：Facebook 需要登录。请在网页「已连接的电脑」里点「打开员工浏览器」，登录好后告诉我重试。'), {});
+  assert.deepEqual(signInWindowAsked('没有做成：供应商后台 https://portal.example.com/login 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」。'), { url: 'https://portal.example.com/login' });
+  // The employee opened the window itself, the report asks for nothing, or it only repeats Link's instructions.
+  assert.equal(signInWindowAsked('没有做成：GitHub 要用 Google 账号登录。我已在这台电脑上打开了登录窗口（https://github.com/login），请在那个窗口里登录好。'), null);
+  assert.equal(signInWindowAsked('已打开 GitHub，仓库列表见下。'), null);
+  assert.equal(signInWindowAsked('Result: （SuperAgent Link：…请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」…）'), null);
+
+  const f = await fixture(t, 'codex', { launch: () => ({ completed: Promise.resolve({ result: report }), cancel() {} }) });
+  f.wake(1, "how's going this task");
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  assert.deepEqual(f.control.browserOpened, [{ url: 'https://github.com/login', again: false }]);
+  assert.equal(f.requests.find(({ path }) => path.endsWith('/report')).body.body, `${report}\n\n${SIGN_IN_OPENED}`);
 });
 
 test('the page opens the employees\' browser here for the person to sign in, and says when a task is using it', async (t) => {

@@ -486,8 +486,9 @@ export const SIGN_IN_PAGE = 'https://accounts.google.com/';
  * Opens the employees' browser as an ordinary, visible window, so the person signs in to the websites the employees
  * need. Nothing is automated in it; the logins it keeps are what the background browser uses afterwards.
  * Returns 'opened', 'busy' (a task is using the browser now) or 'missing' (no Chrome or Edge here).
+ * `again: false` leaves a sign-in window that is already open as it is, instead of opening one more.
  */
-export async function openForSignIn({ executable = findBrowser(), profile = browserProfile(), url = SIGN_IN_PAGE, launch = launchOutsideTask, inUse = profileInUse, request = fetch, busy = taskUsing, sleep = delay } = {}) {
+export async function openForSignIn({ executable = findBrowser(), profile = browserProfile(), url = SIGN_IN_PAGE, launch = launchOutsideTask, inUse = profileInUse, request = fetch, busy = taskUsing, sleep = delay, again = true } = {}) {
   if (!executable) return 'missing';
   mkdirSync(profile, { recursive: true });
   const page = webUrl(url) ?? SIGN_IN_PAGE;
@@ -500,7 +501,11 @@ export async function openForSignIn({ executable = findBrowser(), profile = brow
     await closeBrowser(running.port, request);
     for (let waited = 0; waited < 10_000 && (await runningBrowser(profile, request) || inUse(profile)); waited += 250) await sleep(250);
   }
-  if (inUse(profile) && busy(profile)) return 'busy';
+  if (inUse(profile)) {
+    if (busy(profile)) return 'busy';
+    // The person's sign-in window is there already.
+    if (!again && !running) return 'opened';
+  }
   // A plain window on the employees' profile: no debugging, nothing automated, so the person signs in as anywhere else.
   // The sign-ins stay in the profile; the next task starts its own browser on it once this window is closed. (Already
   // open: the browser opens the page in a new window of that one.)
