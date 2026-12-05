@@ -2,8 +2,8 @@
 
 export const UPSERT_MESSAGE_SQL = `
 INSERT INTO room_messages (
-  id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11::jsonb)
+  id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments, sent_at
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11::jsonb, $12::timestamptz)
 ON CONFLICT (tenant_id, room_id, client_message_id) DO UPDATE
   SET task_ids = EXCLUDED.task_ids
 `.trim();
@@ -24,7 +24,7 @@ ON CONFLICT (tenant_id, room_id, user_id) DO NOTHING
 `.trim();
 
 export const LOAD_MESSAGES_SQL = `
-SELECT id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments
+SELECT id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments, sent_at
 FROM room_messages
 WHERE tenant_id = $1
 ORDER BY seq

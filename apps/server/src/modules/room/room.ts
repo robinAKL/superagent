@@ -39,6 +39,8 @@ export interface RoomMessage {
   kind: MessageKind;
   /** Files shared with this message (room documents). Everyone who can see the message can open them. */
   attachments?: MessageAttachment[];
+  /** When it was said (ISO time). Absent on messages from before times were kept. */
+  at?: string;
 }
 
 /** A room document as a message carries it: enough to show the file card; the bytes come from /room/documents. */
@@ -2293,7 +2295,7 @@ export class CommandRoom {
   }
 
   private push(input: Omit<RoomMessage, 'id' | 'seq'>): RoomMessage {
-    const message: RoomMessage = { ...input, id: `msg_${this.seq + 1}`, seq: ++this.seq };
+    const message: RoomMessage = { ...input, id: `msg_${this.seq + 1}`, seq: ++this.seq, at: input.at ?? this.now().toISOString() };
     this.messages.push(message);
     this.byClientId.set(`${message.roomId}:${message.clientMessageId}`, message);
     return message;
