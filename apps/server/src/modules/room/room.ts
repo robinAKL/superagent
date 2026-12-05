@@ -1067,12 +1067,11 @@ export class CommandRoom {
     }
     // Naming an employee to greet it or ask after it ("在吗", "你在线吗", "忙吗") gets its state from Super Agent, who
     // watches every employee's work; punctuation alone ("@员工 、") is answered the same way rather than becoming a task.
-    if (isGreeting(work) || asksPresence(work) || !/[\p{L}\p{N}]/u.test(work)) {
+    const oneToOne = this.isDirect(input.roomId) && !this.namesEmployee(input.body, input.roomId);
+    if (!oneToOne && (isGreeting(work) || asksPresence(work) || !/[\p{L}\p{N}]/u.test(work))) {
       return noTask(mentions.map((item) => this.employeeState(item, author)).join('\n'));
     }
-    // In a one-to-one chat everything is said to the employee: "谢谢" or "测试，请忽略" is talk, not work.
-    const chatSmallTalk = this.isDirect(input.roomId) && !original && !this.namesEmployee(input.body, input.roomId) ? smallTalkReply(work) : null;
-    if (chatSmallTalk) return noTask(chatSmallTalk);
+    // In a one-to-one chat everything is said to the employee, who answers it itself ("在吗", "谢谢" included).
     if (!input.systemWork && needsParameters(work)) {
       return noTask('这是付款类动作。请先补充具体对象（收款方或单号）、金额和依据，我再交给数字员工。');
     }
@@ -1086,7 +1085,8 @@ export class CommandRoom {
     // The person named the employee and the work themselves: the task is theirs, and Super Agent does not repeat it
     // back. It still watches the task like any other (supervise()) and speaks up when something needs someone.
     const direct = !input.systemWork && !original && mentions[0] === employee;
-    if (direct && !waiting) return { message, reply: null, task, duplicate: false };
+    // In a one-to-one chat Super Agent never answers: the task card shows when the employee is offline.
+    if ((direct && !waiting) || oneToOne) return { message, reply: null, task, duplicate: false };
     const reply = say(
       modelDown
         ? '暂时无法处理。任务已保留，状态是等待模型。'
@@ -1461,6 +1461,8 @@ export class CommandRoom {
       const age = minutesSince(watch.since, now);
       const code = taskCode(task);
       const say = (body: string, kind: MessageKind) => {
+        // A one-to-one chat is the person and the employee only: Super Agent still watches and re-sends, but says nothing there.
+        if (this.isDirect(task.roomId)) return;
         messages.push(this.push({
           roomId: task.roomId, tenantId: task.tenantId, authorUserId: 'super-agent', body,
           clientMessageId: `watch:${task.id}:${this.seq + 1}`, mentions: employee ? [employee.id] : [], taskIds: [task.id], kind,
@@ -1545,6 +1547,7 @@ export class CommandRoom {
     const note = this.retryNote(request, sent, false);
     if (!note) return null;
     const { task } = request;
+    if (this.isDirect(task.roomId)) return null;
     const employee = this.employees().find((item) => item.id === task.employeeId);
     return this.push({
       roomId: task.roomId, tenantId: task.tenantId, authorUserId: 'super-agent', body: note.body,

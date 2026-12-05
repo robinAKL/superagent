@@ -452,7 +452,10 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   }
   // A question about a numbered task is answered from the task, not read by the model.
   const roomId = body.roomId;
-  const names = (text: string) => room.namesEmployee(text, roomId);
+  // A one-to-one chat with an employee: everything said goes to the employee, who answers it; Super Agent does not
+  // answer questions about tasks, greetings or the board there. ("重试 T-5" still works: the person asked for it.)
+  const oneToOne = room.isDirect(roomId);
+  const names = (text: string) => oneToOne || room.namesEmployee(text, roomId);
   let aboutTask = !body.followupTo && !names(body.body) ? room.answerAboutTask(body.body, viewer, body.roomId) : null;
   // "任务t296啊 你没有完成啊", or "怎么还没好" as a follow-up on a task: a nudge about work already given, never new work.
   // Super Agent answers with the task's state and, when the task is open but not being worked, sends it again.
@@ -470,7 +473,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     body.followupTo = null;
   }
   // "重试 T-5", "全部重试": a person tells Super Agent to start tasks over; it does, and says what happened.
-  const retryAsk = !body.followupTo && !names(body.body) ? asksRetry(body.body) : null;
+  const retryAsk = !body.followupTo && !room.namesEmployee(body.body, roomId) ? asksRetry(body.body) : null;
   if (aboutTask === null && retryAsk && !room.hasClientMessage(body.roomId, body.clientMessageId)) {
     aboutTask = (await retryAndSay(viewer, body.roomId, retryAsk)) ?? '没有可以重试的未完成任务。';
   }

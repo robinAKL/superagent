@@ -1280,8 +1280,9 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
       <div className="page-head room-head">
         {switcher}
         <div className="page-head-actions room-head-actions">
-          <span className="room-faces" aria-label={`${t('成员')} ${employees.length + 1}`}>
-            <span className="room-face is-agent" aria-hidden="true">SA</span>
+          <span className="room-faces" aria-label={`${t('成员')} ${employees.length + (direct ? 0 : 1)}`}>
+            {/* A one-to-one chat is the person and the employee: Super Agent is not in it. */}
+            {direct ? null : <span className="room-face is-agent" aria-hidden="true">SA</span>}
             {/* Decorative: the initial is drawn by CSS from data-initials, so a name never reads as page text. */}
             {employees.slice(0, 4).map((employee) => <span key={employee.id} className="room-face" aria-hidden="true" data-initials={initials(employee.name)} />)}
           </span>
@@ -1479,7 +1480,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
               <h2>{t('任务')} <span className="room-count">{tasks.length}</span></h2>
             </button>
             <button type="button" role="tab" aria-selected={sideTab === 'members'} data-side-tab="members" onClick={() => setSideTab('members')}>
-              <h2>{t('成员')} <span className="room-count">{employees.length + 1}</span></h2>
+              <h2>{t('成员')} <span className="room-count">{employees.length + (direct ? 0 : 1)}</span></h2>
             </button>
             <button type="button" role="tab" aria-selected={sideTab === 'files'} data-side-tab="files" onClick={() => setSideTab('files')}>
               <h2>{t('文件')} <span className="room-count">{roomFiles?.length ?? 0}</span></h2>
@@ -1504,10 +1505,10 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                   </div>
                 </section>
               ) : null}
-              <h2 className="room-agents-title">{t('成员')} <span className="room-count">{employees.length + 1}</span></h2>
+              <h2 className="room-agents-title">{t('成员')} <span className="room-count">{employees.length + (direct ? 0 : 1)}</span></h2>
               <ul>
-                <AgentRow id="super-agent" name={t('超级智能体')} role={t('派活、跟进、讲需求')} state={states.superAgent} tag={t('主持')}
-                  speaking={speaking === 'super-agent'} icon={<Icon name="brain" size={18} />} />
+                {direct ? null : <AgentRow id="super-agent" name={t('超级智能体')} role={t('派活、跟进、讲需求')} state={states.superAgent} tag={t('主持')}
+                  speaking={speaking === 'super-agent'} icon={<Icon name="brain" size={18} />} />}
                 {employees.map((employee) => {
                   const live = states.employees[employee.id] ?? { state: 'idle' as const, open: 0 };
                   const running = tasks.find((task) => task.employeeId === employee.id && task.status === 'running');
