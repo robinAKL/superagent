@@ -48,8 +48,18 @@ it('answers a nudge about a task with its state and sends it again, instead of m
   expect(followup.task).toBeNull();
   expect(followup.reply.body).toContain(`T-${n}`);
   expect(roomState.current.listTasks(owner)).toHaveLength(1);
-  // Different work as a follow-up still makes a task.
-  expect((await post('再把结果整理成表格', 'more-1', task.id)).json().task).toBeTruthy();
+  // Something added to a task that is still open goes onto that task, which is sent again: no second task.
+  const more = (await post('再把结果整理成表格', 'more-1', task.id)).json();
+  expect(more.task).toBeNull();
+  expect(more.reply.body).toContain('没有新建任务');
+  const tasks = roomState.current.listTasks(owner);
+  expect(tasks).toHaveLength(1);
+  expect(tasks[0]!.notes).toEqual(['再把结果整理成表格']);
+  expect(roomState.current.dispatchPrompt(tasks[0]!)).toContain('再把结果整理成表格');
+  // A question about the task is conversation for its employee: a turn, not a task on the board.
+  const asked = (await post('这个大概要多久？', 'ask-2', task.id)).json();
+  expect(asked.task.turn).toBe('chat');
+  expect(roomState.current.boardTasks(owner)).toHaveLength(1);
 });
 
 it('sends a task to the bound computer that is connected, not to an old pairing that is offline', async () => {

@@ -132,6 +132,10 @@ describe('execution pages reuse the v12 copy', () => {
     const followup: ApiMessage = { id: 'm4', seq: 4, authorUserId: 'user-sales', body: '请补充交期', taskIds: ['t1'], kind: 'message' };
     expect([source, handover, report].map((message) => messageKindLabel(message, tasks))).toEqual(['派活', '任务', '回报']);
     expect(messageKindLabel({ ...handover, taskIds: [] }, tasks)).toBe('回复');
+    // What is said to an employee in conversation is not a task: no 派活, and its answer is a reply, not a report.
+    const turns = [task({ turn: 'chat', messageId: 'm1' })];
+    expect([source, handover, report].map((message) => messageKindLabel(message, turns))).toEqual(['消息', '回复', '回复']);
+    expect(messageTask(source, true, turns.filter((item) => item.turn !== 'chat'), [])).toBeUndefined();
     expect(actorLabel(source, OWNER, tasks, EMPLOYEES)).toBe('我');
     expect(actorLabel(source, SALES, tasks, EMPLOYEES)).toBe('同事');
     expect(actorLabel(handover, OWNER, tasks, EMPLOYEES)).toBe('超级智能体');

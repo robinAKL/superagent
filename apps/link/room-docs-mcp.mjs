@@ -89,6 +89,17 @@ export const TOOLS = [
     inputSchema: { type: 'object', required: ['secretId'], properties: { secretId: { type: 'string' } } },
   },
   {
+    name: 'room_task_open',
+    description: 'Put what you were just asked on the task board of the room as a task, before you start doing it. Call this only when you were told in conversation ("这是对话，不是任务") and the person clearly wants work done (something made, changed, looked up, run or sent). Do not call it to answer a greeting, a question or a discussion, and not when you were already given a task. When the person is adding to or chasing earlier work, continue that work instead of opening a new task.',
+    inputSchema: {
+      type: 'object', required: ['title', 'done_when'],
+      properties: {
+        title: { type: 'string', description: 'The work as one clear instruction, in the language the person used (at most 200 characters).' },
+        done_when: { type: 'string', description: 'One line: what must be true for the work to count as finished, something the person can check.' },
+      },
+    },
+  },
+  {
     name: 'room_document_upload',
     description: 'Upload a file from the project folder to the command room: it appears in the room conversation as your message, where the people and other employees can open and download it (for example the deliverable of this task). At most 20 MB.',
     inputSchema: {
@@ -162,7 +173,7 @@ async function call(op, body, env, fetcher) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.', secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.', too_many_requests: 'You already have many open credential requests. Wait for them first.', bad_label: 'label is required (at most 80 characters).' }[data?.error];
+    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.', secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.', too_many_requests: 'You already have many open credential requests. Wait for them first.', bad_label: 'label is required (at most 80 characters).', missing_title: 'title is required.', task_closed: 'This work is already finished or cancelled: nothing to open.' }[data?.error];
     throw new Error(reason ?? `Room documents request failed (HTTP ${response.status}).`);
   }
   return data;
@@ -231,6 +242,12 @@ export async function runTool(name, args = {}, { env = process.env, fetcher = fe
     if (typeof args.secretId !== 'string') throw new Error('secretId is required.');
     const value = await call('secret-value', { secretId: args.secretId }, env, fetcher);
     return { ...value, note: 'Use it only in the command that needs it. Never repeat it in files you share, the room or your report.' };
+  }
+  if (name === 'room_task_open') {
+    if (typeof args.title !== 'string' || !args.title.trim()) throw new Error('title is required.');
+    const doneWhen = [args.done_when, args.doneWhen].find((item) => typeof item === 'string' && item.trim());
+    const { task } = await call('task-open', { title: args.title.trim().slice(0, 200), ...(doneWhen ? { doneWhen: doneWhen.trim().slice(0, 300) } : {}) }, env, fetcher);
+    return { ...task, note: 'It is on the task board now. Do the work, then report the result against the done-when.' };
   }
   if (name === 'room_document_upload') {
     const path = insideFolder(folder, args.path, { mustExist: true });

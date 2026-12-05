@@ -981,11 +981,25 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
 
   app.post('/room-documents/:action', { bodyLimit: Math.ceil(MAX_DOCUMENT_BYTES / 3) * 4 + 64 * 1024 }, async (req, reply) => {
     const { action } = req.params as { action: string };
-    const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown; secretId?: unknown; label?: unknown; kind?: unknown; note?: unknown; waitMs?: unknown };
-    if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read', ...SECRET_ACTIONS].includes(action)) return reply.code(404).send({ error: 'not_found' });
+    const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown; secretId?: unknown; label?: unknown; kind?: unknown; note?: unknown; waitMs?: unknown; title?: unknown; doneWhen?: unknown };
+    if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read', 'task-open', ...SECRET_ACTIONS].includes(action)) return reply.code(404).send({ error: 'not_found' });
     const worker = req.worker!;
     const task = await documentTask(worker, body.roomTaskId);
     if (!task) return reply.code(404).send({ error: 'task_not_found' });
+    // The employee found that what it was told in conversation is real work: it goes on the board as a task, with
+    // the title and done-when the employee gives it. A task already on the board only gains a missing done-when.
+    if (action === 'task-open') {
+      if (typeof body.title !== 'string' || !body.title.trim()) return reply.code(400).send({ error: 'missing_title' });
+      try {
+        const opened = roomState.current.openTask(task.id, worker.tenantId, {
+          title: body.title, ...(typeof body.doneWhen === 'string' ? { doneWhen: body.doneWhen } : {}),
+        }, () => true);
+        await flushRoom();
+        return { task: { code: taskCode(opened), title: opened.title, doneWhen: opened.doneWhen ?? null } };
+      } catch (error) {
+        return reply.code(409).send({ error: (error as Error).message });
+      }
+    }
     // Credentials people gave this task's employee in the room (room/secrets.ts): only ever its own.
     if ((SECRET_ACTIONS as readonly string[]).includes(action)) {
       try {

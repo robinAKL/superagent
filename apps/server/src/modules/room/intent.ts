@@ -126,3 +126,31 @@ export function complainsNotDone(body: string): boolean {
   const text = workText(body);
   return text.length <= 60 && NOT_DONE.test(text);
 }
+
+/**
+ * Said to an employee: is it talk (a greeting, thanks, a question, a short remark) rather than work to put on the
+ * board? Talk goes to the employee as a conversation turn; it answers, and opens a task itself if it turns out to be
+ * work. An instruction to make, change, look up or run something is work from the start.
+ */
+const QUESTION = /[?？]\s*$|(吗|呢|么|嘛|没|不)[!！。.~\s]*$|^(为什么|为啥|怎么|怎样|如何|什么|啥|哪|谁|几|多少|是不是|是否|能不能|可不可以|可以|能否|有没有|会不会|要不要|你觉得|你看|你认为|what|why|how|who|which|when|where|can|could|do|does|is|are|should)/iu;
+const WORK_VERB = /(帮我|请|麻烦|给我|去|把|做|写|改|修|查|找|发|建|加|删|跑|装|部署|提交|克隆|拉取|推送|整理|生成|分析|汇总|统计|核对|更新|配置|初始化|登录|下载|上传|翻译|起草|draft|write|fix|make|build|run|create|add|update|send|check|find|install|deploy)/iu;
+const ASKS = /多久|多少|什么时候|什么情况|怎么样|怎么回事|为什么|为啥|是不是|有没有|能不能|会不会|行不行|好不好/u;
+const ASKS_FOR_WORK = /帮我|帮忙|请你|麻烦|给我|替我|please|help me/iu;
+export function isTalk(body: string): boolean {
+  const text = body.trim();
+  if (!text) return true;
+  if (isGreeting(text) || asksPresence(text) || smallTalkReply(text) !== null) return true;
+  // "能不能帮我整理一下？" is a request for work that happens to end in a question mark.
+  if (ASKS_FOR_WORK.test(text)) return false;
+  if (QUESTION.test(text)) return true;
+  // "这个要多久", "现在什么情况": a question word and nothing to do.
+  if (ASKS.test(text) && !WORK_VERB.test(text)) return true;
+  // A word or two with nothing to do in them ("尝试下", "密码").
+  return [...text].length <= 4 && !WORK_VERB.test(text);
+}
+
+/** "再试一次" / "在试一次" / "重试" / "再来一次" with no task number: the person means the task that just failed. */
+const RETRY_LAST = /^(那|那就|你|请|麻烦)?(再|在|重新?)(试|试试|来|做|跑|执行)(一下|一次|一遍|下|试)?(吧|啊|呀|看看|看)?[!！。.~\s]*$|^(重试|retry|try again)[!！。.~\s]*$/iu;
+export function asksRetryLast(body: string): boolean {
+  return RETRY_LAST.test(body.trim());
+}

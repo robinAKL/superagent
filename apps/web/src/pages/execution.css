@@ -513,6 +513,8 @@
 /* Needs a person: its own lane above the work in progress, so 未完成 is never read as 进行中. */
 .room-task-group.is-attention h3 { color: var(--color-danger-ink); }
 .room-task-group.is-attention .exec-task { border-color: color-mix(in srgb, var(--color-danger-ink) 35%, var(--color-soft-rule)); }
+.room-turn-wait { margin: 6px 0 0; font-size: 12px; color: var(--color-muted); }
+.task-notes { margin: 0; padding-left: 18px; }
 .room-lane-hint { margin: 2px 0 var(--space-2xs); font-size: 12px; color: var(--color-subtle); }
 .room-task-code { font-size: 12px; color: var(--color-subtle); }
 .room-task-state { font-size: 12px; }

@@ -162,7 +162,8 @@ export const ROOM_DOCS_HINT = '（SuperAgent Link：指挥室里共享的文档�
   + '任务里列出的附件就是交办人发来的文件。交付文件（报告、表格等）请上传到指挥室，它会出现在指挥室对话里，并在回报里写明文件名。'
   + '需要背景资料时，用 knowledge_search 查你能看的知识库（你负责人的个人知识、本群知识、公司知识），用 knowledge_read 读全文。'
   + '需要账号密码、API 密钥或验证码时，用 room_secrets_list 查交办人加密发给你的，没有就用 room_secret_request 请求、room_secret_wait 等待；'
-  + '命令行要用时才用 room_secret_read 读取，用完不要留在文件里，也不要写进回报。）';
+  + '命令行要用时才用 room_secret_read 读取，用完不要留在文件里，也不要写进回报。'
+  + '如果上面说这是对话而不是任务，而对方明确要你动手做事，先用 room_task_open 登记任务（title、done_when）再做。）';
 
 /**
  * The room-documents MCP server (room-docs-mcp.mjs) for one task, given the loopback bridge Link opened for it. The
