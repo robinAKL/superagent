@@ -26,7 +26,7 @@ async function ok<T>(r: Promise<APIResponse>): Promise<T> {
 interface Employee { id: string; name: string; ownerUserId: string }
 interface Task {
   id: string; title: string; status: string; employeeId: string; assigneeUserId: string; messageId: string; createdByUserId: string;
-  followupTo: string | null; approval: string; waitingReason: string | null;
+  followupTo: string | null; approval: string; waitingReason: string | null; no?: number | null;
   verification?: string;
   inputSupplement?: string | null;
   hold?: { responsible: string; toolId?: string } | null;
@@ -942,4 +942,33 @@ test.describe('T-21 screenshots', () => {
       await shoot(page, 'en');
     });
   });
+});
+
+test('the board puts what needs a person in its own lane, never under 进行中; retry sends the same task again', async ({ page }) => {
+  const staff = `e2e-room-lanes-${tag()}`;
+  const dev = await employee(page, '开发员工', staff);
+  await as(page, OWNER);
+  await say(page, `@${dev.name} 请整理本周的需求清单`);
+  await say(page, `@${dev.name} 请登录 GitHub 并克隆仓库`);
+  await expect(taskCards(page)).toHaveCount(2);
+  const tasks = await tasksOf(page, OWNER);
+  const login = tasks.find((task) => task.title.includes('GitHub'))!;
+  expect((await report(page, staffHeader(staff), login.id, '没有做成：GitHub 需要用 Google 账号登录，这一步只能由人来做。')).status()).toBe(200);
+
+  const attention = page.locator('[data-lane="attention"]');
+  const open = page.locator('[data-lane="open"]');
+  await expect(attention.locator(`[data-task="${login.id}"]`)).toContainText('未完成', { timeout: 15_000 });
+  await expect(attention.locator('h3')).toContainText('需要你处理');
+  await expect(open.locator('[data-task]')).toHaveCount(1);
+  await expect(open).not.toContainText('未完成');
+  // The lane that needs a person comes first.
+  const [attentionBox, openBox] = [await attention.boundingBox(), await open.boundingBox()];
+  expect(attentionBox!.y).toBeLessThan(openBox!.y);
+
+  await attention.locator(`[data-task="${login.id}"]`).click();
+  await drawer(page).getByRole('button', { name: '重试' }).click();
+  await expect(stream(page)).toContainText(`重试 T-${login.no}`);
+  await expect(stream(page)).toContainText('开始重试', { timeout: 15_000 });
+  // Super Agent sends the same task again (no new task); with no computer here it stays where it was.
+  await expect(taskCards(page)).toHaveCount(2);
 });

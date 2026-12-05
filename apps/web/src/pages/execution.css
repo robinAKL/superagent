@@ -510,6 +510,10 @@
 .room-task-group h3 span { color: var(--color-subtle); font-weight: 400; }
 .room-task-group.is-open h3 { color: var(--color-accent); }
 .room-task-group.is-review h3 { color: var(--color-success); }
+/* Needs a person: its own lane above the work in progress, so 未完成 is never read as 进行中. */
+.room-task-group.is-attention h3 { color: var(--color-danger-ink); }
+.room-task-group.is-attention .exec-task { border-color: color-mix(in srgb, var(--color-danger-ink) 35%, var(--color-soft-rule)); }
+.room-lane-hint { margin: 2px 0 var(--space-2xs); font-size: 12px; color: var(--color-subtle); }
 .room-task-code { font-size: 12px; color: var(--color-subtle); }
 .room-task-state { font-size: 12px; }
 .room-task-state.is-waiting { color: var(--color-warning); }

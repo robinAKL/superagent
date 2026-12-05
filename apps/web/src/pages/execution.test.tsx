@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   actorLabel, applyAsyncReport, approvalLine, attemptsLine, CommandRoomPage, draftStorageKey, insertMention, mentionKey, messageTask, namesAnEmployee, mergeRoomMessages, messageKindLabel, nextRoomCursor,
-  resultOverview, roomDraftKey, roomEventsFromSse, supplementError, taskActions, taskLine, taskReports, taskStatusLabel,
+  resultOverview, roomDraftKey, roomEventsFromSse, supplementError, taskActions, boardLane, taskLine, taskReports, taskStatusLabel,
   unsentDraftBoundary,
   type ApiMessage, type ApiTask, type RosterEmployee,
 } from './CommandRoomPage';
@@ -113,7 +113,7 @@ describe('execution pages reuse the v12 copy', () => {
 
   it('labels a server task by status and the employee it was given to', () => {
     expect(taskLine(task({ status: 'completed' }), EMPLOYEES)).toBe('已完成 · 销售员工');
-    expect(taskLine(task({ status: 'reported' }), EMPLOYEES)).toBe('已完成 · 销售员工');
+    expect(taskLine(task({ status: 'reported' }), EMPLOYEES)).toBe('待复核 · 销售员工');
     expect(taskLine(task({ status: 'waiting', waitingReason: '等待连接', employeeId: 'emp-2' }), EMPLOYEES)).toBe('等待连接 · 运营员工');
     expect(taskLine(task({ employeeId: 'emp-gone' }), EMPLOYEES)).toBe('进行中 · 数字员工');
     expect(taskStatusLabel({ status: 'reviewed', waitingReason: null })).toBe('已完成');
@@ -140,13 +140,35 @@ describe('execution pages reuse the v12 copy', () => {
     expect(taskReports(tasks[0]!, [source, handover, report, followup]).map((message) => message.id)).toEqual(['m3']);
   });
 
+  it('puts a task in the lane of who acts next: 未完成 and 阻塞 need a person and are never 进行中', () => {
+    const lane = (status: string, waitingReason: string | null = null) => boardLane({ status, waitingReason });
+    expect(lane('assigned')).toBe('open');
+    expect(lane('running')).toBe('open');
+    expect(lane('waiting', '等待连接')).toBe('open');
+    expect(lane('waiting', '没有做成')).toBe('attention');
+    expect(lane('waiting', '执行失败')).toBe('attention');
+    expect(lane('waiting', '等待本地登录')).toBe('attention');
+    expect(lane('waiting', '等待补充')).toBe('attention');
+    expect(lane('reported')).toBe('attention');
+    expect(lane('outcome_unknown')).toBe('attention');
+    expect(lane('completed')).toBe('done');
+    expect(lane('reviewed')).toBe('done');
+    expect(lane('cancelled')).toBe('cancelled');
+    // Retry: the person who asked (or the owner), for a task the employee could not do or a person unblocked.
+    expect(taskActions(task({ status: 'waiting', waitingReason: '没有做成' }), OWNER).retry).toBe(true);
+    expect(taskActions(task({ status: 'waiting', waitingReason: '等待本地登录' }), OWNER).retry).toBe(true);
+    expect(taskActions(task({ status: 'waiting', waitingReason: '没有做成' }), SALES).retry).toBe(false);
+    expect(taskActions(task({ status: 'waiting', waitingReason: '等待连接' }), OWNER).retry).toBe(false);
+    expect(taskActions(task({ status: 'waiting', waitingReason: '没有做成', approval: 'required' }), OWNER).retry).toBe(false);
+  });
+
   it('offers only the task actions this person may take', () => {
-    expect(taskActions(task({}), null)).toEqual({ report: false, review: false, cancel: false, followup: false, resume: false, contract: false });
-    expect(taskActions(task({}), OWNER)).toEqual({ report: false, review: false, cancel: true, followup: true, resume: false, contract: true });
-    expect(taskActions(task({}), SALES)).toEqual({ report: true, review: false, cancel: false, followup: true, resume: false, contract: false });
-    expect(taskActions(task({ status: 'completed' }), OWNER)).toEqual({ report: false, review: false, cancel: false, followup: true, resume: false, contract: true });
+    expect(taskActions(task({}), null)).toEqual({ report: false, review: false, cancel: false, followup: false, resume: false, contract: false, retry: false });
+    expect(taskActions(task({}), OWNER)).toEqual({ report: false, review: false, cancel: true, followup: true, resume: false, contract: true, retry: false });
+    expect(taskActions(task({}), SALES)).toEqual({ report: true, review: false, cancel: false, followup: true, resume: false, contract: false, retry: false });
+    expect(taskActions(task({ status: 'completed' }), OWNER)).toEqual({ report: false, review: false, cancel: false, followup: true, resume: false, contract: true, retry: false });
     expect(taskActions(task({ status: 'completed' }), SALES).report).toBe(false);
-    expect(taskActions(task({ status: 'cancelled' }), OWNER)).toEqual({ report: false, review: false, cancel: false, followup: false, resume: false, contract: false });
+    expect(taskActions(task({ status: 'cancelled' }), OWNER)).toEqual({ report: false, review: false, cancel: false, followup: false, resume: false, contract: false, retry: false });
     const draft = task({
       title: '整理询价草稿',
       evidence: { fields: { subject: '内部字段', body: '请核对报价' }, sent: false },
