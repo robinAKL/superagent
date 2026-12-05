@@ -1252,10 +1252,12 @@ export class CommandRoom {
     return reported;
   }
 
-  /** The person who asked, or an owner, withdraws a task that has not been reported yet. */
+  /** The person who asked, or an owner, withdraws a task that has not been reported yet (see the assignee case below). */
   cancel(taskId: string, viewer: Viewer, clientMessageId: string): RoomMessage {
     const task = this.visibleTask(taskId, viewer);
-    if (!isOwner(viewer) && task.createdByUserId !== viewer.userId) throw new Error('forbidden');
+    // The person whose employee has it may withdraw it only once the employee could not do it or waits on a person.
+    const stuckForAssignee = task.assigneeUserId === viewer.userId && (waitKind(task) === 'not_done' || waitKind(task) === 'blocked');
+    if (!isOwner(viewer) && task.createdByUserId !== viewer.userId && !stuckForAssignee) throw new Error('forbidden');
     const prior = this.byClientId.get(`${task.roomId}:${clientMessageId}`);
     if (prior) return prior;
     if (!OPEN.has(task.status)) throw new Error('task_closed');
@@ -1599,7 +1601,7 @@ export class CommandRoom {
     const retry: RetryRequest[] = [];
     for (const task of wanted) {
       if (!OPEN.has(task.status) || task.approval !== 'none' || task.hold) continue;
-      if (!isOwner(viewer) && task.createdByUserId !== viewer.userId) continue;
+      if (!isOwner(viewer) && task.createdByUserId !== viewer.userId && task.assigneeUserId !== viewer.userId) continue;
       if (task.watch) { task.watch.attempts = 0; delete task.watch.stallResent; }
       retry.push({ task, body: `${taskCode(task)}「${shortTitle(task.title)}」已重新派给 @${this.employees().find((item) => item.id === task.employeeId)?.name ?? '数字员工'}（同一个任务，没有新建）。` });
     }
