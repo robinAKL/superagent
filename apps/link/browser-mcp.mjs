@@ -199,12 +199,15 @@ export class BackgroundBrowser {
   #socket = null;
   #port = 0;
   #secrets;
+  #viaLink;
   #next = 1;
   #pending = new Map();
   #waiters = [];
 
   /** `visible`: a window the person at the computer can watch; otherwise headless. Driven the same way either way. */
-  constructor({ executable = findBrowser(), profile, visible = false, launch = launchOutsideTask, request = fetch, secrets = roomSecret } = {}) {
+  /** `viaLink`: Link started this task and opens the sign-in window itself when the task ends (requestSignIn). */
+  constructor({ executable = findBrowser(), profile, visible = false, launch = launchOutsideTask, request = fetch, secrets = roomSecret, viaLink = false } = {}) {
+    this.#viaLink = viaLink;
     this.#secrets = secrets;
     this.#executable = executable;
     this.#profile = profile;
@@ -368,10 +371,10 @@ export class BackgroundBrowser {
    * A sign-in only the person can do (Google and the like refuse a browser a program drives): close this browser and
    * open the plain sign-in window on this computer, on `url` or else the page the employee stopped at.
    */
-  async signInWindow(url, open = openForSignIn) {
+  async signInWindow(url, open = openForSignIn, sleep = delay) {
     let page = webUrl(url);
+    const port = this.#port || (await runningBrowser(this.#profile, this.#request))?.port;
     if (!page) {
-      const port = this.#port || (await runningBrowser(this.#profile, this.#request))?.port;
       try {
         const tabs = port ? (await (await this.#request(`http://127.0.0.1:${port}/json/list`)).json()).filter((tab) => tab.type === 'page') : [];
         page = webUrl(tabs[0]?.url);
@@ -381,6 +384,18 @@ export class BackgroundBrowser {
     if (!page || /(^|\.)accounts\.google\.com$/.test(new URL(page).hostname)) page = SIGN_IN_PAGE;
     this.close();
     this.#port = 0;
+    if (this.#viaLink) {
+      // A window started from here belongs to the employee's client and goes when the client does (Codex ends
+      // everything it started with the task), so the person saw it open and close at once. Link opens it instead,
+      // when this task ends: free the profile now and leave the page for Link.
+      if (port) {
+        await closeBrowser(port, this.#request);
+        for (let waited = 0; waited < 10_000 && await runningBrowser(this.#profile, this.#request); waited += 250) await sleep(250);
+      }
+      requestSignIn(this.#profile, page);
+      return { opened: true, url: page, note: 'A normal browser window opens on this computer at that page as soon as this task ends. Nothing drives it, so the sign-in works there. '
+        + 'Do not use the browser tools again in this task: end it now, and tell the person to sign in in that window, close it when done, and then ask you to retry.' };
+    }
     const result = await open({ executable: this.#executable, profile: this.#profile, url: page, request: this.#request });
     if (result === 'opened') {
       return { opened: true, url: page, note: 'A normal browser window is now open on this computer at that page. Nothing drives it, so the sign-in works there. '
@@ -437,6 +452,23 @@ export function claimProfile(profile, pid = process.pid) {
 
 export function releaseProfile(profile, pid = process.pid) {
   try { if (readFileSync(join(profile, TASK_FILE), 'utf8').trim() === String(pid)) rmSync(join(profile, TASK_FILE), { force: true }); } catch { /* gone */ }
+}
+
+const SIGN_IN_FILE = 'SuperAgentSignIn';
+
+/** The employee asks for the person's sign-in window on this page: Link opens it when the task ends. */
+export function requestSignIn(profile, url) {
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(join(profile, SIGN_IN_FILE), String(url));
+}
+
+/** The page a task asked a sign-in window for, taken once (null when it asked for none). */
+export function takeSignInRequest(profile = browserProfile()) {
+  const file = join(profile, SIGN_IN_FILE);
+  let url = null;
+  try { url = webUrl(readFileSync(file, 'utf8')); } catch { return null; }
+  rmSync(file, { force: true });
+  return url;
 }
 
 /** Whether a task is driving the employees' browser right now (its process is still alive). */
@@ -556,7 +588,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 } else if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const profile = browserProfile();
   const output = process.env.SUPERAGENT_BROWSER_OUT || process.cwd();
-  const browser = new BackgroundBrowser({ profile, visible: process.env.SUPERAGENT_BROWSER_VISIBLE === '1' });
+  const browser = new BackgroundBrowser({ profile, visible: process.env.SUPERAGENT_BROWSER_VISIBLE === '1', viaLink: process.env.SUPERAGENT_BROWSER_SIGN_IN === 'link' });
   const reader = createInterface({ input: process.stdin });
   reader.on('line', (line) => {
     let message;

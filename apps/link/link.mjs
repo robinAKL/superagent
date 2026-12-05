@@ -10,7 +10,7 @@ import { DEFAULT_POLICY, cleanPolicy, decide, describe, mcpToolsByServer, parseM
 import { execFile } from 'node:child_process';
 import { AGENTS } from './agents.mjs';
 import { desktopNotice, desktopState } from './desktop.mjs';
-import { openForSignIn } from './browser-mcp.mjs';
+import { openForSignIn, takeSignInRequest } from './browser-mcp.mjs';
 import { OUTBOX_LIMIT, SEND_BATCH, addRejection, outcomeOf, rejectionOf, shortReason } from './run-log.mjs';
 
 /** Where a person signs in to a site an employee's report names without giving an address. */
@@ -133,6 +133,7 @@ export class WorkerLink {
   #onMcpLogin;
   #onClientSetup;
   #openBrowser;
+  #signInRequest;
   /** 'visible' (default) or 'background': how the employees' browser runs here, read with the permissions. */
   #browserMode = 'visible';
   #onBrowserSignIn;
@@ -158,7 +159,7 @@ export class WorkerLink {
   constructor(config, token, {
     fetcher = fetch, launch = launchAgent, launchWithApprovals = launchCodexWithApprovals,
     sleep = delay, onStatus = () => {}, onTask = () => {}, onAuth = () => {}, onMcpLogin = () => {}, onClientSetup = () => {}, discover = discoverClients, renameState = rename, desktop = desktopState,
-    openBrowser = openForSignIn, onBrowserSignIn = () => {}, onRun = () => {}, version = process.env.SUPERAGENT_LINK_VERSION,
+    openBrowser = openForSignIn, signInRequest = takeSignInRequest, onBrowserSignIn = () => {}, onRun = () => {}, version = process.env.SUPERAGENT_LINK_VERSION,
   } = {}) {
     const endpoint = new URL(config.endpoint);
     if ((endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(endpoint.hostname)))
@@ -181,6 +182,7 @@ export class WorkerLink {
     this.#onMcpLogin = onMcpLogin;
     this.#onClientSetup = onClientSetup;
     this.#openBrowser = openBrowser;
+    this.#signInRequest = signInRequest;
     this.#onBrowserSignIn = onBrowserSignIn;
     this.#discoverClients = discover;
     this.#desktop = desktop;
@@ -621,9 +623,24 @@ export class WorkerLink {
     return result === 'opened' ? `${report}\n\n${SIGN_IN_OPENED}` : report;
   }
 
+  /**
+   * The employee asked for the person's sign-in window during the task (browser_sign_in_window). Link opens it now
+   * that the task is over: a window the employee's client started would end with the client. Returns whether it did.
+   */
+  async #openRequestedSignIn(wanted) {
+    let url = null;
+    try { url = this.#signInRequest(); } catch { /* nothing asked */ }
+    if (!url || !wanted) return false;
+    const result = await Promise.resolve().then(() => this.#openBrowser({ url })).catch(() => 'missing');
+    this.#onBrowserSignIn(result);
+    return result === 'opened';
+  }
+
   async #finish(job, outcome = job.outcome) {
+    // Taken either way, so a request from a cancelled task is not opened after a later one.
+    const opened = await this.#openRequestedSignIn(job.status !== 'cancelled');
     if (job.status === 'cancelled') return;
-    if (outcome.result) await this.#update(job, 'report', await this.#withSignInWindow(outcome.result));
+    if (outcome.result) await this.#update(job, 'report', opened ? outcome.result : await this.#withSignInWindow(outcome.result));
     else if (outcome.authentication) {
       // Tell the tray first: it opens the CLI's own sign-in and restarts Link, which re-queues this task.
       const agent = this.#projects.get(job.projectId)?.agent;
