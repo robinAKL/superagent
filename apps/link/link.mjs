@@ -13,6 +13,26 @@ import { desktopNotice, desktopState } from './desktop.mjs';
 import { openForSignIn } from './browser-mcp.mjs';
 import { OUTBOX_LIMIT, SEND_BATCH, addRejection, outcomeOf, rejectionOf, shortReason } from './run-log.mjs';
 
+/** Where a person signs in to a site an employee's report names without giving an address. */
+const SIGN_IN_PAGES = [[/github/i, 'https://github.com/login'], [/gitlab/i, 'https://gitlab.com/users/sign_in']];
+
+/** Added to a report when Link opened the sign-in window the report asks for. */
+export const SIGN_IN_OPENED = '（Link 已在这台电脑上弹出登录窗口：请在那个窗口里登录好，关掉它，再告诉我重试。）';
+
+/**
+ * An employee's report that sends the person to the tray or the web page to open the employees' browser and sign in:
+ * an answer about progress given from the last record, for one, where the employee opened nothing itself. Returns
+ * the page to open ({} for the default sign-in page), or null when the report asks for no window or already says
+ * one is open. A report that repeats Link's own instructions is not such a request.
+ */
+export function signInWindowAsked(report) {
+  const text = String(report ?? '');
+  if (!/托盘[^\n「]{0,8}「员工浏览器|「打开员工浏览器」/.test(text)) return null;
+  if (text.includes('SuperAgent Link：') || /打开了登录窗口|弹出(了)?登录窗口/.test(text)) return null;
+  const url = /https?:\/\/[^\s，。、；）)」”"'<>]+/.exec(text)?.[0] ?? SIGN_IN_PAGES.find(([site]) => site.test(text))?.[1];
+  return url ? { url } : {};
+}
+
 /** The local clients Link can run work with (agents.mjs). */
 export const CLIENTS = AGENTS;
 const CLIENT_ACTIONS = new Set(['install', 'login', 'connect']);
@@ -589,9 +609,21 @@ export class WorkerLink {
     }
   }
 
+  /**
+   * The report tells the person to go and open the employees' browser: Link opens it here itself (the task is over,
+   * so nothing is using the browser) and says so in the report. A window already open is left as it is.
+   */
+  async #withSignInWindow(report) {
+    const asked = signInWindowAsked(report);
+    if (!asked) return report;
+    const result = await Promise.resolve().then(() => this.#openBrowser({ ...asked, again: false })).catch(() => 'missing');
+    this.#onBrowserSignIn(result);
+    return result === 'opened' ? `${report}\n\n${SIGN_IN_OPENED}` : report;
+  }
+
   async #finish(job, outcome = job.outcome) {
     if (job.status === 'cancelled') return;
-    if (outcome.result) await this.#update(job, 'report', outcome.result);
+    if (outcome.result) await this.#update(job, 'report', await this.#withSignInWindow(outcome.result));
     else if (outcome.authentication) {
       // Tell the tray first: it opens the CLI's own sign-in and restarts Link, which re-queues this task.
       const agent = this.#projects.get(job.projectId)?.agent;

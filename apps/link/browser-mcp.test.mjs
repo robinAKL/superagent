@@ -73,6 +73,12 @@ describe('employee browser for signing in', () => {
     assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, inUse: () => true, busy: () => true, request: none }), 'busy');
     assert.equal(await openForSignIn({ executable: null, profile, launch }), 'missing');
     assert.equal(launched.length, 3);
+    // Link opening it for a report (again: false) leaves a sign-in window that is already open alone.
+    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, inUse: () => true, busy: () => false, request: none, again: false }), 'opened');
+    assert.equal(launched.length, 3);
+    assert.equal(await openForSignIn({ executable: 'chrome.exe', profile, launch, inUse: () => false, request: none, again: false }), 'opened');
+    assert.equal(launched.length, 4);
+    launched.pop();
 
     // A task is driving the browser (with debugging) now: it keeps it.
     writeFileSync(join(profile, 'DevToolsActivePort'), '9333\n/devtools/browser/x');
