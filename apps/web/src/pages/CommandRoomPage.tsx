@@ -14,6 +14,7 @@ import { loadRoomSecrets, SecretCard, type RoomSecret } from './RoomSecrets';
 import { chooseRoom, DEFAULT_ROOM_ID, markSeen, presenceLabel, type IncomingChat, rememberedRoom, rememberRoom, RoomGroupSheet, RoomList, roomLabel, standsFor, type DirectChat, type RoomGroup } from './RoomGroups';
 import { memberLabel } from './EmployeeOwner';
 import { api } from '../api';
+import { sendWithRetry } from './room-send';
 import {
   carriesFiles, discardRoomFile, FilePreview, MAX_FILES_PER_MESSAGE, MessageFiles, PendingFiles, RoomFilesList, sizeLabel, uploadRoomFile,
   DEFAULT_MAX_BYTES, type FileRef, type PendingFile, type RoomFile,
@@ -930,11 +931,14 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     stick.current = true;
     const restore = () => { setDraft(body); setPendingFiles(held); setOutbox(null); };
     try {
-      const response = await fetch('/api/v1/room/messages', {
+      // A try that gets no answer is given up and made again; the same id means it lands once (room-send.ts).
+      const payload = JSON.stringify({ roomId, body, clientMessageId: id, followupTo: followupId, ...(sentFiles.length ? { attachments: sentFiles.map((file) => file.id) } : {}) });
+      const response = await sendWithRetry(async (signal) => fetch('/api/v1/room/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(await authHeaders()) },
-        body: JSON.stringify({ roomId, body, clientMessageId: id, followupTo: followupId, ...(sentFiles.length ? { attachments: sentFiles.map((file) => file.id) } : {}) }),
-      });
+        body: payload,
+        signal,
+      }));
       if (!response.ok) {
         restore();
         setNotice('这条消息没有发出去，草稿还在，可以再发一次。');
