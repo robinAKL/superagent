@@ -89,6 +89,7 @@ async function fixture(t, agent = 'codex', options = {}) {
       ...(options.onStatus ? { onStatus: options.onStatus } : {}),
       desktop: options.desktop ?? (async () => 'available'),
       openBrowser: (request) => { control.browserOpened.push(request); return control.browserResult ?? 'opened'; },
+      signInRequest: () => { const url = control.signInRequest ?? null; control.signInRequest = null; return url; },
       onBrowserSignIn: (result) => control.browserSignIns.push(result),
       onMcpLogin: (server) => control.mcpLogins.push(server),
       onClientSetup: (agent, action) => control.clientSetups.push([agent, action]),
@@ -178,6 +179,20 @@ test('a report that sends the person to the tray to sign in: Link opens the sign
   await link.runNext();
   assert.deepEqual(f.control.browserOpened, [{ url: 'https://github.com/login', again: false }]);
   assert.equal(f.requests.find(({ path }) => path.endsWith('/report')).body.body, `${report}\n\n${SIGN_IN_OPENED}`);
+});
+
+test('the employee asked for the sign-in window during the task: Link opens it when the task ends, once', async (t) => {
+  // T-33: the window the employee opened itself went when its client (Codex) ended, seconds after it appeared.
+  const report = 'T-33 没有做成：GitHub 要用 Google 账号登录，这一步只能由人来做。\n我已在这台电脑上打开了 GitHub 登录窗口。请在该窗口选择「Continue with Google」。';
+  const f = await fixture(t, 'codex', { launch: () => ({ completed: Promise.resolve({ result: report }), cancel() {} }) });
+  f.control.signInRequest = 'https://github.com/login';
+  f.wake(1, '你登录github');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  assert.deepEqual(f.control.browserOpened, [{ url: 'https://github.com/login' }]);
+  assert.deepEqual(f.control.browserSignIns, ['opened']);
+  assert.equal(f.requests.find(({ path }) => path.endsWith('/report')).body.body, report, 'the report already says the window is open');
 });
 
 test('the page opens the employees\' browser here for the person to sign in, and says when a task is using it', async (t) => {
