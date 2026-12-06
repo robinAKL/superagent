@@ -519,7 +519,10 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   const smallTalk = isGreeting(body.body) || smallTalkReply(body.body) !== null;
   // A message that @mentions an employee goes straight to that employee, who answers it themselves: Super Agent does
   // not answer in an employee's place. Super Agent reads only the messages that name nobody.
-  const think = aboutTask === null && !smallTalk && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId) && !names(body.body)
+  // It also reads a message that names an employee but may not be all theirs (see namesButMayBeShared): it tells
+  // whether to stay out, or to give each employee its own part.
+  const shared = !oneToOne && room.namesButMayBeShared(viewer, roomId, body.body);
+  const think = aboutTask === null && !smallTalk && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId) && (!names(body.body) || shared)
     // In a one-to-one chat every message is for its employee, as if it @mentioned it.
     && !room.isDirect(body.roomId);
 
@@ -565,11 +568,18 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   await flushRoom();
 
   // Reports and progress from a computer are posted under the employee's owner; they are the employee speaking.
-  const history: RoomBrainInput['history'] = room.eventsAfter(body.roomId, 0, viewer).filter((message) => message.id !== posted.message.id).slice(-12).map((message) => ({
-    from: message.authorUserId === 'super-agent' ? 'super-agent'
-      : message.kind === 'report' || message.clientMessageId.startsWith('worker-') || message.authorUserId !== viewer.userId ? 'employee' : 'user',
-    text: message.body.slice(0, 1500),
-  }));
+  // Which employee spoke is read from the task its message is on: Super Agent needs it to tell whose work a
+  // message goes on with ("这个视频" after one employee's report is that employee's).
+  const speaker = (message: { taskIds: string[] }): string | undefined => {
+    const task = message.taskIds.length ? room.listTasks(viewer, body.roomId).find((item) => item.id === message.taskIds.at(-1)) : undefined;
+    return task ? room.roster(viewer, roomId).find((employee) => employee.id === task.employeeId)?.name : undefined;
+  };
+  const history: RoomBrainInput['history'] = room.eventsAfter(body.roomId, 0, viewer).filter((message) => message.id !== posted.message.id).slice(-12).map((message) => {
+    const from = message.authorUserId === 'super-agent' ? 'super-agent' as const
+      : message.kind === 'report' || message.clientMessageId.startsWith('worker-') || message.authorUserId !== viewer.userId ? 'employee' as const : 'user' as const;
+    const name = from === 'employee' ? speaker(message) : undefined;
+    return { from, ...(name ? { name } : {}), text: message.body.slice(0, 1500) };
+  });
   const text = body.body;
   void (async () => {
     let understood: import('./brain.js').Understood | null = null;
@@ -588,6 +598,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
       const background = req.user ? await backgroundFor(req.user, roomId, roster, text) : [];
       const decision = await roomBrain!.understand({
         tenantId, body: text, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
+        named: room.namedIn(text, roomId),
       });
       if (decision && 'ask' in decision) {
         // Super Agent looks it up itself through the person's own connection, then answers in the room.
@@ -782,6 +793,8 @@ export const roomModule: FastifyPluginAsync = async (app) => {
         // A cancelled task stops on the employee's computer too: otherwise it runs on and what is sent next waits.
         const stopping = action === 'cancel' ? roomState.current.listTasks(viewer).find((task) => task.id === params.id) : undefined;
         const message = roomState.current[action](params.id, viewer, body.clientMessageId);
+        // A cancelled step takes with it what was waiting for its result.
+        if (action === 'cancel') roomState.current.startAfter(params.id);
         await flushRoom();
         if (stopping && stopping.status === 'cancelled') {
           await stopRoomRun(stopping).catch((error: unknown) => console.warn(`room cancel could not stop the run: ${error instanceof Error ? error.message : String(error)}`));

@@ -62,6 +62,7 @@ interface TaskContext {
   turn?: 'chat' | null;
   doneWhen?: string | null;
   notes?: string[] | null;
+  after?: string | null;
 }
 
 const KINDS = new Set<MessageKind>(['message', 'reply', 'report', 'review', 'cancel', 'hold', 'resume', 'contract', 'nudge']);
@@ -166,6 +167,7 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
         turn: task.turn ?? null,
         doneWhen: task.doneWhen ?? null,
         notes: task.notes?.length ? task.notes : null,
+        after: task.after ?? null,
       } satisfies TaskContext),
     ]);
   }
@@ -270,6 +272,7 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
         ...(context.turn === 'chat' ? { turn: 'chat' as const } : {}),
         ...(typeof context.doneWhen === 'string' && context.doneWhen ? { doneWhen: context.doneWhen } : {}),
         ...(Array.isArray(context.notes) && context.notes.length ? { notes: context.notes.filter((note): note is string => typeof note === 'string') } : {}),
+        ...(typeof context.after === 'string' && context.after ? { after: context.after } : {}),
       };
     }),
     members: [...byRoom.entries()].map(([roomId, userIds]) => ({ roomId, userIds })),

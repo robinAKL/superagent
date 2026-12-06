@@ -168,7 +168,8 @@ const approvalDeps: ApprovalDeps = {
  * bindings and none of them clearly the one, nothing is chosen (the room says to fix the binding).
  */
 export async function resolveRoomDispatch(task: RoomTask, projectScopes: readonly string[] | null) {
-  if (task.approval !== 'none' || !['assigned', 'waiting'].includes(task.status) || task.hold) return;
+  // A task that comes after another in the same request is not sent until that one is finished.
+  if (task.approval !== 'none' || !['assigned', 'waiting'].includes(task.status) || task.hold || roomState.current.waitsFor(task)) return;
   const workerList = await workersState.registry.list(task.tenantId);
   const now = workersState.now();
   const targets = workerList.flatMap(worker => {
@@ -1021,7 +1022,12 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
       const reason = (error as Error).message;
       return reply.code(reason === 'task_not_found' ? 404 : 409).send({ error: reason });
     }
+    // What was waiting for this task's result starts now, each on its own employee's computer.
+    const next = action === 'report' ? roomState.current.startAfter(id) : [];
     await flushRoom();
+    for (const employeeId of new Set(next.map((task) => task.employeeId))) {
+      if (employeeId) await dispatchWaitingRoomTasks(worker.tenantId, employeeId).catch((error: unknown) => req.log.warn({ err: error }, 'room next step was not sent'));
+    }
     return message;
   });
 
