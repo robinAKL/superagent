@@ -93,6 +93,8 @@ it('assigns once to the bound device while offline and accepts only its report',
     // This is about dispatch, not the background browser: the task's words reach the agent unchanged.
     process.env.SUPERAGENT_BROWSER_DISABLED = '1';
     process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1';
+    // The fake client here answers one message and exits: Link starts it per message, not kept for the conversation.
+    process.env.SUPERAGENT_LIVE_DISABLED = '1';
     const link = new WorkerLink({
       endpoint: 'http://127.0.0.1', stateFile,
       projects: { [projectId]: { directory, executable, agent: 'codex' } },
@@ -108,6 +110,7 @@ it('assigns once to the bound device while offline and accepts only its report',
   } finally {
     delete process.env.SUPERAGENT_BROWSER_DISABLED;
     delete process.env.SUPERAGENT_ROOM_DOCS_DISABLED;
+    delete process.env.SUPERAGENT_LIVE_DISABLED;
     await app.close();
     await rm(directory, { recursive: true, force: true });
   }

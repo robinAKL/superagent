@@ -25,8 +25,42 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
 
-// A client started once per message (Codex): it reads the whole prompt, answers and exits.
+// Codex through its App Server, as Link keeps it for a conversation: one thread, a turn for each message.
+const codexServer = `
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const argv = process.argv.slice(2);
+const send = (message) => console.log(JSON.stringify(message));
+let thread = null;
+let turns = 0;
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') send({ id, result: {} });
+  if (method === 'thread/start') { thread = 'thread-' + process.pid; appendFileSync('agent-arguments.log', JSON.stringify({ argv, opened: params, pid: process.pid }) + '\\n'); send({ id, result: { thread: { id: thread } } }); }
+  if (method === 'thread/resume') {
+    if (params.threadId === 'gone') { send({ id, error: { code: -32600, message: 'thread not found: gone' } }); continue; }
+    thread = params.threadId;
+    appendFileSync('agent-arguments.log', JSON.stringify({ argv, resumed: params, pid: process.pid }) + '\\n');
+    send({ id, result: { thread: { id: thread } } });
+  }
+  if (method === 'turn/start') {
+    turns += 1;
+    const text = params.input[0].text;
+    appendFileSync('agent-arguments.log', JSON.stringify({ argv, text, pid: process.pid, turns }) + '\\n');
+    const turn = 'turn-' + turns;
+    send({ id, result: { turn: { id: turn } } });
+    send({ method: 'turn/started', params: { threadId: thread, turn: { id: turn } } });
+    if (text.includes('hang')) continue;
+    send({ method: 'item/completed', params: { threadId: thread, turnId: turn, item: { type: 'agentMessage', text: 'Result: ' + text + ' #' + turns } } });
+    send({ method: 'turn/completed', params: { threadId: thread, turn: { id: turn, status: 'completed' } } });
+  }
+}
+`;
+
+// A client started once per message: it reads the whole prompt, answers and exits. As Codex, it is an older one
+// that has no App Server.
 const oneShotAgent = `
+if (process.argv[2] === 'app-server') { console.error('error: unrecognized subcommand app-server'); process.exit(2); }
 import { appendFileSync } from 'node:fs';
 let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
@@ -38,20 +72,21 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
 process.env.SUPERAGENT_BROWSER_DISABLED = '1';
 process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1';
 
-async function fixture(t, agent) {
+async function fixture(t, agent, script = agent === 'claude-code' ? liveAgent : agent === 'codex' ? codexServer : oneShotAgent) {
   const directory = await mkdtemp(join(tmpdir(), 'superagent-live-'));
   const executable = join(directory, 'fake.mjs');
-  await writeFile(executable, agent === 'claude-code' ? liveAgent : oneShotAgent);
+  await writeFile(executable, script);
   const stateFile = join(directory, 'state.json');
   const events = [];
   const reports = [];
   const fetcher = async (url, init) => {
     const body = JSON.parse(init.body);
     if (url.pathname.endsWith('/poll')) return Response.json({ events: events.filter((event) => event.seq > body.since) });
-    if (url.pathname.endsWith('/permissions')) return Response.json({ policies: {} });
+    if (url.pathname.endsWith('/permissions')) return Response.json({ policies: control.policies });
     if (url.pathname.endsWith('/report')) reports.push(body.body);
     return Response.json({});
   };
+  const control = { policies: {} };
   const link = new WorkerLink({ endpoint: 'http://127.0.0.1', stateFile, projects: { p1: { directory, executable, agent } } }, 'test-token', {
     fetcher, desktop: async () => 'available', discover: async () => null,
   });
@@ -64,7 +99,7 @@ async function fixture(t, agent) {
   });
   let seq = 0;
   return {
-    link, reports, events,
+    link, reports, events, control,
     say: async (id, text, chat) => {
       events.push({ seq: ++seq, kind: 'wake', payload: { roomTaskId: id, projectId: 'p1', prompt: text, ...(chat ? { chat } : {}) } });
       await link.poll(undefined, 0);
@@ -178,20 +213,64 @@ async function fixtureFrom(t, f, state) {
   };
 }
 
-test('a client started per message goes on with its conversation’s session too (Codex)', async (t) => {
+test('Codex stays running for a conversation through its App Server, under the employee’s authorisation', async (t) => {
   const f = await fixture(t, 'codex');
   await f.say('task1', 'first', 'room-7');
   await f.link.runNext();
   await f.say('task2', 'second', 'room-7');
   await f.link.runNext();
+  assert.deepEqual(f.reports, ['Result: first #1', 'Result: second #2']);
+  const [opened, one, two] = await f.runs();
+  assert.equal(opened.argv[0], 'app-server');
+  assert.deepEqual({ approvalPolicy: opened.opened.approvalPolicy, sandbox: opened.opened.sandbox }, { approvalPolicy: 'never', sandbox: 'workspace-write' });
+  assert.equal(two.pid, one.pid, 'one Codex for the conversation, not one per message');
+  assert.equal((await f.state()).chats['p1|room-7'].session, 'thread-' + one.pid);
+
+  // Another conversation is another thread; coming back resumes the first.
+  await f.say('task3', 'elsewhere', 'room-9');
+  await f.link.runNext();
+  // The authorisation changed since: the client is started again under the new one.
+  f.control.policies = { p1: { mode: 'full' } };
+  await f.say('task4', 'back', 'room-7');
+  await f.link.runNext();
+  const runs = await f.runs();
+  const resumed = runs.find((run) => run.resumed);
+  assert.equal(resumed.resumed.threadId, 'thread-' + one.pid);
+  assert.equal(resumed.resumed.sandbox, 'danger-full-access');
+  assert.deepEqual(f.reports.slice(2), ['Result: elsewhere #1', 'Result: back #1']);
+});
+
+test('stopping a Codex task stops it; the conversation resumes with the next message', async (t) => {
+  const f = await fixture(t, 'codex');
+  await f.say('task1', 'hang', 'room-7');
+  const running = f.link.runNext();
+  for (let i = 0; i < 100 && !(await f.runs().catch(() => [])).some((run) => run.text === 'hang'); i += 1) await delay(50);
+  await f.cancel('task1');
+  await running;
+  await f.say('task2', 'second', 'room-7');
+  await f.link.runNext();
+  const runs = await f.runs();
+  assert.equal(runs.find((run) => run.resumed).resumed.threadId, 'thread-' + runs[0].pid);
+  assert.deepEqual(f.reports, ['Result: second #1']);
+});
+
+test('a Codex with no App Server is started once per message, and still goes on with its conversation’s session', async (t) => {
+  const f = await fixture(t, 'codex', oneShotAgent);
+  await f.say('task1', 'first', 'room-7');
+  await f.link.runNext(); // the App Server does not start: the task is queued once more
+  await f.link.runNext();
+  await f.say('task2', 'second', 'room-7');
+  await f.link.runNext(); // not tried again
   await f.say('task3', 'elsewhere', 'room-9');
   await f.link.runNext();
   // From a server that does not name the conversation, each task keeps to itself as before.
   await f.say('task4', 'unnamed');
   await f.link.runNext();
   const [one, two, three, four] = await f.runs();
+  assert.equal(one.argv[0], 'exec');
   assert.ok(!one.argv.includes('resume'));
   assert.equal(two.argv[two.argv.indexOf('resume') + 1], 'thread-' + one.pid);
   assert.ok(!three.argv.includes('resume'));
   assert.ok(!four.argv.includes('resume'));
+  assert.equal(f.reports.length, 4);
 });
