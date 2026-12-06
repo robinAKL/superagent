@@ -234,8 +234,7 @@ export async function dispatchWaitingRoomTasks(tenantId: string, employeeId: str
     if (await workersState.registry.appendEvent(task.tenantId, target.workerId, 'wake', {
       roomTaskId: roomRunId(task.id, sendNumber(task)), projectId: target.projectId, prompt: roomState.current.dispatchPrompt(task), attempt: sendNumber(task),
       ...groupOf(task),
-    ...saidOf(task),
-      ...saidOf(task),
+      ...saidOf(task, sendNumber(task)),
     }, 'super-agent', workersState.now(), task.id)) sent++;
   }
   return sent;
@@ -256,9 +255,11 @@ function groupOf(task: RoomTask): { room?: { id: string; name: string; folder: s
 /**
  * Who said it, where, and in what words. An employee that is in the middle of a task and waiting for this same person
  * (to confirm on their phone, to scan a code) is given what they say next in that conversation at once, instead of
- * finding it as another task after the wait has run out.
+ * finding it as another task after the wait has run out. A task sent again is not something newly said: it carries
+ * none, so it always runs as the task it is.
  */
-function saidOf(task: RoomTask): { said: { roomId: string; userId: string; text: string } } {
+function saidOf(task: RoomTask, attempt: number): { said?: { roomId: string; userId: string; text: string } } {
+  if (attempt > 0) return {};
   return { said: { roomId: task.roomId, userId: task.createdByUserId, text: task.title.slice(0, 2_000) } };
 }
 
@@ -272,7 +273,7 @@ export async function queueRoomDispatch(task: RoomTask, target: { workerId: stri
     prompt: roomState.current.dispatchPrompt(task),
     attempt,
     ...groupOf(task),
-    ...saidOf(task),
+    ...saidOf(task, attempt),
   }, 'super-agent', workersState.now(), task.id);
 }
 
