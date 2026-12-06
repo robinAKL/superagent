@@ -56,6 +56,9 @@ it('the employee opens a task itself when the conversation turns out to be work'
   assert.equal(opened.doneWhen, '表格发到群里，含每天的数字');
   assert.deepEqual(s.room.boardTasks(owner).map((task) => task.id), [turn.id]);
   assert.throws(() => s.room.openTask(turn.id, 'other', { title: 'x' }, () => true), /task_not_found/);
+  // Letters stay as written; only runs of white space are folded (a title in English keeps its "s").
+  const english = s.room.openTask(s.post('@运营员工 what about the sales numbers?').task!.id, 't', { title: 'Export  last   week sales' }, () => true);
+  assert.equal(english.title, 'Export last week sales');
 });
 
 it('what Super Agent assigns carries its done-when; what it only passes on is a turn', () => {

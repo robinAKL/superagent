@@ -7,6 +7,7 @@ import { PermissionMode, ToolRules } from './PermissionMode';
 import { AccountConnections, employeeAccountsTitle } from './AccountConnections';
 import { EmployeeSchedule } from './CalendarPage';
 import { EmployeeOwner } from './EmployeeOwner';
+import { EmployeeRename } from './EmployeeRename';
 
 interface CatalogTool {
   toolId: string;
@@ -21,7 +22,7 @@ export interface RegistryEmployee extends WallEmployee {
 
 const TEXT = {
   en: {
-    title: 'Manage {name}', close: 'Close', duty: 'Responsibilities', owner: 'Owner',
+    title: 'Manage {name}', close: 'Close', name: 'Name', duty: 'Responsibilities', owner: 'Owner',
     ownerUnknown: 'Not set', ownerYou: 'You', ownerOther: 'Another member', computer: 'Computer', permissions: 'Authorisation', computerNone: 'Not bound', bindComputer: 'Bind a computer', downloadLink: 'Download Link for Windows', manageComputer: 'Change', prompt: 'Prompt version', promptValue: 'v{n}',
     promptEdit: 'New prompt text', promptSave: 'Save as new version', promptHint: 'Saving creates a new version. Running work keeps the snapshot it already claimed.',
     tools: 'Tool authorizations', toolsEmpty: 'No tools installed on this employee yet.',
@@ -29,7 +30,7 @@ const TEXT = {
     saving: 'Saving…', saved: 'Saved.', error: 'The request did not complete. Try again.',
   },
   zh: {
-    title: '管理 {name}', close: '关闭', duty: '职责', owner: '负责人',
+    title: '管理 {name}', close: '关闭', name: '名字', duty: '职责', owner: '负责人',
     ownerUnknown: '未设置', ownerYou: '你', ownerOther: '其他成员', computer: '电脑', permissions: '授权', computerNone: '未绑定', bindComputer: '绑定电脑', downloadLink: '下载 Link（Windows）', manageComputer: '更改', prompt: '提示词版本', promptValue: 'v{n}',
     promptEdit: '新的提示词', promptSave: '保存为新版本', promptHint: '保存会新增一个版本。正在跑的任务继续用它领取时的快照。',
     tools: '工具授权', toolsEmpty: '这名员工还没有安装工具。',
@@ -105,6 +106,7 @@ export function EmployeeManage({ employee, lang, onClose, onChanged }: {
     {error ? <p className="warn" role="alert">{error}</p> : null}
     {notice ? <p role="status">{notice}</p> : null}
     <dl className="emp-drawer-facts">
+      <div><dt>{t('name')}</dt><dd><span data-employee-name>{employee.name}</span> <EmployeeRename employeeId={employee.id} name={employee.name} lang={lang} onRenamed={onChanged} /></dd></div>
       <div><dt>{t('duty')}</dt><dd>{employee.duty}</dd></div>
       <div><dt>{t('owner')}</dt><dd>
         <EmployeeOwner employeeId={employee.id} owner={employee.owner ?? null} ownerLabel={ownerLabel} lang={lang} onChanged={onChanged} /></dd></div>

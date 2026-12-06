@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { useT, type Dict } from '../i18n';
 import { WorkspaceFolders } from './WorkspaceFolders';
+import { agentLabel } from './link-devices';
 
 /**
  * A digital employee is born on a computer: whoever installed Link there and signed in creates one (a name and what it
@@ -10,20 +11,20 @@ import { WorkspaceFolders } from './WorkspaceFolders';
  */
 const TEXT = {
   en: {
-    title: 'Create your digital employee', lead: 'It works on this computer, in the folder you chose in Link, and you are responsible for it.',
+    title: 'Create your digital employee', lead: 'It works on this computer with the client you pick (Codex, Claude Code, …), in that client\u2019s own workspace, and you are responsible for it. Each client can have its own employee.',
     waiting: 'Waiting for Link: in the Link tray, choose Set up local agent and pick a project folder. This form opens once Link reports the folder.',
     name: 'Name', namePh: 'e.g. Web developer', duty: 'What it does', dutyPh: 'e.g. Maintains the company website: pages, styles, release checks.',
-    folder: 'Project folder', create: 'Create', creating: 'Creating…',
+    folder: 'Client and workspace', create: 'Create', creating: 'Creating…',
     created: '@{name} is ready. Mention it in the Command room to hand it work.', goRoom: 'Open the Command room', another: 'Create another',
     taken: 'There is already a digital employee with this name. Choose another.', tooMany: 'You already have the most digital employees allowed.',
     invalid: 'Give it a name (no @) and say what it does.', failed: 'Could not create it. Try again.', mine: 'Working on this computer',
     noBinding: 'Created, but it could not be bound to this computer: {error}.',
   },
   zh: {
-    title: '创建你的数字员工', lead: '它在这台电脑上、你在 Link 里选的项目文件夹里干活，由你负责。',
+    title: '创建你的数字员工', lead: '它在这台电脑上，用你选的客户端（Codex、Claude Code 等）在该客户端自己的工作区里干活，由你负责。每个客户端可以有自己的数字员工。',
     waiting: '等待 Link：在 Link 托盘菜单选择「配置本地 Agent」并选好项目文件夹，Link 报上文件夹后这里就能创建。',
     name: '名字', namePh: '例如：官网开发', duty: '它做什么', dutyPh: '例如：维护公司官网的页面和样式，上线前做检查。',
-    folder: '项目文件夹', create: '创建', creating: '创建中…',
+    folder: '客户端和工作区', create: '创建', creating: '创建中…',
     created: '@{name} 已就绪。在指挥室 @ 它就能交办工作。', goRoom: '打开指挥室', another: '再创建一个',
     taken: '公司里已经有同名的数字员工，换一个名字。', tooMany: '你的数字员工已经达到上限。',
     invalid: '请填写名字（不能带 @）和它做什么。', failed: '没有创建成功，请重试。', mine: '在这台电脑上工作',
@@ -36,12 +37,18 @@ interface Device {
   name: string;
   revokedAt: number | null;
   capabilities?: {
-    projects?: Array<{ id: string; name: string; directory?: string }>; roomAssignments?: Array<{ employeeId: string; projectId: string }>;
+    projects?: Array<{ id: string; name: string; directory?: string; agent?: string }>; roomAssignments?: Array<{ employeeId: string; projectId: string }>;
     workspaceRoot?: string; groupFolders?: Array<{ roomId: string; directory: string }>;
   };
 }
 
 const POLL_MS = 5_000;
+
+/** "Codex · C:\\Users\\me\\SuperAgent\\workspaces\\codex": which client does the work, and where. */
+export function clientAndFolder(project: { name: string; directory?: string; agent?: string }): string {
+  const folder = project.directory ?? project.name;
+  return project.agent ? agentLabel(project.agent) + ' · ' + folder : folder;
+}
 
 export function OwnEmployeeForm({ workerId }: { workerId: string }) {
   const t = useT(TEXT);
@@ -124,9 +131,9 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
           {projects.length > 1 ? (
             <label className="field"><span>{t('folder')}</span>
               <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-                {projects.map((project) => <option key={project.id} value={project.id}>{project.directory ?? project.name}</option>)}
+                {projects.map((project) => <option key={project.id} value={project.id}>{clientAndFolder(project)}</option>)}
               </select></label>
-          ) : <p className="helper">{t('folder')}：{projects[0]!.directory ?? projects[0]!.name}</p>}
+          ) : <p className="helper">{t('folder')}：{clientAndFolder(projects[0]!)}</p>}
           {error ? <p className="warn" role="alert">{error}</p> : null}
           <button className="btn primary" disabled={busy}>{busy ? t('creating') : t('create')}</button>
         </form>

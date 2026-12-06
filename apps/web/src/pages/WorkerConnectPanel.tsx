@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { LocalClients, type ClientUsers } from './LocalClients';
 import { LinkRunLog } from './LinkRunLog';
 import { api } from '../api';
-import { useT, type Dict } from '../i18n';
+import { useLang, useT, type Dict, type Lang } from '../i18n';
+import { EmployeeRename } from './EmployeeRename';
 import { WorkspaceFolders } from './WorkspaceFolders';
 import { agentLabel, allowsBinding, LINK_INSTALLER_URL, projectFolder, useLinkDevices, type LinkBinding, type LinkDevice } from './link-devices';
 
@@ -22,7 +23,7 @@ const TEXT = {
     agents: 'Detected agents',
     registered: 'Online', live: 'Running a task', offline: 'Offline', waiting_auth: 'Sign in on computer',
     loading: 'Checking connected computers…', noProjects: 'On this computer, open the Link tray and choose Set up local agent. Pick any supported client (Claude Code, Codex, Cursor CLI, GitHub Copilot CLI, Gemini CLI, Qwen Code); if it is missing, Link installs it and opens sign-in.',
-    project: 'Local project', employee: 'Digital employee', choose: 'Select…', bind: 'Bind employee', unbind: 'Remove binding',
+    project: 'Client and workspace', employee: 'Digital employee', choose: 'Select…', bind: 'Bind employee', unbind: 'Remove binding',
     bound: 'Bound', unbound: 'No employee bound',
     usingTitle: 'Who works on this computer', inUse: 'In use', runsWith: 'Runs tasks with {agent} in {folder}', folderHint: 'Folders are chosen and changed in Link on that computer (tray → Local clients). The path shown here cannot be edited from the web.', advanced: 'Device permissions', projectUnavailable: 'Project unavailable',
     employeeUnavailable: 'Employee removed', alreadyBound: 'This employee already has a binding. Remove it before choosing another project.',
@@ -49,7 +50,7 @@ const TEXT = {
     agents: '已识别的 agent',
     registered: '在线', live: '正在执行任务', offline: '离线', waiting_auth: '等待本地登录',
     loading: '正在检查已连接的电脑…', noProjects: '在这台电脑上打开 Link 托盘，选择「配置本地 Agent」。可以选任一支持的客户端（Claude Code、Codex、Cursor CLI、GitHub Copilot CLI、Gemini CLI、Qwen Code）；没装的话 Link 会自动安装并打开登录。',
-    project: '本地项目', employee: '数字员工', choose: '请选择…', bind: '绑定员工', unbind: '移除绑定',
+    project: '客户端和工作区', employee: '数字员工', choose: '请选择…', bind: '绑定员工', unbind: '移除绑定',
     bound: '已绑定', unbound: '未绑定员工',
     usingTitle: '谁在这台电脑上干活', inUse: '使用中', runsWith: '用 {agent} 在 {folder} 里执行任务', folderHint: '文件夹在那台电脑的 Link 里选择和更换（托盘 → 本地客户端）。这里显示的路径不能在网页上修改。', advanced: '设备权限', projectUnavailable: '项目不可用',
     employeeUnavailable: '员工已移除', alreadyBound: '这名员工已有绑定。请先移除旧绑定，再选择其他项目。',
@@ -79,13 +80,25 @@ export function WorkerConnectPanel() {
   const query = typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.hash.split('?')[1]);
   const requestedEmployee = query.get('employee') ?? '';
   const focused = query.has('link');
+  const [lang] = useLang();
+  // Managers read the employee registry; a member reads the employees they can see in the room (their own included).
+  const loadEmployees = useCallback(async (signal?: AbortSignal) => {
+    let list: EmployeeChoice[] = [];
+    try {
+      const registry = await api<EmployeeChoice[]>('/api/v1/employees/', { signal });
+      if (registry.status === 200 && Array.isArray(registry.body)) list = registry.body;
+      else {
+        const roster = await api<{ employees?: EmployeeChoice[] }>('/api/v1/room/roster', { signal });
+        if (roster.status === 200 && Array.isArray(roster.body.employees)) list = roster.body.employees.map(({ id, name }) => ({ id, name }));
+      }
+    } catch { /* an empty list: bindings then show without names */ }
+    if (!signal?.aborted) setEmployees(list);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
-    void api<EmployeeChoice[]>('/api/v1/employees/', { signal: controller.signal }).then(response => {
-      if (!controller.signal.aborted) setEmployees(response.status === 200 && Array.isArray(response.body) ? response.body : []);
-    }).catch(() => { if (!controller.signal.aborted) setEmployees([]); });
+    void loadEmployees(controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [loadEmployees]);
   useEffect(() => {
     if (focused) panel.current?.scrollIntoView({ block: 'start' });
   }, [focused, requestedEmployee]);
@@ -166,7 +179,7 @@ export function WorkerConnectPanel() {
           {w.kind === 'link' && w.status !== 'revoked' ? <LocalClients device={w} users={clientUsers(w, employees ?? [])} onChanged={() => void load()} /> : null}
           {w.status !== 'revoked' ? <>
             <DeviceBindings key={requestedEmployee} worker={w} employees={employees ?? []} employeesLoaded={employees !== null} boundEmployees={boundEmployees}
-              defaultEmployee={requestedEmployee} busy={busy} t={t} onSave={saveBinding} />
+              defaultEmployee={requestedEmployee} busy={busy} t={t} onSave={saveBinding} lang={lang} onRenamed={() => void loadEmployees()} />
             <details className="link-device-permissions">
               <summary>{t('advanced')}</summary>
               <LimitForm worker={w} t={t} onSave={saveLimits} onRevoke={revoke} />
@@ -185,9 +198,10 @@ export function DeviceBindingsForTest(props: Omit<Parameters<typeof DeviceBindin
   return <DeviceBindings {...props} t={t} />;
 }
 
-function DeviceBindings({ worker, employees, employeesLoaded, boundEmployees, defaultEmployee, busy, t, onSave }: {
+function DeviceBindings({ worker, employees, employeesLoaded, boundEmployees, defaultEmployee, busy, t, onSave, lang = 'zh', onRenamed }: {
   worker: LinkDevice; employees: EmployeeChoice[]; employeesLoaded: boolean; boundEmployees: Set<string>; defaultEmployee: string; busy: boolean; t: T;
   onSave: (id: string, binding: LinkBinding, remove?: boolean) => Promise<void>;
+  lang?: Lang; onRenamed?: () => void;
 }) {
   const [chosenProject, setProject] = useState('');
   const [chosenEmployee, setEmployee] = useState(defaultEmployee);
@@ -207,7 +221,10 @@ function DeviceBindings({ worker, employees, employeesLoaded, boundEmployees, de
         <div><strong>{employee?.name ?? (employeesLoaded ? t('employeeUnavailable') : t('loadingName'))}</strong>
           {project ? <> <span className="tag is-good">{t('inUse')}</span></> : null}
           <small>{project ? fill(t('runsWith'), { agent: <b>{agentLabel(project.agent)}</b>, folder: <b className="link-folder-path">{projectFolder(project)}</b> }) : t('projectUnavailable')}</small></div>
-        <button className="btn" type="button" disabled={busy} onClick={() => void onSave(worker.id, binding, true)}>{t('unbind')}</button>
+        <div className="link-device-binding-actions">
+          {employee && onRenamed ? <EmployeeRename employeeId={employee.id} name={employee.name} lang={lang} onRenamed={onRenamed} /> : null}
+          <button className="btn" type="button" disabled={busy} onClick={() => void onSave(worker.id, binding, true)}>{t('unbind')}</button>
+        </div>
       </li>;
     })}</ul> : <p className="helper">{t('unbound')}</p>}
     {projects.length ? <p className="helper link-folder-hint">{t('folderHint')}</p> : null}
@@ -219,7 +236,7 @@ function DeviceBindings({ worker, employees, employeesLoaded, boundEmployees, de
     }}>
       <label className="field"><span>{t('project')}</span><select value={projectId} onChange={e => setProject(e.target.value)} disabled={busy}>
         <option value="">{t('choose')}</option>
-        {projects.map(project => <option key={project.id} value={project.id}>{projectFolder(project)} · {agentLabel(project.agent)}</option>)}
+        {projects.map(project => <option key={project.id} value={project.id}>{agentLabel(project.agent)} · {projectFolder(project)}</option>)}
       </select></label>
       <label className="field"><span>{t('employee')}</span><select value={employeeId} onChange={e => setEmployee(e.target.value)} disabled={busy}>
         <option value="">{t('choose')}</option>

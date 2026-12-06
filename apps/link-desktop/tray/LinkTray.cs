@@ -1137,7 +1137,7 @@ namespace SuperAgentLinkTray
                     form.TopMost = true;
                     // The default WinForms font has no Chinese glyphs; Windows then mixes fallback fonts per character.
                     form.Font = new Font("Microsoft YaHei UI", 9F);
-                    intro.Text = "Super Agent 通过这台电脑上的客户端干活，选任一个即可，也可以连接多个。安装并登录后，会自动连到默认工作区（用户文件夹\\SuperAgent\\workspace），各群的文件夹在旁边的 groups 里。";
+                    intro.Text = "Super Agent 通过这台电脑上的客户端干活，选任一个即可，也可以连接多个。安装并登录后，每个客户端会自动连到它自己的默认工作区（用户文件夹\\SuperAgent\\workspaces\\客户端名），各自绑定自己的数字员工），各群的文件夹在旁边的 groups 里。";
                     intro.SetBounds(12, 10, 496, 62);
                     rows.SetBounds(12, 76, 496, 318);
                     rows.AutoScroll = true;
@@ -1170,7 +1170,7 @@ namespace SuperAgentLinkTray
                             // Its first folder is the default workspace, without asking; "更换" and "添加另一个文件夹" let the
                             // person pick one.
                             var first = replaceProjectId == null && !ConfiguredAgents().ContainsKey(id);
-                            var defaultFolder = first ? DefaultWorkspaceFolder() : null;
+                            var defaultFolder = first ? DefaultWorkspaceFolder(id) : null;
                             if (ConnectFolder(choice, replaceProjectId, defaultFolder))
                             {
                                 changed = true;
@@ -1261,12 +1261,12 @@ namespace SuperAgentLinkTray
                             {
                                 var agent = choice["agent"] as string;
                                 if (!"ready".Equals(choice["state"]) || connectedNow.ContainsKey(agent)) continue;
-                                try { if (ConnectFolder(choice, null, DefaultWorkspaceFolder())) { changed = true; linked.Add(AgentLabel(agent)); } }
+                                try { if (ConnectFolder(choice, null, DefaultWorkspaceFolder(agent))) { changed = true; linked.Add(AgentLabel(agent)); } }
                                 catch (Exception ex) { Log("Could not connect " + agent + " to the default workspace: " + ex.Message); }
                             }
                             if (linked.Count > 0)
                             {
-                                status.Text = string.Join("、", linked.ToArray()) + " 已连接到默认工作区：" + DefaultWorkspaceFolder();
+                                status.Text = string.Join("、", linked.ToArray()) + " 已各自连接到自己的默认工作区：" + DefaultWorkspaceFolder(null);
                                 await render();
                             }
                             if (autoAgent == null) return;
@@ -1404,10 +1404,12 @@ namespace SuperAgentLinkTray
         }
 
         /**
-         * The employees' default workspace: "workspace" under Link's workspace root (the configured one, else SuperAgent in
+         * Each client's own default workspace: "workspaces/<client>" under Link's workspace root, so the employee on Codex
+         * and the one on Claude Code do not work in each other's files. Without a client it is the folder that holds them.
+         * The root is the configured one, else SuperAgent in
          * the person's home folder). Groups' folders sit beside it, under "groups".
          */
-        private string DefaultWorkspaceFolder()
+        private string DefaultWorkspaceFolder(string agent)
         {
             string root = null;
             try
@@ -1422,7 +1424,7 @@ namespace SuperAgentLinkTray
             }
             catch (Exception ex) { Log("Could not read the workspace root: " + ex.Message); }
             if (root == null) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "SuperAgent");
-            return Path.Combine(root, "workspace");
+            return string.IsNullOrEmpty(agent) ? Path.Combine(root, "workspaces") : Path.Combine(root, "workspaces", agent);
         }
 
         private static bool IsUserProfileRoot(string path)

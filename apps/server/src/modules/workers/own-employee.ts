@@ -8,4 +8,8 @@ import type { UserContext } from '@superagent/shared';
 export interface OwnEmployeeInput { name: unknown; duty: unknown }
 export interface OwnEmployee { employeeId: string; name: string; duty: string }
 
-export const ownEmployees: { create: ((user: UserContext, input: OwnEmployeeInput) => Promise<OwnEmployee>) | null } = { create: null };
+export const ownEmployees: {
+  create: ((user: UserContext, input: OwnEmployeeInput) => Promise<OwnEmployee>) | null;
+  /** The member who answers for an employee, or a manager, gives it another name. */
+  rename: ((user: UserContext, employeeId: string, name: unknown) => Promise<{ employeeId: string; name: string }>) | null;
+} = { create: null, rename: null };

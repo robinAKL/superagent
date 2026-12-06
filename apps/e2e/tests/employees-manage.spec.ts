@@ -32,9 +32,24 @@ test('the card wall manage button opens a drawer that pauses on the employees AP
   await expect(drawer.getByText('核对信用额度')).toBeVisible();
   await expect(drawer.getByText('v1')).toBeVisible();
   await expect(drawer.getByRole('link', { name: '打开员工工具' })).toHaveAttribute('href', `#tools?employee=${employee.id}`);
+  // Renaming: the drawer and the card show the new name; a name another employee has is refused.
+  const taken = await request.post('/api/v1/employees/', { headers: owner, data: { name: '已有的名字', duty: '占着名字', prompt: '占名字', source: 'manual' } });
+  expect(taken.ok()).toBeTruthy();
+  await drawer.getByRole('button', { name: '改名' }).click();
+  const renameForm = page.locator(`[data-rename-form="${employee.id}"]`);
+  await renameForm.locator('input').fill('已有的名字');
+  await renameForm.getByRole('button', { name: '保存' }).click();
+  await expect(renameForm.getByRole('alert')).toContainText('已经有同名的数字员工');
+  await renameForm.locator('input').fill('订单复核员');
+  await renameForm.getByRole('button', { name: '保存' }).click();
+  const renamed = page.getByRole('dialog', { name: '管理 订单复核员' });
+  await expect(renamed).toBeVisible();
+  await expect(page.locator('.emp-card').filter({ hasText: '订单复核员' })).toHaveCount(1);
+  const roster = await (await request.get('/api/v1/room/roster', { headers: owner })).json() as { employees: Array<{ id: string; name: string }> };
+  expect(roster.employees.find((item) => item.id === employee.id)?.name).toBe('订单复核员');
   const paused = page.waitForResponse(r => r.url().includes(`/api/v1/employees/${employee.id}/pause`) && r.request().method() === 'POST');
-  await drawer.getByRole('button', { name: '暂停' }).click();
+  await renamed.getByRole('button', { name: '暂停' }).click();
   expect((await paused).ok()).toBeTruthy();
-  await drawer.getByRole('link', { name: '打开员工工具' }).click();
+  await renamed.getByRole('link', { name: '打开员工工具' }).click();
   await expect(page).toHaveURL(new RegExp(`#tools\\?employee=${employee.id}`));
 });

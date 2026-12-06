@@ -120,3 +120,9 @@
 
 /* A folder path from Link can be long (C:\Users\...\project): wrap it instead of widening the card. */
 .link-folder-path { overflow-wrap: anywhere; font-family: var(--font-mono, ui-monospace, monospace); font-weight: 500; }
+
+/* Rename and unbind sit together at the end of a binding row; the rename form takes a row of its own when open. */
+.link-device-binding-actions { display: flex; gap: var(--space-xs); align-items: flex-start; flex-wrap: wrap; justify-content: flex-end; }
+.employee-rename { display: flex; gap: var(--space-xs); align-items: center; flex-wrap: wrap; }
+.employee-rename input { min-width: 0; flex: 1 1 160px; }
+.employee-rename .helper, .employee-rename .warn { flex-basis: 100%; margin: 0; }
