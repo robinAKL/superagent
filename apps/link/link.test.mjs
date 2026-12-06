@@ -842,6 +842,9 @@ test('a page waiting for the person\'s phone is waited on, not closed; what to d
   // Arguments as a JSON string, or not given at all: still said.
   assert.equal(personWaitMessage({ item: { type: 'mcp_tool_call', tool: 'browser_wait_for_person', arguments: '{"message":"扫码"}' } }), '需要你本人操作：扫码');
   assert.equal(personWaitMessage({ item: { type: 'mcp_tool_call', tool: 'browser_wait_for_person' } }), PERSON_WAIT_DEFAULT);
+  // Line breaks become spaces; the words themselves are left alone (the letter s was once eaten here).
+  assert.equal(personWaitMessage({ item: { type: 'mcp_tool_call', tool: 'browser_wait_for_person', arguments: { message: 'Approve the sign-in request\n  in GitHub Mobile: enter 42' } } }),
+    '需要你本人操作：Approve the sign-in request in GitHub Mobile: enter 42');
   // Any other tool call says nothing.
   assert.equal(personWaitMessage({ item: { type: 'mcp_tool_call', tool: 'browser_open', arguments: { url: 'https://github.com' } } }), null);
   assert.equal(personWaitMessage({ type: 'turn.completed' }), null);
