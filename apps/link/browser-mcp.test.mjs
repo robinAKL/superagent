@@ -305,9 +305,11 @@ describe('a page that waits for its person', { skip: executable ? false : 'no Ch
   });
 
   it('gives up after its time limit without closing the page, and notices a page that changes without changing its address', { timeout: 90_000 }, async (t) => {
+    let confirmed = false;
     const server = createServer((req, res) => {
+      if (req.url === '/state') { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ confirmed })); }
       res.setHeader('content-type', 'text/html; charset=utf-8');
-      res.end('<title>验证</title><p id="s">等待手机确认</p><script>setTimeout(() => { document.getElementById("s").innerText = "已确认"; }, 2500);</script>');
+      res.end('<title>验证</title><p id="s">等待手机确认</p><script>setInterval(async () => { if ((await (await fetch("/state")).json()).confirmed) document.getElementById("s").innerText = "已确认"; }, 300);</script>');
     });
     await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -321,6 +323,7 @@ describe('a page that waits for its person', { skip: executable ? false : 'no Ch
     assert.equal(gaveUp.gaveUp, true);
     assert.equal((await browser.read()).url, base + '/verify', 'the page is left open as it was');
 
+    setTimeout(() => { confirmed = true; }, 800);
     const done = await browser.waitForPerson({ gone: '等待手机确认' }, { stepMs: 20_000 });
     assert.equal(done.done, true);
     assert.match(done.page.text, /已确认/);
@@ -388,5 +391,59 @@ describe('a picture for the command room', () => {
     await assert.rejects(roomUpload('x.png', 'AAAA', {}, request), /not available/);
     await assert.rejects(roomUpload('x.png', 'AAAA', { SUPERAGENT_ROOM_DOCS_FILE: file }, async () => ({ ok: false })), /could not be sent/);
     await rm(folder, { recursive: true, force: true });
+  });
+});
+
+describe('a page that gives up while it waits for its person', { skip: executable ? false : 'no Chrome or Edge on this machine' }, () => {
+  it('is handed back to the employee, who asks again and waits again; a ticking countdown is not a change', { timeout: 90_000 }, async (t) => {
+    // Like GitHub's mobile approval: after a while the same address says "Sign-in request timed out" and offers a
+    // retry. The employee used to wait in front of it for ten minutes, and the person saw nothing happen.
+    let approved = false;
+    let expired = false;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      if (url.pathname === '/state') { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ approved, expired })); }
+      if (url.pathname === '/retry') { expired = false; res.setHeader('content-type', 'application/json'); return res.end('{}'); }
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      if (url.pathname === '/home') return res.end('<title>Signed in</title><h1>Welcome back</h1>');
+      res.end('<title>Two-factor authentication</title><div id="box"></div><button id="retry" hidden>Retry Mobile</button><script>'
+        + 'const box = document.getElementById("box"); const retry = document.getElementById("retry"); let left = 300;'
+        + 'retry.onclick = async () => { await fetch("/retry"); };'
+        + 'setInterval(async () => { const state = await (await fetch("/state")).json();'
+        + '  if (state.approved) { location.href = "/home"; return; }'
+        + '  left -= 1; retry.hidden = !state.expired;'
+        + '  box.innerText = state.expired ? "Sign-in request timed out." : "We sent you a sign-in request on your phone. Expires in " + left + " s";'
+        + '}, 300);'
+        + 'box.innerText = "We sent you a sign-in request on your phone. Expires in 300 s";</script>');
+    });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-timeout-'));
+    const pictures = [];
+    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile'), upload: async (name) => { pictures.push(name); } });
+    t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
+
+    await browser.open(base + '/two-factor');
+    // The countdown ticks for a second and a half: still waiting, not "changed".
+    const ticking = await browser.waitForPerson({}, { stepMs: 1_200 });
+    assert.equal(ticking.done, false);
+    assert.equal(ticking.changed, undefined);
+
+    // The request times out on the same address: the employee gets the page as it now reads.
+    setTimeout(() => { expired = true; }, 500);
+    const timedOut = await browser.waitForPerson({}, { stepMs: 20_000 });
+    assert.equal(timedOut.done, false);
+    assert.equal(timedOut.changed, true);
+    assert.match(timedOut.page.text, /Sign-in request timed out/);
+    assert.match(timedOut.note, /click its retry button/);
+    assert.equal(timedOut.page.url, base + '/two-factor', 'the page is still open');
+
+    // It asks again, waits again (with a fresh picture for the person), and this time the person approves.
+    await browser.click({ text: 'Retry Mobile' });
+    setTimeout(() => { approved = true; }, 800);
+    const done = await browser.waitForPerson({}, { stepMs: 20_000 });
+    assert.equal(done.done, true);
+    assert.equal(done.page.url, base + '/home');
+    assert.equal(pictures.length, 2, 'one picture for each request the person was asked to confirm');
   });
 });
