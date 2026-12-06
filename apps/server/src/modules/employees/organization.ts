@@ -20,6 +20,8 @@ export interface OrganizationSink {
   forgetEmployee?(employeeId: string): void;
   /** The member who answers for this employee from now on. */
   setOwner?(employeeId: string, owner: string): void;
+  /** The name people call this employee by from now on. */
+  rename?(employeeId: string, name: string): void;
 }
 
 export const orgEmployeeId = (recId: string) => `emp-org-${recId}`;
@@ -58,6 +60,9 @@ export function createOrganizationSink(employees: () => EmployeeService, tools: 
     },
     setOwner(employeeId, owner) {
       employees().setOwner(employeeId, owner);
+    },
+    rename(employeeId, name) {
+      if (employees().has(employeeId)) employees().rename(employeeId, name);
     },
     forgetEmployee(employeeId) {
       if (hasOpenWork?.(employeeId)) return;

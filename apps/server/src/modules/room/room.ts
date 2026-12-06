@@ -1323,8 +1323,8 @@ export class CommandRoom {
     const task = this.tasks.find((item) => item.id === taskId && item.tenantId === tenantId);
     if (!task || !permitted(task)) throw new Error('task_not_found');
     if (!OPEN.has(task.status)) throw new Error('task_closed');
-    const title = input.title?.replace(/s+/g, ' ').trim().slice(0, 200);
-    const doneWhen = input.doneWhen?.replace(/s+/g, ' ').trim().slice(0, 300);
+    const title = input.title?.replace(/\s+/g, ' ').trim().slice(0, 200);
+    const doneWhen = input.doneWhen?.replace(/\s+/g, ' ').trim().slice(0, 300);
     if (isTurn(task)) {
       this.promote(task);
       if (title) task.title = title;

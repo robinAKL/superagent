@@ -42,8 +42,9 @@ describe('link-desktop Windows installer & tray', () => {
     // A client's first folder is the default workspace (no folder picker); Change and Add still let the person pick.
     assert.match(cs, /"连接默认工作区"/);
     assert.doesNotMatch(cs, /"选择项目文件夹"/);
-    assert.match(cs, /DefaultWorkspaceFolder\(\)/);
-    assert.match(cs, /Path\.Combine\(root, "workspace"\)/);
+    assert.match(cs, /DefaultWorkspaceFolder\(id\)/);
+    // Each client gets its own default workspace, so two employees on two clients do not share files.
+    assert.match(cs, /Path\.Combine\(root, "workspaces", agent\)/);
     // Each connected folder shows its full path with Change (same project id, so the bound employee follows) and
     // Remove; the web's folder button opens this window and never adds a second folder by itself.
     assert.match(cs, /change.Text = "更换"/);

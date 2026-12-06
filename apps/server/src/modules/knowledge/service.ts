@@ -790,6 +790,31 @@ export class KnowledgeService {
     });
   }
   /**
+   * A new name for a digital employee, given by the member who answers for it or by a manager. Names stay unique in the
+   * company: people @mention employees by name. Its tasks, binding and history stay with it (they go by its id).
+   */
+  async renameEmployee(ctx: UserContext, employeeId: string, input: unknown) {
+    if (!this.deps.organization) throw new KnowledgeError('organization_unavailable', '数字员工服务暂不可用。', 503);
+    const name = bounded(input, 40, '员工名称').replace(/\s+/g, ' ').trim();
+    if (!name || /[@\x00-\x1f]/.test(name)) throw new KnowledgeError('invalid_input', '员工名称不能包含 @ 或控制字符。');
+    return this.deps.repo.transact(ctx, s => {
+      const found = Object.entries(s.organization?.employees ?? {}).find(([, e]) => e.employeeId === employeeId);
+      if (!found) throw new KnowledgeError('not_found', '找不到这位数字员工。', 404);
+      const [recId, entry] = found;
+      const manager = ctx.roles.includes('owner') || ctx.roles.includes('admin');
+      if (!manager && entry.owner !== ctx.userId) throw new KnowledgeError('forbidden', '只有这位数字员工的负责人或管理员可以改名。', 403);
+      if (Object.values(s.organization!.employees).some(e => e !== entry && e.name.trim().toLowerCase() === name.toLowerCase())) {
+        throw new KnowledgeError('name_taken', '公司里已经有同名的数字员工，换一个名字。', 409);
+      }
+      entry.name = name;
+      // The role it was published from keeps the same name, so a later refresh does not put the old one back.
+      const role = s.recommendations.find(r => r.id === recId);
+      if (role) role.name = name;
+      this.deps.organization!.rename?.(employeeId, name);
+      return { employeeId, name };
+    });
+  }
+  /**
    * Puts a confirmed digital employee in a member's hands: that member then sees it in the command room, can assign
    * it work and bind it to their own computer. Kept with the organization, so it survives a restart.
    */

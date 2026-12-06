@@ -116,6 +116,11 @@ export class EmployeeService {
     this.get(id).status = 'paused';
   }
 
+  /** A new name for the employee: people @mention it by this name from now on. */
+  rename(id: string, name: string): void {
+    this.get(id).name = name;
+  }
+
   /** The member who answers for this employee (sees and assigns its work in the command room). */
   setOwner(id: string, owner: string): void {
     this.get(id).owner = owner;

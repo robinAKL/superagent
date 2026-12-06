@@ -7,6 +7,7 @@ import { redactFor } from '../room/secrets.js';
 import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
 import { DEFAULT_ROOM_ID, taskCode, type RoomTask } from '../room/room.js';
 import { ownEmployees } from './own-employee.js';
+import { employeesState } from '../employees/index.js';
 import { runtimeState } from '../runtime/index.js';
 import { claimTask, deadLetterTask, heartbeatTask, releaseTask, succeedTask, type Queryable } from '../runtime/pg-queue.js';
 import { PgRunEventStore, PgWorkerRegistry, type WorkersDb } from './pg-registry.js';
@@ -568,6 +569,37 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     if (!outcome.ok) return reply.code(201).send({ employee: created, bound: false, error: outcome.error });
     if (workerStatus(outcome.worker, workersState.now()) !== 'offline') markLinkPresence([created.employeeId], workersState.now());
     return reply.code(201).send({ employee: created, bound: true, worker: toView(outcome.worker, workersState.now()) });
+  });
+
+  /**
+   * A digital employee gets another name, from the member who answers for it or a manager. People @mention it by the
+   * new name at once; its tasks, its binding to a computer and its history are untouched (they go by its id).
+   */
+  app.put('/employees/:employeeId/name', SELF, async (req, reply) => {
+    const user = req.user;
+    if (!user?.tenantId) return reply.code(401).send({ error: 'unauthenticated' });
+    const { employeeId } = req.params as { employeeId: string };
+    const { name } = (req.body ?? {}) as { name?: unknown };
+    if (!employeeId || employeeId.length > 128) return reply.code(404).send({ error: 'not_found' });
+    try {
+      if (ownEmployees.rename) return { employee: await ownEmployees.rename(user, employeeId, name) };
+    } catch (error) {
+      const code = (error as { code?: unknown }).code, status = (error as { statusCode?: unknown }).statusCode;
+      // Not in the organization record: it may be one a manager added straight to the registry (below).
+      if (code !== 'not_found') {
+        return reply.code(typeof status === 'number' ? status : 500).send({ error: typeof code === 'string' ? code : 'rename_failed', message: error instanceof Error ? error.message : '' });
+      }
+    }
+    const registry = employeesState.current;
+    if (!registry.has(employeeId)) return reply.code(404).send({ error: 'not_found' });
+    const next = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
+    if (!next || next.length > 40 || /[@\x00-\x1f]/.test(next)) return reply.code(400).send({ error: 'invalid_input' });
+    if (!isManager(user.roles) && registry.get(employeeId).owner !== user.userId) return reply.code(403).send({ error: 'forbidden' });
+    if (registry.list().some((other) => other.id !== employeeId && other.name.trim().toLowerCase() === next.toLowerCase())) {
+      return reply.code(409).send({ error: 'name_taken' });
+    }
+    registry.rename(employeeId, next);
+    return { employee: { employeeId, name: next } };
   });
 
   /** An employee's authorisation on this computer: mode (strict | standard | full), a tool rule, or mail in full mode. */

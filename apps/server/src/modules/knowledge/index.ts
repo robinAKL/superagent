@@ -9,6 +9,7 @@ export const knowledgeModule: FastifyPluginAsync<{ deps?: KnowledgeDeps }> = asy
   if (service) {
     const { ownEmployees } = await import('../workers/own-employee.js');
     ownEmployees.create = (user, input) => service.createOwnEmployee(user, { name: input.name, duty: input.duty });
+    ownEmployees.rename = (user, employeeId, name) => service.renameEmployee(user, employeeId, name);
   }
   await app.register(async mcp => { mountKnowledgeMcp(mcp, service); });
   app.addHook('preHandler', async (req, reply) => { if (!service && !req.routeOptions.url?.endsWith('/status')) return reply.code(503).send({ error: 'knowledge_unavailable', message: '企业知识存储尚未配置。' }); });
