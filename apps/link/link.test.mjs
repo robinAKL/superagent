@@ -833,6 +833,8 @@ test('a page waiting for the person\'s phone is waited on, not closed; what to d
   assert.match(ACCOUNT_SIGN_IN, /页面要本人在手机上确认时.*这一页必须一直开着等对方：调用 browser_wait_for_person/);
   assert.match(ACCOUNT_SIGN_IN, /等的时候绝对不要关浏览器、不要打开别的页面、不要调用 browser_sign_in_window，也不要结束任务/);
   assert.doesNotMatch(ACCOUNT_SIGN_IN, /要求在手机上确认、扫码、通行密钥/);
+  // A request that timed out on the page is asked again, not waited on.
+  assert.match(ACCOUNT_SIGN_IN, /返回 changed:true 说明页面上的内容变了.*点页面上的重试按钮（例如「Retry GitHub Mobile」）重新发起，再调用 browser_wait_for_person/);
 
   // Codex says its tool calls as mcp_tool_call items, Claude Code as tool_use blocks: either way the message goes out.
   const codex = { type: 'item.started', item: { type: 'mcp_tool_call', server: 'superagent_browser', tool: 'browser_wait_for_person', arguments: { message: '请在 GitHub Mobile 里输入数字 42' } } };

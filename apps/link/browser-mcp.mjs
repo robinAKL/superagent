@@ -157,6 +157,7 @@ export const TOOLS = [
     description: 'The open page is waiting for something only the person can do away from you: approve the sign-in on their phone, type the number the page shows into an app, scan a code. '
       + 'Keeps the page open and waits for it to move on. The person is told `message` in the command room at once, with a picture of the page as it is now, so say exactly what to do and include any number or code the page shows. '
       + 'Returns done: true with the page once it has moved on (carry on with the task), or done: false while it is still waiting: call it again with the same message. '
+      + 'changed: true means the page now says something else (the request timed out or was denied, or it went on in place): read the page it returns and act on it, for example click its retry button and wait again. '
       + 'gaveUp: true means nobody acted in ten minutes: report that, and leave the page open. Never close the browser, open another page or call browser_sign_in_window while a page is waiting like this.',
     inputSchema: {
       type: 'object', required: ['message'],
@@ -422,24 +423,37 @@ export class BackgroundBrowser {
   async waitForPerson({ gone } = {}, { stepMs = PERSON_WAIT_STEP_MS, limitMs = PERSON_WAIT_LIMIT_MS, sleep = delay, now = Date.now } = {}) {
     await this.#start();
     const address = async () => String(await this.#evaluate('location.href').catch(() => '')).split('#')[0];
+    // What the page says, without its digits and spacing: a countdown or a clock ticking is not the page changing.
+    const wording = async () => {
+      const said = await this.#evaluate('document.body ? document.body.innerText : ""').catch(() => null);
+      return typeof said === 'string' ? Array.from(said).filter((letter) => letter.trim() && (letter < '0' || letter > '9')).join('') : null;
+    };
     const here = await address();
     if (!this.#waitingFor || this.#waitingFor.url !== here) {
-      this.#waitingFor = { url: here, since: now(), shown: await this.#showPerson(here) };
+      this.#waitingFor = { url: here, since: now(), shown: await this.#showPerson(here), wording: await wording() };
     }
-    const { url, since, shown } = this.#waitingFor;
+    const { url, since, shown, wording: before } = this.#waitingFor;
     const picture = shown ? { screenshot: `A picture of the page was sent to the command room (${shown}).` } : {};
     const text = typeof gone === 'string' ? gone.trim() : '';
-    const moved = async () => {
-      const at = await address();
-      // No address for a moment: the page is on its way somewhere else.
-      if (!at || at !== url) return true;
-      return text ? !(await this.#evaluate('document.body ? document.body.innerText : ""').catch(() => '')).includes(text) : false;
-    };
     for (const until = now() + stepMs; ;) {
-      if (await moved()) {
+      const at = await address();
+      const said = at && at === url ? await this.#evaluate('document.body ? document.body.innerText : ""').catch(() => null) : null;
+      // No address for a moment: the page is on its way somewhere else.
+      if (!at || at !== url || (text && typeof said === 'string' && !said.includes(text))) {
         this.#waitingFor = null;
         await this.#settle();
         return { done: true, page: await this.read() };
+      }
+      const after = await wording();
+      if (before !== null && after !== null && after !== before) {
+        // Same address, different words: the request timed out or was refused, or the page went on in place. The
+        // employee reads it and acts (GitHub's "Sign-in request timed out" has a retry button); it used to sit here
+        // for ten minutes in front of a page that had already given up.
+        this.#waitingFor = null;
+        return {
+          done: false, changed: true, page: await this.read(),
+          note: 'The page changed while waiting. Read it now. If the sign-in went through, carry on with the task. If it says the request timed out, expired or was denied, click its retry button (for example "Retry GitHub Mobile") or start the sign-in again, then call browser_wait_for_person with a message that says a new request was sent. Do not close the browser.',
+        };
       }
       if (now() >= until) break;
       await sleep(1_000);
