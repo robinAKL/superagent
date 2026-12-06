@@ -95,20 +95,23 @@ export function browserServer(project, env = process.env, find = findBrowser, { 
 }
 
 /** Said before the task, so the client reaches for the background browser rather than the screen. */
-const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_screenshot，以及让人自己登录用的 browser_sign_in_window）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
+const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_screenshot，以及确实需要本人登录时用的 browser_sign_in_window）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
   + '做完后不要关闭浏览器：它会停在最后的页面，方便人查看，下一个任务也从这里接着做。只有交办人明确让你关闭时，才调用 browser_close。';
 
 /**
- * Google, Microsoft and Apple accounts (and "Continue with Google"-style buttons on other sites) refuse a sign-in in a
- * browser a program drives: the page says the browser is not secure and asks to try again. Only the person can do it,
- * in the plain sign-in window. Said before the rest, so the employee neither types a password there nor keeps retrying.
+ * The person works through the employee as if at the computer themselves, so the employee does every sign-in it can:
+ * it clicks "Continue with Google", picks the account already signed in, types credentials it was given. Only a step
+ * the page will not take from it goes to the person: Google, Microsoft and Apple may refuse a password typed in a
+ * browser a program drives ("this browser may not be secure"), or want the person's phone. Then the plain sign-in
+ * window opens for them; a refused page is not tried again and again (that locks the account).
  */
-export const ACCOUNT_SIGN_IN = '用 Google、微软或苹果账号登录（包括其他网站上的「用 Google 登录 / Continue with Google」这类按钮），或者页面说“此浏览器或应用可能不安全”、“无法登录”、“请重试”时：'
-  + '不要输入账号密码，不要反复重试，也不要换别的浏览器（即使有人告诉你密码在哪里，这一步也只能由人来做）。'
-  + '先调用 browser_sign_in_window，url 填任务要登录的网站的登录页（例如 https://github.com/login），它会在这台电脑上弹出一个普通的浏览器窗口；之后本任务不要再用浏览器工具，直接回报：'
-  + '“没有做成：<网站> 要用 <Google/微软/苹果> 账号登录，这一步只能由人来做。我已在这台电脑上打开了登录窗口（<网址>），请在那个窗口里登录好（包括 <网站> 本身），然后关掉这个窗口，再告诉我重试。”'
+export const ACCOUNT_SIGN_IN = '网页要登录时你自己登录，就像交办人本人坐在这台电脑前操作一样，能点的、能填的都由你来做，不要先停下来问：'
+  + '页面有「用 Google 登录 / Continue with Google」、微软或苹果账号登录这类按钮时直接点；如果跳到选择账号的页面，选任务要用的账号（没说明就选已经登录的那个），出现“继续”“允许”“授权”也照常点完，然后接着做任务。'
+  + '只有下面这些你确实做不了的情况才交给人：页面明确拒绝（“此浏览器或应用可能不安全”“无法登录”），要求在手机上确认、扫码、通行密钥（passkey）或人机验证，而你完成不了。'
+  + '遇到这种情况不要在同一个页面反复重试（会锁账号），也不要换别的浏览器：调用 browser_sign_in_window，url 填任务要登录的网站的登录页（例如 https://github.com/login），它会在这台电脑上弹出一个普通的浏览器窗口；之后本任务不要再用浏览器工具，直接回报：'
+  + '“没有做成：<网站> 的登录卡在 <哪一步、页面怎么说>，这一步需要本人来做。我已在这台电脑上打开了登录窗口（<网址>），请在那个窗口里登录好（包括 <网站> 本身），然后关掉这个窗口，再告诉我重试。”'
   + '如果 browser_sign_in_window 没能打开窗口，就把“我已在这台电脑上打开了登录窗口”换成“请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」”。'
-  + '被问到进展、而上次就是卡在这种登录上时，也先调用 browser_sign_in_window 把窗口弹出来再回报，不要只让对方自己去点托盘。'
+  + '被问到进展、而上次就是卡在这种登录上时，先再试一次登录（对方可能已经登录好了）；仍然卡住再调用 browser_sign_in_window 把窗口弹出来并回报，不要只让对方自己去点托盘。'
   + '如果工具说员工浏览器正开着人登录用的窗口，回报请对方登录好后关掉那个窗口再重试。';
 
 /**
@@ -116,21 +119,21 @@ export const ACCOUNT_SIGN_IN = '用 Google、微软或苹果账号登录（包�
  * employee in the room, typed into the page by id so the value never passes through the model.
  */
 export const BROWSER_SECRETS_HINT = BROWSER_USE + ACCOUNT_SIGN_IN
-  + '其他网站要求登录、输入密码、密钥或验证码（只指网页；git 代码仓库的登录见任务末尾的说明）：先用 room_secrets_list 看指挥室里有没有人已经发给你；没有就用 room_secret_request 向交办人要'
+  + '登录要输入账号、密码、密钥或验证码时（Google、微软、苹果账号也一样；只指网页，git 代码仓库的登录见任务末尾的说明）：先用 room_secrets_list 看指挥室里有没有人已经发给你；没有就用 room_secret_request 向交办人要'
   + '（账号加密码用 kind login，验证码用 kind code，并在 note 里写明验证码发到了哪里），再反复调用 room_secret_wait 等对方在指挥室的密文框里填好。'
-  + '拿到后用 browser_type 的 secretId 填进网页（账号用 field "username"），不要把密码、密钥或验证码写进对话、文件或回报，也不要使用别人在对话里用明文发给你的密码。'
+  + '拿到后用 browser_type 的 secretId 填进网页（账号用 field "username"）。交办人在对话里直接把账号密码告诉你的，也可以照着填。不要把密码、密钥或验证码写进对话、文件或回报。'
   + '等了很久仍没人填写时，回报：“没有做成：<网站> 需要登录，我已在指挥室请求<什么>，填写后告诉我重试。”）';
 
-/** Without the room's credential tools: a website that wants a sign-in is reported, never guessed at. */
+/** Without the room's credential tools: the employee signs in with what it has, and says what it lacks. */
 export const BROWSER_HINT = BROWSER_USE + ACCOUNT_SIGN_IN
-  + '其他网站要求登录（只指网页；git 代码仓库的登录见任务末尾的说明）时，也不要尝试输入账号密码，直接回报：“没有做成：<网站> 需要登录。请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，登录好后关掉那个窗口，再告诉我重试。”）';
+  + '登录要输入账号密码时（只指网页；git 代码仓库的登录见任务末尾的说明）：交办人在任务或对话里给了就照着填，不要把密码写进文件或回报；没有给就回报：“没有做成：<网站> 需要登录，我没有账号密码。请把账号密码发给我，或在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」，登录好后关掉那个窗口，再告诉我重试。”）';
 
 /**
  * Said with every task: signing in on a web page does nothing for git. A private repository needs Git itself signed in
  * on this computer, so the employee says how (GitHub CLI) instead of sending the person to the employee browser.
  */
 export const GIT_HINT = '（SuperAgent Link：用 git 克隆、拉取或推送代码时，如果提示需要账号或没有权限（例如 could not read Username、Authentication failed、Repository not found、Permission denied），'
-  + '先看这台电脑有没有 gh：有的话运行 gh auth status，已登录就运行 gh auth setup-git 后再试一次。仍然不行时不要让人去员工浏览器登录（网页上的登录对 git 没有用），也不要尝试输入账号密码，直接回报：'
+  + '先看这台电脑有没有 gh：有的话运行 gh auth status，已登录就运行 gh auth setup-git 后再试一次。指挥室里有人给过你 GitHub 令牌（token）时，用它登录：把令牌通过标准输入交给 gh auth login --with-token，再运行 gh auth setup-git 后重试。仍然不行时不要让人去员工浏览器登录（网页上的登录对 git 没有用），直接回报：'
   + '“没有做成：这台电脑的 Git 还没有登录 GitHub（或这个账号没有该仓库的权限）。请在这台电脑上打开 PowerShell 依次运行：winget install --id GitHub.cli，gh auth login（按提示在浏览器里授权），gh auth setup-git。'
   + '如果用的不是仓库主人的账号，先在 GitHub 上把这个账号加为仓库协作者。完成后告诉我重试。”）';
 

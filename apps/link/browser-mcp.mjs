@@ -125,7 +125,7 @@ export const TOOLS = [
   {
     name: 'browser_type',
     description: 'Type into a form field in the background browser, found by a CSS selector (for example input[name=q]). Set submit to send the form. Returns the page afterwards. '
-      + 'For an account, password, key or verification code a person gave you in the command room, pass its secretId instead of value (field "username" types the account of a login): the value is typed without passing through you. Never type a password you were told in plain text.',
+      + 'For an account, password, key or verification code a person gave you in the command room, pass its secretId instead of value (field "username" types the account of a login): the value is typed without passing through you. A password the person told you in the conversation may be typed as value; never repeat it in files or your report.',
     inputSchema: {
       type: 'object', required: ['selector'],
       properties: {
@@ -143,7 +143,7 @@ export const TOOLS = [
   {
     name: 'browser_sign_in_window',
     description: 'Open a normal browser window on this computer for the person to sign in themselves, on the employees\' profile (the sign-in is kept for later tasks). '
-      + 'Use it when a sign-in only a person can do is needed: a Google, Microsoft or Apple account, a "Continue with Google" button, or a page saying the browser is not secure. '
+      + 'Sign in yourself first (click "Continue with Google", pick the signed-in account, type the credentials you were given). Use this only when the page will not take the sign-in from you: it says the browser is not secure or cannot sign in, or it wants the person\'s phone, a passkey or a human check. '
       + 'Closes the background browser first. Pass the sign-in page of the site the task needs (for example https://github.com/login); without url it opens the page you stopped at.',
     inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'The http(s) page to open for the person.' } } },
   },

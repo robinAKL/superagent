@@ -812,3 +812,17 @@ test('tells the employee to sign in with sealed credentials and to leave the bro
   assert.match(BROWSER_HINT, /不要关闭浏览器/);
   assert.doesNotMatch(BROWSER_SECRETS_HINT, /不要尝试输入账号密码/);
 });
+
+test('the employee signs in itself, as the person would at the computer; the person is asked only when the page refuses', async () => {
+  const { BROWSER_SECRETS_HINT, BROWSER_HINT, ACCOUNT_SIGN_IN } = await import('./agent.mjs');
+  for (const hint of [BROWSER_SECRETS_HINT, BROWSER_HINT]) {
+    assert.match(hint, /Continue with Google」、微软或苹果账号登录这类按钮时直接点/);
+    assert.match(hint, /能点的、能填的都由你来做/);
+    assert.doesNotMatch(hint, /不要输入账号密码|只能由人来做|不要尝试输入账号密码/);
+  }
+  // The fallback is still there, for a page that will not take the sign-in from a program, and it is not retried.
+  assert.match(ACCOUNT_SIGN_IN, /此浏览器或应用可能不安全/);
+  assert.match(ACCOUNT_SIGN_IN, /不要在同一个页面反复重试/);
+  assert.match(ACCOUNT_SIGN_IN, /browser_sign_in_window/);
+  assert.match(BROWSER_SECRETS_HINT, /交办人在对话里直接把账号密码告诉你的，也可以照着填/);
+});
