@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BackgroundBrowser, SIGN_IN_PAGE, TOOLS, findBrowser, handle, launchOutsideTask, openForSignIn, requestSignIn, roomUpload, runningBrowser, screenshotPath, takeSignInRequest, webUrl, windowsCommandLine } from './browser-mcp.mjs';
+import { BackgroundBrowser, PERSON_SAID_NOTE, SIGN_IN_PAGE, TOOLS, findBrowser, handle, launchOutsideTask, openForSignIn, requestSignIn, roomHeard, roomUpload, runningBrowser, screenshotPath, takeSignInRequest, webUrl, windowsCommandLine } from './browser-mcp.mjs';
 
 describe('background browser: rules', () => {
   it('opens only web pages', () => {
@@ -445,5 +445,56 @@ describe('a page that gives up while it waits for its person', { skip: executabl
     assert.equal(done.done, true);
     assert.equal(done.page.url, base + '/home');
     assert.equal(pictures.length, 2, 'one picture for each request the person was asked to confirm');
+  });
+});
+
+describe('what the person says while the employee works', () => {
+  it('comes back with the next thing the employee does in the browser, with how to judge it', async () => {
+    const said = [['用qr码'], []];
+    const browser = { read: async () => ({ title: 'Log in', url: 'https://www.rednote.com/' }), heard: async () => said.shift() ?? [] };
+    const first = JSON.parse((await handle({ id: 1, method: 'tools/call', params: { name: 'browser_read', arguments: {} } }, browser, tmpdir())).result.content[0].text);
+    assert.deepEqual(first.personSaid, ['用qr码']);
+    assert.equal(first.note, PERSON_SAID_NOTE);
+    assert.match(PERSON_SAID_NOTE, /judge/);
+    assert.equal(first.title, 'Log in');
+    const second = JSON.parse((await handle({ id: 2, method: 'tools/call', params: { name: 'browser_read', arguments: {} } }, browser, tmpdir())).result.content[0].text);
+    assert.equal(second.personSaid, undefined);
+    assert.equal(second.note, undefined);
+  });
+
+  it('is asked of Link through the task\'s bridge; no bridge or a failing one means nothing was said', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-heard-'));
+    const file = join(folder, 'bridge.json');
+    writeFileSync(file, JSON.stringify({ url: 'http://127.0.0.1:4556/room-docs', secret: 's4' }));
+    const asked = [];
+    const request = async (url, init) => { asked.push([url, init.headers.authorization]); return { ok: true, json: async () => ({ messages: ['超时了，刷新一下'] }) }; };
+    assert.deepEqual(await roomHeard({ SUPERAGENT_ROOM_DOCS_FILE: file }, request), ['超时了，刷新一下']);
+    assert.deepEqual(asked, [['http://127.0.0.1:4556/room-docs/person-said', 'Bearer s4']]);
+    assert.deepEqual(await roomHeard({}, request), []);
+    assert.deepEqual(await roomHeard({ SUPERAGENT_ROOM_DOCS_FILE: file }, async () => ({ ok: false })), []);
+    const deaf = new BackgroundBrowser({ executable: null, profile: tmpdir(), heard: async () => { throw new Error('bridge down'); } });
+    assert.deepEqual(await deaf.heard(), []);
+    await rm(folder, { recursive: true, force: true });
+  });
+});
+
+describe('a page waiting for its person, when the person speaks', { skip: executable ? false : 'no Chrome or Edge on this machine' }, () => {
+  it('stops waiting at once and gives the employee what was said, with the page as it is', { timeout: 60_000 }, async (t) => {
+    const server = createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end('<title>Log in</title><h1>Log in</h1><p>Phone number</p><a href="#qr">QR code</a>'); });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-said-'));
+    let said = [];
+    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile'), upload: async () => {}, heard: async () => said.splice(0) });
+    t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
+    await browser.open(base + '/');
+    setTimeout(() => { said = ['用qr码']; }, 1_200);
+    const started = Date.now();
+    const heard = await browser.waitForPerson({}, { stepMs: 30_000 });
+    assert.ok(Date.now() - started < 10_000, 'it did not wait out its step');
+    assert.equal(heard.done, false);
+    assert.deepEqual(heard.personSaid, ['用qr码']);
+    assert.equal(heard.note, PERSON_SAID_NOTE);
+    assert.match(heard.page.text, /QR code/);
   });
 });

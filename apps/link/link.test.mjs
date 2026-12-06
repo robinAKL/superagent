@@ -103,6 +103,8 @@ async function fixture(t, agent = 'codex', options = {}) {
     childPid: async () => Number(await readFile(join(directory, 'child-pid.log'), 'utf8')),
     requests, control,
     wake: (seq, prompt, projectId = 'p1', attempt, room) => events.push({ seq, kind: 'wake', payload: { roomTaskId: 'task1', projectId, prompt, ...(attempt ? { attempt } : {}), ...(room ? { room } : {}) } }),
+    // A wake as the server sends it now: with who said it, in which conversation, in what words.
+    said: (seq, roomTaskId, text, { roomId = 'room-10', userId = 'user-me', projectId = 'p1' } = {}) => events.push({ seq, kind: 'wake', payload: { roomTaskId, projectId, prompt: text + '\n\n(context)', said: { roomId, userId, text } } }),
     directory,
     cancel: (seq) => events.push({ seq, kind: 'cancel', payload: { roomTaskId: 'task1' } }),
     mcpLogin: (seq, server) => events.push({ seq, kind: 'mcp_login', payload: { server } }),
@@ -850,4 +852,80 @@ test('a page waiting for the person\'s phone is waited on, not closed; what to d
   // Any other tool call says nothing.
   assert.equal(personWaitMessage({ item: { type: 'mcp_tool_call', tool: 'browser_open', arguments: { url: 'https://github.com' } } }), null);
   assert.equal(personWaitMessage({ type: 'turn.completed' }), null);
+});
+
+test('what the person says while the employee is working is handed to it at once, not queued behind the task', async (t) => {
+  // "用qr码" was said while the employee waited on a sign-in page. It became a task of its own behind the waiting
+  // one, so the employee never heard it until the wait had run out.
+  process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '';
+  t.after(() => { process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1'; });
+  const { HEARD_WHILE_WAITING } = await import('./link.mjs');
+  const seen = {};
+  let link;
+  const f = await fixture(t, 'codex', {
+    launch: (project, prompt, session, notify, approver, options) => {
+      seen.prompts = [...(seen.prompts ?? []), prompt];
+      const completed = (async () => {
+        if (seen.heard) return { result: 'second run' };
+        const { url, secret } = options.roomDocs;
+        const heard = async () => (await (await fetch(url + '/person-said', { method: 'POST', headers: { authorization: 'Bearer ' + secret, 'content-type': 'application/json' }, body: '{}' })).json()).messages;
+        seen.before = await heard();
+        // While it works, the same person says two more things in the same conversation; someone else says one in
+        // another conversation, and the same person says one in another group.
+        f.said(2, 'task2', '用qr码');
+        f.said(3, 'task3', '看看登录了吗');
+        f.said(4, 'task4', '帮我查一下库存', { userId: 'user-other' });
+        f.said(5, 'task5', '另一个群里的事', { roomId: 'room-6' });
+        await link.poll(undefined, 0);
+        seen.heard = await heard();
+        seen.again = await heard();
+        return { result: '已用二维码登录' };
+      })();
+      return { completed, cancel: () => {} };
+    },
+  });
+  f.said(1, 'task1', '我要登录');
+  link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  assert.deepEqual(seen.before, []);
+  assert.deepEqual(seen.heard, ['用qr码', '看看登录了吗']);
+  assert.deepEqual(seen.again, [], 'each message is handed over once');
+  // Each handed-over message is answered in the room, and does not run again as a task of its own.
+  await new Promise((ok) => setTimeout(ok, 50));
+  const reports = f.requests.filter(({ path }) => path.endsWith('/report')).map(({ path, body }) => [path.split('/').at(-2), body.body]);
+  assert.deepEqual(reports.filter(([id]) => id === 'task2' || id === 'task3'), [['task2', HEARD_WHILE_WAITING], ['task3', HEARD_WHILE_WAITING]]);
+  // The other person's task, and the one from another conversation, still run in their turn.
+  await link.runNext();
+  await link.runNext();
+  await link.runNext();
+  assert.deepEqual(seen.prompts.length, 3);
+  assert.match(seen.prompts[1], /帮我查一下库存/);
+  assert.match(seen.prompts[2], /另一个群里的事/);
+});
+
+test('a wake from a server that does not say who spoke is never handed over: it waits its turn as before', async (t) => {
+  process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '';
+  t.after(() => { process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1'; });
+  const seen = {};
+  let link;
+  const f = await fixture(t, 'codex', {
+    launch: (project, prompt, session, notify, approver, options) => {
+      seen.runs = (seen.runs ?? 0) + 1;
+      const completed = (async () => {
+        if (seen.runs > 1) return { result: 'later' };
+        f.wake(2, 'Another thing');
+        await link.poll(undefined, 0);
+        const { url, secret } = options.roomDocs;
+        seen.heard = (await (await fetch(url + '/person-said', { method: 'POST', headers: { authorization: 'Bearer ' + secret }, body: '{}' })).json()).messages;
+        return { result: 'done' };
+      })();
+      return { completed, cancel: () => {} };
+    },
+  });
+  f.wake(1, 'First thing');
+  link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  assert.deepEqual(seen.heard, []);
 });

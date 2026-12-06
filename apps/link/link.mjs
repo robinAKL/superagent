@@ -17,6 +17,9 @@ import { OUTBOX_LIMIT, SEND_BATCH, addRejection, outcomeOf, rejectionOf, shortRe
 const SIGN_IN_PAGES = [[/github/i, 'https://github.com/login'], [/gitlab/i, 'https://gitlab.com/users/sign_in']];
 
 /** Added to a report when Link opened the sign-in window the report asks for. */
+/** The answer under a message that was handed to the employee while it waited for that person. */
+export const HEARD_WHILE_WAITING = '收到，这句话已经交给正在等你操作的那个任务，我马上照做，结果在那个任务里回报。';
+
 export const SIGN_IN_OPENED = '（Link 已在这台电脑上弹出登录窗口：请在那个窗口里登录好，关掉它，再告诉我重试。）';
 
 /**
@@ -460,7 +463,7 @@ export class WorkerLink {
     const expected = Buffer.from('Bearer ' + secret);
     const server = createServer(async (req, res) => {
       const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open)$/.exec(req.url ?? '')?.[1];
+      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open|person-said)$/.exec(req.url ?? '')?.[1];
       const given = Buffer.from(String(req.headers.authorization ?? ''));
       if (req.method !== 'POST' || !op) return reply(404, {});
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, {});
@@ -473,6 +476,8 @@ export class WorkerLink {
       }
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return reply(400, {}); }
+      // Answered here, not by Super Agent: what is queued on this computer from the same person in the same conversation.
+      if (op === 'person-said') return reply(200, { messages: await this.#heardWhileWaiting(job).catch(() => []) });
       const forwarded = {
         ...(typeof body?.documentId === 'string' ? { documentId: body.documentId } : {}),
         ...(typeof body?.offset === 'number' ? { offset: body.offset } : {}),
@@ -536,9 +541,10 @@ export class WorkerLink {
     const attempt = Number.isSafeInteger(event.payload?.attempt) && event.payload.attempt > 0 ? event.payload.attempt : 0;
     if (typeof roomTaskId !== 'string' || !roomTaskId || typeof projectId !== 'string' || typeof prompt !== 'string'
       || !prompt.trim() || prompt.length > 32_000) return;
+    const said = WorkerLink.#saidOf(event.payload);
     const known = this.#state.jobs.find((job) => job.id === roomTaskId);
     if (!known) {
-      this.#state.jobs.push({ id: roomTaskId, projectId, prompt, status: 'queued', attempt, ...(room ? { room } : {}) });
+      this.#state.jobs.push({ id: roomTaskId, projectId, prompt, status: 'queued', attempt, ...(room ? { room } : {}), ...(said ? { said } : {}) });
       return;
     }
     // Super Agent sends the same task again (resumed or retried) with a higher attempt: run it once more. A copy of
@@ -546,7 +552,38 @@ export class WorkerLink {
     if (attempt <= (known.attempt ?? 0) || known.status === 'queued' || known.status === 'reporting' || this.#active?.job === known) return;
     Object.assign(known, { projectId, prompt, status: 'queued', attempt });
     if (room) known.room = room; else delete known.room;
+    if (said) known.said = said; else delete known.said;
     delete known.outcome;
+  }
+
+  /** Who said a task, in which conversation, in what words (the wake's `said`), checked; null from an older server. */
+  static #saidOf(payload) {
+    const said = payload?.said;
+    if (!said || typeof said.roomId !== 'string' || !said.roomId || typeof said.userId !== 'string' || !said.userId
+      || typeof said.text !== 'string' || !said.text.trim()) return null;
+    return { roomId: said.roomId.slice(0, 128), userId: said.userId.slice(0, 128), text: said.text.trim().slice(0, 2_000) };
+  }
+
+  /**
+   * What the person this task is for has said in the same conversation since it began, while the employee waits for
+   * them on a page (browser_wait_for_person). Each was sent here as a task of its own and is queued behind this one:
+   * that is how "用二维码登录" or "超时了，刷新一下" sat unread until the wait ran out. They are handed to the
+   * waiting employee now, and answered in the room as passed on, so they do not run again afterwards.
+   */
+  async #heardWhileWaiting(job) {
+    if (!job.said) return [];
+    const heard = this.#state.jobs.filter((other) => other !== job && other.status === 'queued' && other.projectId === job.projectId
+      && other.said && other.said.roomId === job.said.roomId && other.said.userId === job.said.userId);
+    const messages = [];
+    for (const other of heard) {
+      messages.push(other.said.text);
+      other.status = 'done';
+      delete other.prompt;
+      await this.#save();
+      // Said in the room under that message, so the person sees it reached the employee.
+      void this.#update(other, 'report', HEARD_WHILE_WAITING).catch(() => {});
+    }
+    return messages;
   }
 
   /**

@@ -139,6 +139,12 @@ it('a member\'s message reaches the employee\'s computer at once, not at its nex
     const polled = await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + target.token }, payload: { waitMs: 0 } });
     expect(polled.json().events.map((event: { kind: string; payload: { projectId: string } }) => [event.kind, event.payload.projectId]))
       .toEqual([['wake', projectId], ['wake', projectId]]);
+    // Each says who spoke, in which conversation, in what words: Link hands what the same person says next to an
+    // employee still working for them, instead of queueing it behind that task.
+    expect(polled.json().events.map((event: { payload: { said: unknown } }) => event.payload.said)).toEqual([
+      { roomId: 'room-1', userId: 'member', text: 'Review the repository' },
+      { roomId: chat.id, userId: 'member', text: '在啊' },
+    ]);
   } finally {
     await app.close();
   }
