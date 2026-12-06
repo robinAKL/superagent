@@ -262,3 +262,72 @@ describe('a sign-in only the person can do', () => {
     assert.equal(reply.result.isError, undefined);
   });
 });
+
+describe('a page that waits for its person', { skip: executable ? false : 'no Chrome or Edge on this machine' }, () => {
+  it('stays open while the person confirms on their phone, and the employee carries on from the page it lands on', { timeout: 90_000 }, async (t) => {
+    // Like GitHub's "approve this sign-in in GitHub Mobile": the page shows a number, asks the server now and then,
+    // and goes on by itself once the person has approved. It has nothing for the employee to click.
+    let approved = false;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      if (url.pathname === '/approved') { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ approved })); }
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      if (url.pathname === '/home') return res.end('<title>已登录</title><h1>欢迎回来</h1>');
+      res.end('<title>两步验证</title><h1>在手机上批准登录</h1><p>在 App 里输入数字 42</p>'
+        + '<script>setInterval(async () => { if ((await (await fetch("/approved")).json()).approved) location.href = "/home"; }, 300);</script>');
+    });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-wait-'));
+    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile') });
+    t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
+
+    await browser.open(base + '/two-factor');
+    // Nobody has approved yet: the call comes back still waiting, and the page is where it was.
+    const waiting = await browser.waitForPerson({}, { stepMs: 1_500 });
+    assert.equal(waiting.done, false);
+    assert.equal(waiting.gaveUp, undefined);
+    assert.match(waiting.note, /Call browser_wait_for_person again/);
+    assert.equal((await browser.read()).url, base + '/two-factor');
+
+    // The person approves on their phone while the employee waits: the same page moves on, and the employee has it.
+    setTimeout(() => { approved = true; }, 1_000);
+    const done = await browser.waitForPerson({}, { stepMs: 20_000 });
+    assert.equal(done.done, true);
+    assert.equal(done.page.url, base + '/home');
+    assert.match(done.page.text, /欢迎回来/);
+  });
+
+  it('gives up after its time limit without closing the page, and notices a page that changes without changing its address', { timeout: 90_000 }, async (t) => {
+    const server = createServer((req, res) => {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end('<title>验证</title><p id="s">等待手机确认</p><script>setTimeout(() => { document.getElementById("s").innerText = "已确认"; }, 2500);</script>');
+    });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-wait-'));
+    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile') });
+    t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
+
+    await browser.open(base + '/verify');
+    const gaveUp = await browser.waitForPerson({}, { stepMs: 500, limitMs: 400 });
+    assert.equal(gaveUp.done, false);
+    assert.equal(gaveUp.gaveUp, true);
+    assert.equal((await browser.read()).url, base + '/verify', 'the page is left open as it was');
+
+    const done = await browser.waitForPerson({ gone: '等待手机确认' }, { stepMs: 20_000 });
+    assert.equal(done.done, true);
+    assert.match(done.page.text, /已确认/);
+  });
+
+  it('is offered to the employee as a tool, and the sign-in window is no longer the answer to a phone confirmation', async () => {
+    const tool = TOOLS.find((item) => item.name === 'browser_wait_for_person');
+    assert.deepEqual(tool.inputSchema.required, ['message']);
+    assert.match(TOOLS.find((item) => item.name === 'browser_sign_in_window').description, /Never use it while a page is waiting for the person to confirm on their phone/);
+    const calls = [];
+    const reply = await handle({ id: 9, method: 'tools/call', params: { name: 'browser_wait_for_person', arguments: { message: '请在 GitHub Mobile 里输入 42' } } },
+      { waitForPerson: async (args) => { calls.push(args); return { done: true }; } }, tmpdir());
+    assert.deepEqual(calls, [{ message: '请在 GitHub Mobile 里输入 42' }]);
+    assert.equal(JSON.parse(reply.result.content[0].text).done, true);
+  });
+});

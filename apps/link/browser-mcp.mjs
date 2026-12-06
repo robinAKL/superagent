@@ -27,6 +27,10 @@ import { fileURLToPath } from 'node:url';
 const TEXT_LIMIT = 20_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const START_TIMEOUT_MS = 45_000;
+/** One browser_wait_for_person call waits this long (under a client's tool time limit); the employee calls again. */
+export const PERSON_WAIT_STEP_MS = 40_000;
+/** How long a page may wait for its person in all before the employee gives up and reports it. */
+export const PERSON_WAIT_LIMIT_MS = 10 * 60_000;
 
 /** Chrome first (what people use), then Edge (on every Windows 10/11), then common Linux and macOS installs. */
 export function findBrowser(env = process.env, exists = existsSync) {
@@ -143,9 +147,24 @@ export const TOOLS = [
   {
     name: 'browser_sign_in_window',
     description: 'Open a normal browser window on this computer for the person to sign in themselves, on the employees\' profile (the sign-in is kept for later tasks). '
-      + 'Sign in yourself first (click "Continue with Google", pick the signed-in account, type the credentials you were given). Use this only when the page will not take the sign-in from you: it says the browser is not secure or cannot sign in, or it wants the person\'s phone, a passkey or a human check. '
+      + 'Sign in yourself first (click "Continue with Google", pick the signed-in account, type the credentials you were given). Use this only when the page will not take the sign-in from you: it says the browser is not secure or cannot sign in, or it wants a passkey or a human check you cannot do. '
+      + 'Never use it while a page is waiting for the person to confirm on their phone: that closes the waiting page. Use browser_wait_for_person there. '
       + 'Closes the background browser first. Pass the sign-in page of the site the task needs (for example https://github.com/login); without url it opens the page you stopped at.',
     inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'The http(s) page to open for the person.' } } },
+  },
+  {
+    name: 'browser_wait_for_person',
+    description: 'The open page is waiting for something only the person can do away from you: approve the sign-in on their phone, type the number the page shows into an app, scan a code. '
+      + 'Keeps the page open and waits for it to move on. The person is told `message` in the command room at once, so say exactly what to do and include any number or code the page shows. '
+      + 'Returns done: true with the page once it has moved on (carry on with the task), or done: false while it is still waiting: call it again with the same message. '
+      + 'gaveUp: true means nobody acted in ten minutes: report that, and leave the page open. Never close the browser, open another page or call browser_sign_in_window while a page is waiting like this.',
+    inputSchema: {
+      type: 'object', required: ['message'],
+      properties: {
+        message: { type: 'string', description: 'What the person must do now, in their language, with any number or code the page shows.' },
+        gone: { type: 'string', description: 'Optional: text on the waiting page that disappears once the person has acted, for a page that changes without changing its address.' },
+      },
+    },
   },
   {
     name: 'browser_screenshot',
@@ -201,6 +220,8 @@ export class BackgroundBrowser {
   #secrets;
   #viaLink;
   #next = 1;
+  /** The page a person is being waited for: its address, and since when. */
+  #waitingFor = null;
   #pending = new Map();
   #waiters = [];
 
@@ -357,6 +378,42 @@ export class BackgroundBrowser {
     const path = screenshotPath(folder, name);
     writeFileSync(path, Buffer.from(data, 'base64'));
     return path;
+  }
+
+  /**
+   * The page is waiting for its person (a sign-in to approve on their phone, a number to type into an app): stay on it
+   * until it moves on. Closing the browser here, or opening a fresh sign-in window, throws away the very page the
+   * approval belongs to, and the person approves for nothing. One call waits `stepMs`; the employee calls again until
+   * the page has moved on or `limitMs` has passed since the first call for this page.
+   */
+  async waitForPerson({ gone } = {}, { stepMs = PERSON_WAIT_STEP_MS, limitMs = PERSON_WAIT_LIMIT_MS, sleep = delay, now = Date.now } = {}) {
+    await this.#start();
+    const address = async () => String(await this.#evaluate('location.href').catch(() => '')).split('#')[0];
+    const here = await address();
+    if (!this.#waitingFor || this.#waitingFor.url !== here) this.#waitingFor = { url: here, since: now() };
+    const { url, since } = this.#waitingFor;
+    const text = typeof gone === 'string' ? gone.trim() : '';
+    const moved = async () => {
+      const at = await address();
+      // No address for a moment: the page is on its way somewhere else.
+      if (!at || at !== url) return true;
+      return text ? !(await this.#evaluate('document.body ? document.body.innerText : ""').catch(() => '')).includes(text) : false;
+    };
+    for (const until = now() + stepMs; ;) {
+      if (await moved()) {
+        this.#waitingFor = null;
+        await this.#settle();
+        return { done: true, page: await this.read() };
+      }
+      if (now() >= until) break;
+      await sleep(1_000);
+    }
+    const waitedSeconds = Math.round((now() - since) / 1_000);
+    if (now() - since >= limitMs) {
+      this.#waitingFor = null;
+      return { done: false, gaveUp: true, waitedSeconds, note: 'Nobody acted in time. The page is still open as it was: report that the person did not confirm, and that they can ask you to retry.' };
+    }
+    return { done: false, waitedSeconds, note: 'Still waiting for the person; the page is open as it was. Call browser_wait_for_person again with the same message. Do not close the browser or open anything else.' };
   }
 
   /** The task is over: let go of the browser, which stays open on its last page for the person and the next task. */
@@ -569,6 +626,7 @@ export async function handle(message, browser, output) {
       else if (params?.name === 'browser_screenshot') value = { saved: await browser.screenshot(output, args.name) };
       else if (params?.name === 'browser_close') value = await browser.quit();
       else if (params?.name === 'browser_sign_in_window') value = await browser.signInWindow(args.url);
+      else if (params?.name === 'browser_wait_for_person') value = await browser.waitForPerson(args);
       else return { id, error: { code: -32602, message: 'Unknown tool' } };
       return { id, result: { content: [{ type: 'text', text: JSON.stringify(value) }] } };
     } catch (error) {

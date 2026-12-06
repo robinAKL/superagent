@@ -826,3 +826,23 @@ test('the employee signs in itself, as the person would at the computer; the per
   assert.match(ACCOUNT_SIGN_IN, /browser_sign_in_window/);
   assert.match(BROWSER_SECRETS_HINT, /交办人在对话里直接把账号密码告诉你的，也可以照着填/);
 });
+
+test('a page waiting for the person\'s phone is waited on, not closed; what to do is said in the room while the task runs', async () => {
+  const { ACCOUNT_SIGN_IN, personWaitMessage, PERSON_WAIT_DEFAULT } = await import('./agent.mjs');
+  // The employee used to be told to hand a phone confirmation to the sign-in window, which closes the waiting page.
+  assert.match(ACCOUNT_SIGN_IN, /页面要本人在手机上确认时.*这一页必须一直开着等对方：调用 browser_wait_for_person/);
+  assert.match(ACCOUNT_SIGN_IN, /等的时候绝对不要关浏览器、不要打开别的页面、不要调用 browser_sign_in_window，也不要结束任务/);
+  assert.doesNotMatch(ACCOUNT_SIGN_IN, /要求在手机上确认、扫码、通行密钥/);
+
+  // Codex says its tool calls as mcp_tool_call items, Claude Code as tool_use blocks: either way the message goes out.
+  const codex = { type: 'item.started', item: { type: 'mcp_tool_call', server: 'superagent_browser', tool: 'browser_wait_for_person', arguments: { message: '请在 GitHub Mobile 里输入数字 42' } } };
+  assert.equal(personWaitMessage(codex), '需要你本人操作：请在 GitHub Mobile 里输入数字 42');
+  const claude = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__superagent_browser__browser_wait_for_person', input: { message: '请在手机上批准登录' } }] } };
+  assert.equal(personWaitMessage(claude), '需要你本人操作：请在手机上批准登录');
+  // Arguments as a JSON string, or not given at all: still said.
+  assert.equal(personWaitMessage({ item: { type: 'mcp_tool_call', tool: 'browser_wait_for_person', arguments: '{"message":"扫码"}' } }), '需要你本人操作：扫码');
+  assert.equal(personWaitMessage({ item: { type: 'mcp_tool_call', tool: 'browser_wait_for_person' } }), PERSON_WAIT_DEFAULT);
+  // Any other tool call says nothing.
+  assert.equal(personWaitMessage({ item: { type: 'mcp_tool_call', tool: 'browser_open', arguments: { url: 'https://github.com' } } }), null);
+  assert.equal(personWaitMessage({ type: 'turn.completed' }), null);
+});

@@ -107,7 +107,10 @@ const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写�
  */
 export const ACCOUNT_SIGN_IN = '网页要登录时你自己登录，就像交办人本人坐在这台电脑前操作一样，能点的、能填的都由你来做，不要先停下来问：'
   + '页面有「用 Google 登录 / Continue with Google」、微软或苹果账号登录这类按钮时直接点；如果跳到选择账号的页面，选任务要用的账号（没说明就选已经登录的那个），出现“继续”“允许”“授权”也照常点完，然后接着做任务。'
-  + '只有下面这些你确实做不了的情况才交给人：页面明确拒绝（“此浏览器或应用可能不安全”“无法登录”），要求在手机上确认、扫码、通行密钥（passkey）或人机验证，而你完成不了。'
+  + '页面要本人在手机上确认时（例如在 GitHub Mobile 里批准登录、在手机 App 里输入页面显示的数字、用手机扫码），这一页必须一直开着等对方：调用 browser_wait_for_person，message 写清楚要对方做什么，并带上页面显示的数字或代码；'
+  + '返回 done:false 就用同样的 message 再调用，直到 done:true，然后接着做任务。等的时候绝对不要关浏览器、不要打开别的页面、不要调用 browser_sign_in_window，也不要结束任务：这一页一关，对方在手机上的确认就作废了。'
+  + '返回 gaveUp 时回报：“没有做成：<网站> 在等你用手机确认登录，我等了 10 分钟没有等到。页面还开着，方便时告诉我重试。”'
+  + '只有下面这些你确实做不了的情况才交给人去窗口里做：页面明确拒绝（“此浏览器或应用可能不安全”“无法登录”），或要求通行密钥（passkey）、人机验证，而你完成不了。'
   + '遇到这种情况不要在同一个页面反复重试（会锁账号），也不要换别的浏览器：调用 browser_sign_in_window，url 填任务要登录的网站的登录页（例如 https://github.com/login），它会在这台电脑上弹出一个普通的浏览器窗口；之后本任务不要再用浏览器工具，直接回报：'
   + '“没有做成：<网站> 的登录卡在 <哪一步、页面怎么说>，这一步需要本人来做。我已在这台电脑上打开了登录窗口（<网址>），请在那个窗口里登录好（包括 <网站> 本身），然后关掉这个窗口，再告诉我重试。”'
   + '如果 browser_sign_in_window 没能打开窗口，就把“我已在这台电脑上打开了登录窗口”换成“请在这台电脑的 Link 托盘里点「员工浏览器（登录网站）」，或在网页「已连接的电脑」里点「打开员工浏览器」”。'
@@ -141,6 +144,29 @@ export const GIT_HINT = '（SuperAgent Link：用 git 克隆、拉取或推送�
 export function mentionsRepository(prompt) {
   return /\bgit\b|github|gitlab|bitbucket|\brepo(?:sitory)?\b|仓库|克隆|\bclone\b|\bpush\b|\bpull\b|拉取代码|推送代码/i.test(prompt);
 }
+
+/**
+ * What the employee tells the person while a page waits for them (browser_wait_for_person's message), read from the
+ * client's own account of its tool calls: Codex (an mcp_tool_call item) and Claude Code (a tool_use block). It goes
+ * to the command room as the run's progress while the task is still running, so the person can act on their phone.
+ */
+export function personWaitMessage(item) {
+  const calls = [];
+  if (item?.item?.type === 'mcp_tool_call') calls.push({ name: item.item.tool, input: item.item.arguments });
+  for (const block of Array.isArray(item?.message?.content) ? item.message.content : []) {
+    if (block?.type === 'tool_use') calls.push({ name: block.name, input: block.input });
+  }
+  for (const call of calls) {
+    if (typeof call.name !== 'string' || !call.name.endsWith('browser_wait_for_person')) continue;
+    let input = call.input;
+    if (typeof input === 'string') { try { input = JSON.parse(input); } catch { input = null; } }
+    const said = typeof input?.message === 'string' ? input.message.replace(/s+/g, ' ').trim().slice(0, 500) : '';
+    return said ? `${PERSON_WAIT_PREFIX}${said}` : PERSON_WAIT_DEFAULT;
+  }
+  return null;
+}
+export const PERSON_WAIT_PREFIX = '需要你本人操作：';
+export const PERSON_WAIT_DEFAULT = '需要你本人操作：网页在等你用手机确认登录。页面开着，确认后我会接着做。';
 
 /** Codex takes MCP servers as -c overrides; JSON strings are valid TOML basic strings. */
 export function codexMcpArgs(name, server) {
@@ -279,6 +305,9 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
     // even if the process is slow to go away.
     if (item.type === 'turn.completed' || item.type === 'turn.failed' || item.type === 'result') answered();
     if (item.type === 'item.started' || item.type === 'assistant') notify({ progress: 'Agent is processing the task.' });
+    // The page is waiting for the person: say so in the room now, not in a report after the task.
+    const waiting = personWaitMessage(item);
+    if (waiting) notify({ progress: waiting });
   });
   child.stderr.on('data', (chunk) => { errorText = (errorText + String(chunk)).slice(-8_000); });
   child.stdin.on('error', () => {}); // Early CLI exit can close the pipe before the prompt is written.
