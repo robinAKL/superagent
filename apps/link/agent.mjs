@@ -379,7 +379,8 @@ export const SESSION_GONE = /no conversation found|session[^\n]{0,60}not found|t
  * conversation is on disk under its session id, and the next launch resumes it.
  * Returns null for a client that has no such mode (they are started once per message, see launchAgent).
  */
-export function launchLiveAgent(project, session, approver = null, { visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null } = {}) {
+export function launchLiveAgent(project, session, approver = null, { mode = 'standard', visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null } = {}) {
+  if (project.agent === 'codex') return launchLiveCodex(project, session, { mode, browser, roomDocs });
   if (project.agent !== 'claude-code') return null;
   const room = roomDocsServer(project, roomDocs);
   if (browser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
@@ -462,6 +463,159 @@ export function launchLiveAgent(project, session, approver = null, { visible = f
       if (child.exitCode !== null) return;
       alive = false;
       terminateAgent(child);
+    },
+  };
+}
+
+/** How long Codex App Server may take to start and open the conversation before Link starts Codex the usual way. */
+export const LIVE_START_MS = Number(process.env.SUPERAGENT_LIVE_START_MS) > 0 ? Number(process.env.SUPERAGENT_LIVE_START_MS) : 45_000;
+
+/**
+ * Codex kept running for one conversation, through its App Server: one thread, and a turn for each message. The
+ * employee's authorisation is the thread's sandbox, as it is for `codex exec`; nothing is asked (a request for
+ * approval is declined). An App Server that does not start or does not know the protocol ends the first turn with
+ * `liveUnavailable`, and Link starts Codex once per message as before.
+ */
+function launchLiveCodex(project, session, { mode = 'standard', browser = null, roomDocs = null } = {}) {
+  const room = roomDocsServer(project, roomDocs);
+  if (browser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
+  const child = spawnAgent(project, ['app-server', ...codexBrowserArgs(browser || null), ...codexMcpArgs('superagent_room', room?.server ?? null)]);
+  let alive = true;
+  let exited = false;
+  let opened = false;
+  let turn = null;
+  let threadId = null;
+  let errorText = '';
+  let sequence = 0;
+  const requests = new Map();
+  const write = (message) => {
+    if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.write(JSON.stringify(message) + '\n');
+  };
+  const request = (method, params) => new Promise((resolve, reject) => {
+    const id = ++sequence;
+    requests.set(id, { resolve, reject });
+    write({ id, method, params });
+  });
+  const end = (outcome) => {
+    const ended = turn;
+    turn = null;
+    ended?.resolve(outcome);
+  };
+  const failed = (text) => {
+    if (AUTH_ERROR.test(text)) return { authentication: 'codex requires sign-in.', exitCode: null };
+    const reason = failureReason(text);
+    return {
+      failure: 'Agent CLI did not return a completed result.' + (reason ? ' ' + reason : ''), exitCode: null,
+      ...(SESSION_GONE.test(text) ? { sessionGone: true } : !opened ? { liveUnavailable: true } : {}),
+    };
+  };
+  const stop = () => {
+    alive = false;
+    terminateAgent(child);
+  };
+  const gone = () => {
+    if (exited) return;
+    exited = true;
+    alive = false;
+    room?.cleanup();
+    for (const waiting of requests.values()) waiting.reject(new Error(errorText || 'Codex App Server ended.'));
+    requests.clear();
+    if (turn?.cancelled) end({ cancelled: true, exitCode: null });
+    else end(failed(errorText));
+  };
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    if (!message || typeof message !== 'object') return;
+    if (message.id !== undefined) {
+      if (typeof message.method === 'string') {
+        // The thread asks nobody (approvalPolicy never): anything that still asks is declined, not left waiting.
+        if (/requestApproval$/.test(message.method)) write({ id: message.id, result: { decision: 'decline' } });
+        else write({ id: message.id, error: { code: -32601, message: 'Unsupported server request' } });
+        return;
+      }
+      const waiting = requests.get(message.id);
+      requests.delete(message.id);
+      if (message.error) waiting?.reject(new Error(String(message.error.message ?? 'Codex App Server refused the request.')));
+      else waiting?.resolve(message.result);
+      return;
+    }
+    const params = message.params ?? {};
+    if (!turn || params.threadId !== threadId) return;
+    const item = params.item;
+    if (message.method === 'turn/started') turn.id ??= params.turn?.id;
+    if (message.method === 'error') turn.error = String(params.error?.message ?? '');
+    if (message.method === 'item/started') {
+      turn.notify({ progress: 'Agent is processing the task.' });
+      // The page is waiting for the person: said in the room now (see personWaitMessage).
+      const waiting = item?.type === 'mcpToolCall' ? personWaitMessage({ item: { type: 'mcp_tool_call', tool: item.tool, arguments: item.arguments } }) : null;
+      if (waiting) turn.notify({ progress: waiting });
+    }
+    if (message.method === 'item/completed' && item?.type === 'agentMessage' && typeof item.text === 'string') {
+      turn.answer = item.text.slice(0, RESULT_LIMIT);
+    }
+    if (message.method === 'turn/completed' && (!turn.id || params.turn?.id === turn.id)) {
+      // The turn is over and the App Server stays: the next message in this conversation is its next turn.
+      if (params.turn?.status === 'completed' && turn.answer) end({ result: turn.answer, exitCode: null });
+      else end(failed(String(params.turn?.error?.message ?? turn.error ?? '')));
+    }
+  });
+  child.stderr.on('data', (chunk) => { errorText = (errorText + String(chunk)).slice(-8_000); });
+  child.stdin.on('error', () => {}); // App Server can exit with writes queued.
+  child.once('error', gone);
+  child.once('exit', gone);
+  const sandbox = mode === 'full' ? 'danger-full-access' : mode === 'strict' ? 'read-only' : 'workspace-write';
+  const ready = (async () => {
+    await request('initialize', { clientInfo: { name: 'superagent_link', title: 'Super Agent Link', version: '0.1.0' } });
+    write({ method: 'initialized' });
+    const settings = { cwd: project.directory, approvalPolicy: 'never', sandbox };
+    const thread = session
+      ? await request('thread/resume', { threadId: session, excludeTurns: true, ...settings })
+      : await request('thread/start', settings);
+    threadId = thread.thread.id;
+    opened = true;
+  })();
+  ready.catch(() => {});
+  const late = setTimeout(() => {
+    if (opened || exited) return;
+    errorText ||= 'Codex App Server did not start in time.';
+    stop();
+  }, LIVE_START_MS);
+  late.unref?.();
+  return {
+    get alive() { return alive; },
+    send(prompt, notify) {
+      if (!alive || turn) return { completed: Promise.resolve({ failure: 'Agent CLI could not be started.' }), cancel() {} };
+      const aboutRepository = mentionsRepository(prompt); // the message as sent, before Link's own hints
+      if (browser) prompt = `${room ? BROWSER_SECRETS_HINT : BROWSER_HINT}\n\n${prompt}`;
+      if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
+      if (aboutRepository) prompt = `${prompt}\n\n${GIT_HINT}`;
+      const mine = { notify, cancelled: false, resolve: null, id: null, answer: '', error: '' };
+      const completed = new Promise((resolve) => { mine.resolve = resolve; });
+      turn = mine;
+      ready.then(async () => {
+        notify({ session: threadId });
+        const started = await request('turn/start', { threadId, input: [{ type: 'text', text: prompt }] });
+        mine.id ??= started?.turn?.id ?? null;
+      }).catch((error) => {
+        if (turn !== mine || mine.cancelled) return;
+        // The conversation could not be opened, or the turn could not be started: this client is of no more use.
+        end(failed(String(error?.message ?? '')));
+        stop();
+      });
+      return {
+        completed,
+        cancel() {
+          if (turn !== mine) return;
+          mine.cancelled = true;
+          stop();
+        },
+      };
+    },
+    close() {
+      clearTimeout(late);
+      if (child.exitCode !== null) return;
+      stop();
     },
   };
 }
