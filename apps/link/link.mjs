@@ -5,7 +5,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { launchAgent, launchCodexWithApprovals, projectDirectory } from './agent.mjs';
+import { launchAgent, launchCodexWithApprovals, launchLiveAgent, projectDirectory } from './agent.mjs';
 import { DEFAULT_POLICY, cleanPolicy, decide, describe, mcpToolsByServer, parseMcpList } from './policy.mjs';
 import { execFile } from 'node:child_process';
 import { AGENTS } from './agents.mjs';
@@ -96,6 +96,10 @@ export const POLL_TIMEOUT_MS = POLL_WAIT_MS + 15_000;
 /** Saying a task was received, its progress or its result: a slow server must not make Link give up early. */
 export const TASK_UPDATE_TIMEOUT_MS = 30_000;
 const MAX_POLL_RETRY_MS = 5_000;
+/** How long a client kept running for a conversation stays with nothing said there, before Link lets it go. */
+export const LIVE_IDLE_MS = Number(process.env.SUPERAGENT_LIVE_IDLE_MS) > 0 ? Number(process.env.SUPERAGENT_LIVE_IDLE_MS) : 15 * 60_000;
+/** Conversations whose session Link remembers; the oldest are forgotten past this. */
+const CHATS_KEPT = 300;
 /** A 20 MB document as base64 plus the JSON around it. */
 const ROOM_DOC_BODY_LIMIT = 28 * 1024 * 1024;
 const STATE_TEMP_SUFFIX = '.tmp';
@@ -129,6 +133,12 @@ export class WorkerLink {
   #stateFile;
   #launch;
   #launchWithApprovals;
+  #launchLive;
+  /**
+   * The client kept running for the conversation spoken in last (one group, or one one-to-one chat), with the
+   * loopback endpoints its tools call. One at a time: employees on this computer share one browser.
+   */
+  #live = null;
   #sleep;
   #onStatus;
   #onTask;
@@ -160,7 +170,7 @@ export class WorkerLink {
   #lastError = null;
 
   constructor(config, token, {
-    fetcher = fetch, launch = launchAgent, launchWithApprovals = launchCodexWithApprovals,
+    fetcher = fetch, launch = launchAgent, launchWithApprovals = launchCodexWithApprovals, launchLive = launchLiveAgent,
     sleep = delay, onStatus = () => {}, onTask = () => {}, onAuth = () => {}, onMcpLogin = () => {}, onClientSetup = () => {}, discover = discoverClients, renameState = rename, desktop = desktopState,
     openBrowser = openForSignIn, signInRequest = takeSignInRequest, onBrowserSignIn = () => {}, onRun = () => {}, version = process.env.SUPERAGENT_LINK_VERSION,
   } = {}) {
@@ -178,6 +188,7 @@ export class WorkerLink {
     }
     this.#launch = launch;
     this.#launchWithApprovals = launchWithApprovals;
+    this.#launchLive = process.env.SUPERAGENT_LIVE_DISABLED === '1' ? null : launchLive;
     this.#sleep = sleep;
     this.#onStatus = onStatus;
     this.#onTask = onTask;
@@ -542,9 +553,11 @@ export class WorkerLink {
     if (typeof roomTaskId !== 'string' || !roomTaskId || typeof projectId !== 'string' || typeof prompt !== 'string'
       || !prompt.trim() || prompt.length > 32_000) return;
     const said = WorkerLink.#saidOf(event.payload);
+    // The conversation the task is in (a group, or a one-to-one chat): the client's session belongs to it.
+    const chat = typeof event.payload?.chat === 'string' && /^[\w-]{1,64}$/.test(event.payload.chat) ? event.payload.chat : said?.roomId ?? room?.id;
     const known = this.#state.jobs.find((job) => job.id === roomTaskId);
     if (!known) {
-      this.#state.jobs.push({ id: roomTaskId, projectId, prompt, status: 'queued', attempt, ...(room ? { room } : {}), ...(said ? { said } : {}) });
+      this.#state.jobs.push({ id: roomTaskId, projectId, prompt, status: 'queued', attempt, ...(room ? { room } : {}), ...(said ? { said } : {}), ...(chat ? { chat } : {}) });
       return;
     }
     // Super Agent sends the same task again (resumed or retried) with a higher attempt: run it once more. A copy of
@@ -553,7 +566,99 @@ export class WorkerLink {
     Object.assign(known, { projectId, prompt, status: 'queued', attempt });
     if (room) known.room = room; else delete known.room;
     if (said) known.said = said; else delete known.said;
+    if (chat) known.chat = chat;
     delete known.outcome;
+  }
+
+  /** The conversation a job belongs to on this computer: its employee's project and the group or chat. Null from an older server. */
+  static #chatKey(job) {
+    return job.chat ? job.projectId + '|' + job.chat : null;
+  }
+
+  /**
+   * The client session a job goes on with: its conversation's, so the employee remembers what was said and done
+   * there before (one session per group, one per one-to-one chat), or the job's own when it names no conversation.
+   */
+  #sessionOf(job, project) {
+    const kept = this.#state.chats?.[WorkerLink.#chatKey(job)];
+    return kept && kept.agent === project.agent && kept.directory === project.directory ? kept.session : job.session;
+  }
+
+  #keepSession(job, project, session) {
+    job.session = session;
+    const key = WorkerLink.#chatKey(job);
+    if (!key) return;
+    const chats = this.#state.chats ??= {};
+    delete chats[key]; // spoken in last, forgotten last
+    chats[key] = { session, agent: project.agent, directory: project.directory };
+    for (const old of Object.keys(chats).slice(0, -CHATS_KEPT)) delete chats[old];
+  }
+
+  /** The client could not find the session: the conversation starts a new one next time. */
+  #forgetSession(job) {
+    delete job.session;
+    const key = WorkerLink.#chatKey(job);
+    if (key && this.#state.chats) delete this.#state.chats[key];
+  }
+
+  /**
+   * The client kept running for this job's conversation, started when there is none. A client running for another
+   * conversation, or under settings that no longer hold, is let go first. Null when this client has no such mode.
+   */
+  async #liveFor(job, project, policy, session, visible) {
+    const key = WorkerLink.#chatKey(job);
+    if (!this.#launchLive || !key || project.agent !== 'claude-code') { this.#closeLive(); return null; }
+    let live = this.#live;
+    if (live && (live.key !== key || !live.process.alive || live.visible !== visible || live.directory !== project.directory || live.executable !== project.executable)) {
+      this.#closeLive();
+      live = null;
+    }
+    if (!live) {
+      // The endpoints outlive a task: each call is for whichever task of the conversation is being worked now.
+      const holder = { job };
+      const current = { get id() { return holder.job.id; }, get projectId() { return holder.job.projectId; }, get said() { return holder.job.said; } };
+      const kept = { ...policy };
+      const approvals = new AbortController();
+      const approver = await this.#approver(current, kept, approvals.signal);
+      const roomDocs = globalThis.process.env.SUPERAGENT_ROOM_DOCS_DISABLED === '1' ? null : await this.#roomDocsBridge(current).catch(() => null);
+      let started = null;
+      try {
+        started = this.#launchLive(project, session, approver, { visible, ...(roomDocs ? { roomDocs: { url: roomDocs.url, secret: roomDocs.secret } } : {}) });
+      } catch { /* started the usual way below */ }
+      if (!started) {
+        approvals.abort();
+        approver.close();
+        roomDocs?.close();
+        return null;
+      }
+      live = this.#live = { key, holder, policy: kept, approvals, approver, roomDocs, process: started, visible, directory: project.directory, executable: project.executable, idle: null };
+    }
+    clearTimeout(live.idle);
+    live.idle = null;
+    live.holder.job = job;
+    // The employee's authorisation is read fresh for each task, as it is for a client started per task.
+    for (const name of Object.keys(live.policy)) delete live.policy[name];
+    Object.assign(live.policy, policy);
+    return live;
+  }
+
+  #closeLive() {
+    const live = this.#live;
+    if (!live) return;
+    this.#live = null;
+    clearTimeout(live.idle);
+    live.process.close();
+    live.approvals.abort();
+    live.approver.close();
+    live.roomDocs?.close();
+  }
+
+  /** After a turn: the client stays for the next message, for a while. One that failed or was stopped is let go. */
+  #restLive(live, outcome) {
+    if (this.#live !== live) return;
+    if (!outcome?.result || !live.process.alive) { this.#closeLive(); return; }
+    live.idle = setTimeout(() => { if (this.#live === live && !this.#active) this.#closeLive(); }, LIVE_IDLE_MS);
+    live.idle.unref?.();
   }
 
   /** Who said a task, in which conversation, in what words (the wake's `said`), checked; null from an older server. */
@@ -572,7 +677,7 @@ export class WorkerLink {
    */
   async #heardWhileWaiting(job) {
     if (!job.said) return [];
-    const heard = this.#state.jobs.filter((other) => other !== job && other.status === 'queued' && other.projectId === job.projectId
+    const heard = this.#state.jobs.filter((other) => other.id !== job.id && other.status === 'queued' && other.projectId === job.projectId
       && other.said && other.said.roomId === job.said.roomId && other.said.userId === job.said.userId);
     const messages = [];
     for (const other of heard) {
@@ -616,6 +721,7 @@ export class WorkerLink {
    */
   #browserSignIn(event) {
     const url = typeof event.payload?.url === 'string' ? event.payload.url : undefined;
+    if (!this.#active) this.#closeLive(); // it holds the employees' browser, which the window opens
     void Promise.resolve()
       .then(() => this.#openBrowser({ ...(url ? { url } : {}) }))
       .catch(() => 'missing')
@@ -658,6 +764,7 @@ export class WorkerLink {
   async #withSignInWindow(report) {
     const asked = signInWindowAsked(report);
     if (!asked) return report;
+    this.#closeLive();
     const result = await Promise.resolve().then(() => this.#openBrowser({ ...asked, again: false })).catch(() => 'missing');
     this.#onBrowserSignIn(result);
     return result === 'opened' ? `${report}\n\n${SIGN_IN_OPENED}` : report;
@@ -671,6 +778,7 @@ export class WorkerLink {
     let url = null;
     try { url = this.#signInRequest(); } catch { /* nothing asked */ }
     if (!url || !wanted) return false;
+    this.#closeLive();
     const result = await Promise.resolve().then(() => this.#openBrowser({ url })).catch(() => 'missing');
     this.#onBrowserSignIn(result);
     return result === 'opened';
@@ -722,6 +830,8 @@ export class WorkerLink {
       let roomDocs = null;
       let approvals = null;
       let updates = () => Promise.resolve();
+      let live = null;
+      let resumed = false;
       try {
         const project = this.#workdir(job, projectDirectory(this.#projects, job.projectId));
         const progressMessages = new Set();
@@ -733,7 +843,7 @@ export class WorkerLink {
         let sessionWrite = Promise.resolve();
         const notify = (event) => {
           if (event.session) {
-            job.session = event.session;
+            this.#keepSession(job, project, event.session);
             sessionWrite = this.#save();
             void sessionWrite.catch(() => this.#active?.process.cancel());
           }
@@ -751,12 +861,11 @@ export class WorkerLink {
         // The other clients (Codex, Cursor, Copilot, Gemini, Qwen) take the employee's mode as their own setting;
         // Codex set to ask the room for approvals keeps doing that instead.
         let mode;
-        if (project.agent === 'claude-code') {
-          approvals = new AbortController();
-          approver = await this.#approver(job, await this.#policy(job), approvals.signal);
-        } else if (!(project.agent === 'codex' && project.approvals === 'room')) {
-          mode = (await this.#policy(job)).mode;
-        }
+        let policy = null;
+        if (project.agent === 'claude-code') policy = await this.#policy(job);
+        else if (!(project.agent === 'codex' && project.approvals === 'room')) mode = (await this.#policy(job)).mode;
+        const session = this.#sessionOf(job, project);
+        resumed = Boolean(session);
         // A locked or disconnected screen is said up front: the room hears why, the client does not try the screen.
         const desktop = await this.#desktop().catch(() => 'unknown');
         const screen = desktopNotice(desktop);
@@ -766,14 +875,21 @@ export class WorkerLink {
         const prompt = screen ? `${screen.hint}\n\n${job.prompt}` : job.prompt;
         // Claude Code and Codex get the room's shared documents as a tool (agent.mjs adds it to their MCP servers).
         const appServer = project.agent === 'codex' && project.approvals === 'room';
-        if (!appServer && (project.agent === 'claude-code' || project.agent === 'codex') && globalThis.process.env.SUPERAGENT_ROOM_DOCS_DISABLED !== '1') {
+        // Claude Code stays running for the conversation: this message goes to the client already there.
+        live = policy ? await this.#liveFor(job, project, policy, session, visible) : (this.#closeLive(), null);
+        if (!live && !appServer && (project.agent === 'claude-code' || project.agent === 'codex') && globalThis.process.env.SUPERAGENT_ROOM_DOCS_DISABLED !== '1') {
           roomDocs = await this.#roomDocsBridge(job).catch(() => null);
         }
         const room = roomDocs ? { roomDocs: { url: roomDocs.url, secret: roomDocs.secret } } : {};
-        const process = appServer
-          ? this.#launchWithApprovals(project, prompt, job.session, notify, (request, signal) => this.#approve(job, request, signal))
-          : mode ? this.#launch(project, prompt, job.session, notify, null, { mode, visible, ...room })
-            : this.#launch(project, prompt, job.session, notify, approver, { visible, ...room });
+        if (policy && !live) {
+          approvals = new AbortController();
+          approver = await this.#approver(job, policy, approvals.signal);
+        }
+        const process = live ? live.process.send(prompt, notify)
+          : appServer
+            ? this.#launchWithApprovals(project, prompt, session, notify, (request, signal) => this.#approve(job, request, signal))
+            : mode ? this.#launch(project, prompt, session, notify, null, { mode, visible, ...room })
+              : this.#launch(project, prompt, session, notify, approver, { visible, ...room });
         this.#active = { job, process };
         this.#onTask(true);
         void this.#api('/heartbeat', { busy: true, waitingAuthReason: null }, AbortSignal.timeout(10_000)).catch(() => {});
@@ -789,7 +905,18 @@ export class WorkerLink {
         roomDocs?.close();
         if (this.#active) this.#onTask(false);
         this.#active = null;
+        if (live) this.#restLive(live, job.status === 'cancelled' ? null : job.outcome);
       }
+      // The conversation's session is not on this computer any more (its folder changed, its history was cleared):
+      // the same task starts once more in a new session instead of failing.
+      if (job.outcome?.sessionGone && resumed && job.status !== 'cancelled' && !job.restarted) {
+        this.#forgetSession(job);
+        job.restarted = true;
+        delete job.outcome;
+        await this.#save();
+        return;
+      }
+      delete job.restarted;
       if (job.status === 'cancelled' || job.outcome.cancelled) {
         job.outcome = { ...job.outcome, cancelled: true };
         this.#recordRun(job);
@@ -891,6 +1018,7 @@ export class WorkerLink {
     } finally {
       shutdown.abort();
       this.#active?.process.cancel();
+      this.#closeLive();
       await work;
     }
     if (this.#storageFailure) throw this.#storageFailure;

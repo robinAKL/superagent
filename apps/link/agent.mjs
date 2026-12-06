@@ -332,7 +332,7 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
       else if (AUTH_ERROR.test(errorText)) resolve({ authentication: project.agent + ' requires sign-in.', exitCode });
       else {
         const reason = failureReason(errorText);
-        resolve({ failure: 'Agent CLI did not return a completed result.' + (reason ? ' ' + reason : ''), exitCode });
+        resolve({ failure: 'Agent CLI did not return a completed result.' + (reason ? ' ' + reason : ''), exitCode, ...(SESSION_GONE.test(errorText) ? { sessionGone: true } : {}) });
       }
     };
     child.once('error', () => { if (!settled) { settled = true; clearTimeout(lingering); permissions.cleanup(); resolve({ failure: 'Agent CLI could not be started.' }); } });
@@ -366,4 +366,102 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
     terminateAgent(child);
   }
   return { cancel, completed };
+}
+
+/** The client said the conversation it was told to go on with is not on this computer (its folder or history changed). */
+export const SESSION_GONE = /no conversation found|session[^\n]{0,60}not found|thread[^\n]{0,60}not found|no rollout found/i;
+
+/**
+ * Claude Code kept running for one conversation (a group, or a one-to-one chat): what is said there next is written
+ * to the same process, which already has its tools loaded and the conversation in mind, instead of starting the
+ * client again for every message. `send` gives it one message and resolves with that turn's outcome, in the shape
+ * launchAgent's `completed` has; one turn at a time. `cancel` on a turn, and `close`, end the process: the
+ * conversation is on disk under its session id, and the next launch resumes it.
+ * Returns null for a client that has no such mode (they are started once per message, see launchAgent).
+ */
+export function launchLiveAgent(project, session, approver = null, { visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null } = {}) {
+  if (project.agent !== 'claude-code') return null;
+  const room = roomDocsServer(project, roomDocs);
+  if (browser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
+  const permissions = mcpArgs(approver, browser || null, room?.server ?? null);
+  const child = spawnAgent(project, ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    ...permissions.args, ...(session ? ['--resume', session] : [])]);
+  let alive = true;
+  let exited = false;
+  let turn = null;
+  let errorText = '';
+  const end = (outcome) => {
+    const ended = turn;
+    turn = null;
+    ended?.resolve(outcome);
+  };
+  const gone = (code) => {
+    if (exited) return;
+    exited = true;
+    alive = false;
+    permissions.cleanup();
+    room?.cleanup();
+    const exitCode = Number.isInteger(code) ? code : null;
+    if (turn?.cancelled) end({ cancelled: true, exitCode });
+    else if (AUTH_ERROR.test(errorText)) end({ authentication: project.agent + ' requires sign-in.', exitCode });
+    else {
+      const reason = failureReason(errorText);
+      end({ failure: 'Agent CLI did not return a completed result.' + (reason ? ' ' + reason : ''), exitCode, ...(SESSION_GONE.test(errorText) ? { sessionGone: true } : {}) });
+    }
+  };
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    let item;
+    try { item = JSON.parse(line); } catch { return; }
+    if (!item || typeof item !== 'object' || !turn) return;
+    if (item.type === 'system' && (item.subtype === 'init' || item.subtype === 'session_start')) {
+      if (typeof item.session_id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(item.session_id)) turn.notify({ session: item.session_id });
+      if (Array.isArray(item.tools)) turn.notify({ tools: item.tools.filter((tool) => typeof tool === 'string') });
+    }
+    if (item.type === 'assistant') turn.notify({ progress: 'Agent is processing the task.' });
+    const waiting = personWaitMessage(item);
+    if (waiting) turn.notify({ progress: waiting });
+    if (item.type !== 'result') return;
+    // The turn is over and the process stays: the next message in this conversation goes to it.
+    const failed = item.is_error || (item.error && typeof item.result !== 'string');
+    const text = failed ? String(item.error?.message ?? item.error ?? item.result ?? item.subtype ?? '').slice(0, 8_000) : '';
+    if (!failed && typeof item.result === 'string' && item.result) end({ result: item.result.slice(0, RESULT_LIMIT), exitCode: null });
+    else if (AUTH_ERROR.test(text)) end({ authentication: project.agent + ' requires sign-in.', exitCode: null });
+    else {
+      const reason = failureReason(text);
+      end({ failure: 'Agent CLI did not return a completed result.' + (reason ? ' ' + reason : ''), exitCode: null });
+    }
+  });
+  child.stderr.on('data', (chunk) => { errorText = (errorText + String(chunk)).slice(-8_000); });
+  child.stdin.on('error', () => {}); // The client can exit with a message still being written.
+  child.once('error', () => gone(null));
+  child.once('exit', (code) => gone(code));
+  return {
+    get alive() { return alive; },
+    send(prompt, notify) {
+      if (!alive || turn) return { completed: Promise.resolve({ failure: 'Agent CLI could not be started.' }), cancel() {} };
+      const aboutRepository = mentionsRepository(prompt); // the message as sent, before Link's own hints
+      if (browser) prompt = `${room ? BROWSER_SECRETS_HINT : BROWSER_HINT}\n\n${prompt}`;
+      if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
+      if (aboutRepository) prompt = `${prompt}\n\n${GIT_HINT}`;
+      const mine = { notify, cancelled: false, resolve: null };
+      const completed = new Promise((resolve) => { mine.resolve = resolve; });
+      turn = mine;
+      child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } }) + '\n');
+      return {
+        completed,
+        // Stopping a turn stops the client: the conversation resumes from disk with the next message.
+        cancel() {
+          if (turn !== mine) return;
+          mine.cancelled = true;
+          alive = false;
+          terminateAgent(child);
+        },
+      };
+    },
+    close() {
+      if (child.exitCode !== null) return;
+      alive = false;
+      terminateAgent(child);
+    },
+  };
 }
