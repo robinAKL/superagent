@@ -234,6 +234,7 @@ export async function dispatchWaitingRoomTasks(tenantId: string, employeeId: str
     await flushRoom();
     if (await workersState.registry.appendEvent(task.tenantId, target.workerId, 'wake', {
       roomTaskId: roomRunId(task.id, sendNumber(task)), projectId: target.projectId, prompt: roomState.current.dispatchPrompt(task), attempt: sendNumber(task),
+      chat: task.roomId,
       ...groupOf(task),
       ...saidOf(task, sendNumber(task)),
     }, 'super-agent', workersState.now(), task.id)) sent++;
@@ -273,6 +274,7 @@ export async function queueRoomDispatch(task: RoomTask, target: { workerId: stri
     projectId: target.projectId,
     prompt: roomState.current.dispatchPrompt(task),
     attempt,
+    chat: task.roomId,
     ...groupOf(task),
     ...saidOf(task, attempt),
   }, 'super-agent', workersState.now(), task.id);
