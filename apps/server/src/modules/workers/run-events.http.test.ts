@@ -37,7 +37,7 @@ async function setup() {
     wakes: async () => {
       const events = (await app.inject({ method: 'POST', url: '/link/poll', headers: auth, payload: { since: cursor, waitMs: 0 } })).json().events as { seq: number; payload: Record<string, unknown> }[];
       cursor = events.at(-1)?.seq ?? cursor;
-      return events.map((event) => event.payload.roomTaskId);
+      return events.filter((event: unknown) => (event as { kind?: string }).kind === 'wake').map((event) => event.payload.roomTaskId);
     },
     post: async (body: string) => (await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body, clientMessageId: `c${clock}` } })).json().task as RoomTask,
     update: (runId: string, action: 'progress' | 'report', body: string) =>

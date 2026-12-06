@@ -29,7 +29,7 @@ it('Super Agent resumes a task whose computer came back: the same task goes to L
   const wakes = async () => {
     const events = (await app.inject({ method: 'POST', url: '/link/poll', headers: auth, payload: { since: cursor, waitMs: 0 } })).json().events as { seq: number; payload: Record<string, unknown> }[];
     cursor = events.at(-1)?.seq ?? cursor;
-    return events.map((event) => event.payload);
+    return events.filter((event: unknown) => (event as { kind?: string }).kind === 'wake').map((event) => event.payload);
   };
   const progress = (id: string, body: string) => app.inject({ method: 'POST', url: `/link/room-tasks/${id}/progress`, headers: auth, payload: { body } });
 
@@ -151,7 +151,7 @@ it('a resumed task made under an old binding goes to the employee’s current bi
   employee.status = 'active';
   await superviseRoom();
   const events = (await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + token }, payload: { waitMs: 0 } })).json().events;
-  expect(events.map((event: { payload: Record<string, unknown> }) => event.payload)).toEqual([{ roomTaskId: `${task.id}~r1`, projectId: 'project-new', prompt: expect.stringMatching(/^列出项目文件\n\n/), attempt: 1 }]);
+  expect(events.filter((event: unknown) => (event as { kind?: string }).kind === 'wake').map((event: { payload: Record<string, unknown> }) => event.payload)).toEqual([{ roomTaskId: `${task.id}~r1`, projectId: 'project-new', prompt: expect.stringMatching(/^列出项目文件\n\n/), attempt: 1 }]);
 });
 
 it('"全部重试" sends every open task again at once and says what happened, task by task', async () => {
@@ -179,6 +179,7 @@ it('"全部重试" sends every open task again at once and says what happened, t
   expect(messages.slice(at).map((message) => message.authorUserId)).toEqual(['owner', 'super-agent']);
   expect(messages.filter((message) => message.kind === 'resume')).toEqual([]);
   const wakes = (await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + token }, payload: { waitMs: 0 } })).json().events
+    .filter((event: unknown) => (event as { kind?: string }).kind === 'wake')
     .map((event: { payload: Record<string, unknown> }) => event.payload);
   expect(wakes).toEqual([
     { roomTaskId: made.id, projectId, prompt: expect.stringMatching(/^列出项目文件\n\n/), attempt: 0, said: expect.objectContaining({ text: '列出项目文件' }) },
@@ -214,6 +215,7 @@ it('when the model would make a new task to "do T-n", Super Agent retries T-n it
   const reply = roomState.current.eventsAfter('room-1', 0, owner).at(-1)!;
   expect(reply.body).toContain('原任务，不新建');
   const wakes = (await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + token }, payload: { waitMs: 0 } })).json().events
+    .filter((event: unknown) => (event as { kind?: string }).kind === 'wake')
     .map((event: { payload: Record<string, unknown> }) => event.payload.roomTaskId);
   expect(wakes).toEqual([made.id, `${made.id}~r1`]);
   bindRoomBrain(null);
@@ -237,7 +239,7 @@ it('a re-send after the task changed state gets a new run id, never one Link alr
   const runIds = async () => {
     const events = (await app.inject({ method: 'POST', url: '/link/poll', headers: auth, payload: { since: cursor, waitMs: 0 } })).json().events as { seq: number; payload: { roomTaskId: string } }[];
     cursor = events.at(-1)?.seq ?? cursor;
-    return events.map((event) => event.payload.roomTaskId);
+    return events.filter((event: unknown) => (event as { kind?: string }).kind === 'wake').map((event) => event.payload.roomTaskId);
   };
   const send = (body: string, id: string) => app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } });
   const made = (await send('@Analyst 列下你文件夹的文件', 'c1')).json().task;

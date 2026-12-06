@@ -129,6 +129,8 @@
 .room .exec-message { border: 1px solid var(--color-soft-rule); border-radius: 12px; padding: var(--space-sm) var(--space-md); background: var(--color-paper); max-width: 88%; }
 .room .exec-message[data-mine="yes"] { align-self: flex-end; background: color-mix(in srgb, var(--color-accent) 9%, var(--color-paper-2)); border-color: color-mix(in srgb, var(--color-accent) 25%, transparent); }
 .room .exec-message[data-kind="report"] { border-left: 3px solid var(--color-success); }
+/* One-to-one chats: a platform notice is a quiet line, with no speaker. */
+.room .exec-message.is-system-note { align-self: center; max-width: 100%; border-style: dashed; background: transparent; color: var(--color-muted); font-size: 13px; padding: var(--space-xs) var(--space-sm); }
 .room .exec-message header { flex-direction: row; align-items: baseline; gap: var(--space-xs); }
 .room .exec-message p { line-height: 1.6; overflow-wrap: anywhere; }
 

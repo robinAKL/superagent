@@ -1724,6 +1724,18 @@ export class CommandRoom {
   }
 
   /**
+   * The task an employee is working on in this room right now, which what the person says next belongs to. Null when
+   * there is none this person may send again, or when what they say is a payment (that is its own task, with its own
+   * checks). A task the computer has not started is not in hand: what is said then is kept as its own message, so
+   * nothing piles up as notes on a task while the computer is away.
+   */
+  inFlight(viewer: Viewer, roomId: string, text: string): RoomTask | null {
+    const work = this.resolveMentions(text, roomId).work;
+    if (!work.trim() || isExternalAction(work)) return null;
+    return this.listTasks(viewer, roomId).filter((task) => task.status === 'running' && this.mayRetry(viewer, task)).at(-1) ?? null;
+  }
+
+  /**
    * The task "再试一次" means: the latest task on the board that is open but not being worked, which this person may
    * retry (of this employee, when one is named or the chat is with one).
    */
@@ -2155,6 +2167,10 @@ export class CommandRoom {
 
   private canSeeTask(task: RoomTask, viewer: Viewer): boolean {
     if (!isOwner(viewer) && task.assigneeUserId !== viewer.userId && task.createdByUserId !== viewer.userId && !this.sharesGroup(task.roomId, viewer)) return false;
+    // What a person asked for, and what their own employee has, they always see. A task's project becomes the folder
+    // on the employee's computer once it is sent there, which is in nobody's project scopes: checked against them,
+    // the person lost sight of their own task the moment it was sent ("找不到要追问的任务").
+    if (task.createdByUserId === viewer.userId || task.assigneeUserId === viewer.userId) return true;
     if (viewer.projectScopes.length > 0 && task.projectId && !viewer.projectScopes.includes(task.projectId)) return false;
     return true;
   }
@@ -2196,7 +2212,11 @@ export class CommandRoom {
   private outsideProject(input: PostInput, original: RoomTask | null): boolean {
     const roles = input.authorRoles ?? [];
     if (roles.includes('owner') || roles.includes('admin') || roles.length === 0) return false;
-    const projectId = input.projectId ?? original?.projectId ?? null;
+    // Only the project the author names is checked. A follow-up names none: the original task's projectId is by then
+    // the folder on the employee's computer it was sent to (set at dispatch), never one of the author's project
+    // scopes, and the author was already allowed to see that task.
+    void original;
+    const projectId = input.projectId ?? null;
     if (!projectId) return false;
     return !(input.authorProjectScopes ?? []).includes(projectId);
   }

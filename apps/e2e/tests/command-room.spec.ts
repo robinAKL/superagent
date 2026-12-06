@@ -1001,6 +1001,15 @@ test('a one-to-one chat with an employee has no Super Agent: "在吗" goes to th
   await page.waitForTimeout(1500);
   await expect(stream(page).locator('[data-author="super-agent"], [data-kind="reply"]')).toHaveCount(0);
   await expect(stream(page)).not.toContainText('超级智能体');
+  // What the platform has to say here (the task was cancelled) is a plain system line: Super Agent is not in this chat.
+  await taskCards(page).first().click();
+  await drawer(page).getByRole('button', { name: '取消任务' }).click();
+  await expect(stream(page).locator('[data-kind="cancel"]')).toHaveText(/已取消：把首页标题改成新品上市/);
+  await expect(stream(page).locator('[data-kind="cancel"]')).toHaveAttribute('data-author', 'system');
+  await expect(stream(page).locator('[data-author="super-agent"]')).toHaveCount(0);
+  await expect(stream(page).locator('.is-system-note .room-msg-avatar')).toHaveCount(0);
+  await expect(stream(page)).not.toContainText('超级智能体');
+  await expect(stream(page)).not.toContainText('Super Agent');
   await page.locator('[data-side-tab="members"]').click();
   await expect(page.locator('[data-agent="super-agent"]')).toHaveCount(0);
 });

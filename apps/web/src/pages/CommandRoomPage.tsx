@@ -1380,6 +1380,9 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
               // Said to an employee who is away: the person sees it is waiting, without a task card.
               const awaited = mine && tasks.some((task) => isTurn(task) && task.messageId === message.id && task.status === 'waiting');
               const sentAt = messageTime(message.at, lang);
+              // A one-to-one chat is the person and the employee only: what the platform has to say there (a task was
+              // cancelled, something could not be passed on) is a plain system line, not Super Agent speaking.
+              const systemNote = Boolean(direct) && message.authorUserId === 'super-agent';
               return (
               <article
                 key={message.id}
@@ -1387,18 +1390,19 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                 data-message={message.id}
                 data-kind={message.kind ?? 'message'}
                 data-mine={mine ? 'yes' : undefined}
+                data-author={systemNote ? 'system' : message.authorUserId === 'super-agent' ? 'super-agent' : undefined}
                 data-computer={fromComputer(message) && message.kind !== 'report' ? 'yes' : undefined}
-                className={`exec-message${focusMessageId === message.id ? ' exec-message-focus' : ''}`}
+                className={`exec-message${focusMessageId === message.id ? ' exec-message-focus' : ''}${systemNote ? ' is-system-note' : ''}`}
               >
-                {mine ? null : (
+                {mine || systemNote ? null : (
                   <span className={`room-msg-avatar${message.authorUserId === 'super-agent' ? ' is-agent' : ''}`} aria-hidden="true">
                     {message.authorUserId === 'super-agent' ? 'SA' : initials(who)}
                   </span>
                 )}
                 <div className="room-msg-body">
                   <header>
-                    <strong>{who}</strong>
-                    <span className={`room-tag kind-${message.kind ?? 'message'}`}>{messageKindLabel(message, tasks, lang)}</span>
+                    {systemNote ? null : <strong>{who}</strong>}
+                    <span className={`room-tag kind-${message.kind ?? 'message'}`}>{systemNote && message.kind === 'reply' ? t('系统提示') : messageKindLabel(message, tasks, lang)}</span>
                     {sentAt ? <time className="room-msg-time" dateTime={message.at} title={sentAt.full}>{sentAt.short}</time> : null}
                   </header>
                   {message.authorUserId === 'super-agent'
