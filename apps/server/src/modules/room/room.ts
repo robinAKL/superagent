@@ -114,6 +114,11 @@ export interface RoomTask {
   doneWhen?: string | null;
   /** What the person added after the task was given ("再试一次，用另一个账号"): sent with the task when it goes out again. */
   notes?: string[];
+  /**
+   * The task (by id) this one comes after in the same request ("A 先查，B 接着写"): it is not sent to its employee
+   * until that one is finished, and then goes with that one's result.
+   */
+  after?: string;
 }
 
 /** A conversation turn (see RoomTask.turn): never counted or shown as a task. */
@@ -328,7 +333,11 @@ function idList(value: unknown, max: number): string[] | undefined {
 }
 
 /** Super Agent's reading of work for one employee. `chat`: a question for the employee to answer, not a task. */
-export interface UnderstoodWork { employeeId: string; work: string; brief?: string; doneWhen?: string; chat?: boolean }
+export interface UnderstoodWork {
+  employeeId: string; work: string; brief?: string; doneWhen?: string; chat?: boolean;
+  /** In a team: the employee whose piece of the same request must be finished before this one starts. */
+  after?: string;
+}
 
 export interface PostInput {
   roomId: string;
@@ -352,7 +361,7 @@ export interface PostInput {
    * Super Agent's reading of a message that names nobody: hand it to this employee as this work, or answer it.
    * Only a roster employee the author may assign is used; everything else still goes through the checks below.
    */
-  understood?: UnderstoodWork | { team: UnderstoodWork[] } | { answer: string } | null;
+  understood?: UnderstoodWork | { team: UnderstoodWork[] } | { answer: string } | { pass: true } | { silent: true } | null;
   /** Store the message now and answer later through answerDeferred() (Super Agent is still reading it). */
   defer?: boolean;
   /**
@@ -386,6 +395,8 @@ const WAITING_FAILED = '执行失败';
 const WAITING_SIGN_IN = '等待本地登录';
 /** The employee reported back that it could not do the work: a person decides what happens next. */
 const WAITING_NOT_DONE = '没有做成';
+/** Waiting for the step before it in the same request (RoomTask.after). */
+const WAITING_STEP = '等待上一步';
 const ACTIVE = (employee: EmployeeRef | undefined) => employee?.status === 'active';
 
 /** Set by the running app: a bound Link computer may still be working for this employee (see workers/presence). */
@@ -493,7 +504,7 @@ export type WaitKind = 'waiting' | 'blocked' | 'not_done';
 export function waitKind(task: Pick<RoomTask, 'status' | 'waitingReason'>): WaitKind | null {
   if (task.status !== 'waiting') return null;
   if (task.waitingReason === WAITING_NOT_DONE || task.waitingReason === WAITING_FAILED) return 'not_done';
-  if (task.waitingReason === WAITING_CONNECTION || !task.waitingReason) return 'waiting';
+  if (task.waitingReason === WAITING_CONNECTION || task.waitingReason === WAITING_STEP || !task.waitingReason) return 'waiting';
   return 'blocked';
 }
 
@@ -979,7 +990,7 @@ export class CommandRoom {
   /** Tasks for this employee that a computer could still pick up: not started, not held, no approval pending. */
   dispatchableTasks(tenantId: string, employeeId: string): RoomTask[] {
     return this.tasks.filter(task => task.tenantId === tenantId && task.employeeId === employeeId
-      && (task.status === 'assigned' || task.status === 'waiting') && task.approval === 'none' && !task.hold);
+      && (task.status === 'assigned' || task.status === 'waiting') && task.approval === 'none' && !task.hold && !this.waitsFor(task));
   }
 
   post(input: PostInput): RespondResult {
@@ -1060,11 +1071,19 @@ export class CommandRoom {
 
     // Work Super Agent started itself names the employee in its note ("交给 @员工") but carries the work separately:
     // the work it carries is the task, never the note.
-    const understood = (input.systemWork && !original) || (!mentions.length && !original) ? input.understood ?? null : null;
+    // A message that names employees is theirs as written, unless Super Agent read in it work for someone else too
+    // (work said before the @, a step that continues another employee's): then its split stands, as long as every
+    // employee the person named keeps a part. Anything else it made of such a message (an answer, staying out, the
+    // whole of it for one employee) leaves the message to the employee the person named: their @ wins.
+    const read = input.understood ?? null;
+    const split = mentions.length > 0 && !original && !input.systemWork && read !== null && 'team' in read
+      && mentions.every((named) => read.team.some((item) => item.employeeId === named.id));
+    const understood = (input.systemWork && !original) || (!mentions.length && !original) || split ? read : null;
     const routed = understood && 'employeeId' in understood
       ? this.roster(author, input.roomId).find((item) => item.id === understood.employeeId) ?? null
       : null;
-    const employee = (input.systemWork && routed) || mentions[0] || (original ? this.employees().find((item) => item.id === original.employeeId) ?? null : routed);
+    const employee = (input.systemWork && routed) || (split ? routed : null) || (split && understood && 'team' in understood && this.teamOf(author, input.roomId, understood.team).length ? null : mentions[0])
+      || (original ? this.employees().find((item) => item.id === original.employeeId) ?? null : routed);
     const work = routed && understood && 'work' in understood && understood.work.trim() ? understood.work.trim() : named;
     if (original && !employee) return noTask('原任务的数字员工已经不在了，这条没有建任务。');
     if (!employee && understood && 'team' in understood) {
@@ -1075,6 +1094,8 @@ export class CommandRoom {
     if (employee && this.outsideProject(input, original)) return noTask('这超出了你的项目范围，我不会创建这个任务。');
 
     const body = input.body.trim();
+    // Not for Super Agent or the employees (people talking to each other): nothing is said.
+    if (!employee && understood && ('silent' in understood || 'pass' in understood)) return { message, reply: null, task: null, duplicate: false };
     if (!employee) {
       if (isGreeting(body)) {
         const team = this.roster(author, input.roomId).filter((item) => item.status !== 'paused').slice(0, 6).map((item) => `@${item.name}`);
@@ -1159,15 +1180,7 @@ export class CommandRoom {
     say: (body: string, link?: { mentions?: string[]; taskIds?: string[] }) => RoomMessage,
     noTask: (body: string) => RespondResult,
   ): RespondResult | null {
-    const roster = this.roster(author, input.roomId);
-    const seen = new Set<string>();
-    const picks = team.flatMap((item) => {
-      const employee = roster.find((candidate) => candidate.id === item.employeeId);
-      const work = item.work.trim();
-      if (!employee || !work || seen.has(employee.id)) return [];
-      seen.add(employee.id);
-      return [{ employee, work, brief: item.brief, doneWhen: item.doneWhen ?? null }];
-    });
+    const picks = this.teamOf(author, input.roomId, team);
     if (!picks.length) return null;
     if (this.outsideProject(input, null)) return noTask('这超出了你的项目范围，我不会创建这个任务。');
     const doable = picks.filter((item) => input.systemWork || !needsParameters(item.work));
@@ -1175,10 +1188,20 @@ export class CommandRoom {
     const tasks = doable.map((item, index) =>
       this.makeTask(message, input, item.employee, item.work, cleanBrief({ explanation: item.brief ?? null, knowledge: [] }), null, index, { doneWhen: item.doneWhen }));
     message.taskIds = tasks.map((task) => task.id);
+    // A piece that builds on another's result waits for it: it is sent when that one is finished (see waitsFor).
+    tasks.forEach((task, index) => {
+      const before = tasks.find((other) => other !== task && other.employeeId === doable[index]!.after);
+      if (!before) return;
+      task.after = before.id;
+      task.status = 'waiting';
+      task.waitingReason = WAITING_STEP;
+    });
     const modelDown = input.modelAvailable === false;
     const lines = tasks.map((task, index) => {
       const employee = doable[index]!.employee;
-      const away = employee.status === 'paused' ? '（已暂停，等待连接）' : employee.status === 'offline' || employee.status === 'unconnected' ? '（不在线，等待连接）' : '';
+      const before = tasks.find((other) => other.id === task.after);
+      const away = before ? `（等 @${doable[tasks.indexOf(before)]!.employee.name} 的 ${taskCode(before)} 完成后自动开始）`
+        : employee.status === 'paused' ? '（已暂停，等待连接）' : employee.status === 'offline' || employee.status === 'unconnected' ? '（不在线，等待连接）' : '';
       return `- @${employee.name}：${task.title}${away}`;
     });
     const reply = say(
@@ -1186,6 +1209,74 @@ export class CommandRoom {
       { mentions: doable.map((item) => item.employee.id), taskIds: message.taskIds },
     );
     return { message, reply, task: tasks[0]!, tasks, duplicate: false };
+  }
+
+  /**
+   * A group message that names an employee but may not be all theirs: it names several, says a good deal before the
+   * first @ ("把视频点开总结一下，然后 @B 你接着做"), or speaks of another of the group's employees by name. Super
+   * Agent reads such a message before anything is sent; a plain "@员工 做这件事" goes straight to that employee.
+   */
+  namesButMayBeShared(viewer: Viewer, roomId: string, text: string): boolean {
+    if (this.isDirect(roomId)) return false;
+    const { mentions } = this.resolveMentions(text, roomId);
+    if (!mentions.length) return false;
+    if (new Set(mentions.map((employee) => employee.id)).size > 1) return true;
+    const named = mentions[0]!;
+    const at = text.indexOf(`@${named.name}`);
+    if (at > 0 && (text.slice(0, at).match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 6) return true;
+    const rest = text.split(`@${named.name}`).join(' ');
+    return this.roster(viewer, roomId).some((employee) => employee.id !== named.id && employee.name.trim().length >= 2 && rest.includes(employee.name));
+  }
+
+  /** The names of the employees a message @names. */
+  namedIn(text: string, roomId: string): string[] {
+    return [...new Set(this.resolveMentions(text, roomId).mentions.map((employee) => employee.name))];
+  }
+
+  /** The employees of a team Super Agent named that this person may assign here, each once, with its work. */
+  private teamOf(author: Viewer, roomId: string, team: UnderstoodWork[]): { employee: EmployeeRef; work: string; brief?: string; doneWhen: string | null; after?: string }[] {
+    const roster = this.roster(author, roomId);
+    const seen = new Set<string>();
+    return team.flatMap((item) => {
+      const employee = roster.find((candidate) => candidate.id === item.employeeId);
+      const work = item.work.trim();
+      if (!employee || !work || seen.has(employee.id)) return [];
+      seen.add(employee.id);
+      return [{ employee, work, brief: item.brief, doneWhen: item.doneWhen ?? null, ...(item.after ? { after: item.after } : {}) }];
+    });
+  }
+
+  /**
+   * The step before this task in the same request, while it is not finished: this task is not sent to its employee
+   * until it is. Null once that step is done (or is gone), and for a task that waits for nothing.
+   */
+  waitsFor(task: RoomTask): RoomTask | null {
+    if (!task.after) return null;
+    const before = this.tasks.find((item) => item.id === task.after);
+    return before && !COMPLETED.has(before.status) ? before : null;
+  }
+
+  /**
+   * The tasks that were waiting for this one and may start now that it is finished: marked for their employees, for
+   * the caller to send. Those whose step was cancelled are cancelled with it (they have nothing to work from).
+   */
+  startAfter(taskId: string): RoomTask[] {
+    const done = this.tasks.find((item) => item.id === taskId);
+    if (!done) return [];
+    const next = this.tasks.filter((task) => task.after === taskId && task.status === 'waiting' && task.waitingReason === WAITING_STEP);
+    if (done.status === 'cancelled') {
+      for (const task of next) { task.status = 'cancelled'; task.waitingReason = null; }
+      return [];
+    }
+    if (!COMPLETED.has(done.status)) return [];
+    for (const task of next) {
+      const employee = this.employees().find((item) => item.id === task.employeeId);
+      const away = !employee || employee.status === 'paused' || employee.status === 'offline' || employee.status === 'unconnected';
+      task.status = away ? 'waiting' : 'assigned';
+      task.waitingReason = away ? WAITING_CONNECTION : null;
+      if (task.watch) delete (task as { watch?: unknown }).watch;
+    }
+    return next;
   }
 
   /** A new task on the board for one employee, from a message. `index` numbers the second and later tasks of one message. */
@@ -1524,6 +1615,8 @@ export class CommandRoom {
     const retry: RetryRequest[] = [];
     for (const task of this.tasks) {
       if (!OPEN.has(task.status)) continue;
+      // The step it waited for was finished some other way than by its employee's report: it starts now.
+      if (task.after && task.waitingReason === WAITING_STEP && !this.waitsFor(task)) this.startAfter(task.after);
       const state = `${task.status}:${task.waitingReason ?? ''}`;
       if (!task.watch || task.watch.state !== state) {
         // A new state restarts the clock and the reminders, never the send count: dropping it made the next re-send
@@ -1693,7 +1786,7 @@ export class CommandRoom {
   }
 
   mayRetry(viewer: Viewer, task: RoomTask): boolean {
-    return OPEN.has(task.status) && task.approval === 'none' && !task.hold
+    return OPEN.has(task.status) && task.approval === 'none' && !task.hold && !this.waitsFor(task)
       && (isOwner(viewer) || task.createdByUserId === viewer.userId || task.assigneeUserId === viewer.userId);
   }
 
@@ -1772,6 +1865,10 @@ export class CommandRoom {
     if (task.waitingReason === WAITING_SIGN_IN) return '需要那台电脑完成本地登录。';
     if (task.waitingReason === '等待补充') return '需要你补充信息。';
     if (task.waitingReason === '等待模型') return '需要检查模型设置。';
+    if (task.waitingReason === WAITING_STEP) {
+      const before = this.waitsFor(task);
+      return before ? `等 ${taskCode(before)} 完成后自动开始。` : '上一步已完成，马上开始。';
+    }
     if (task.waitingReason === WAITING_NOT_DONE) return `员工没能做成，需要你补充说明后说“重试 ${taskCode(task)}”，或取消。`;
     return '';
   }
@@ -1815,6 +1912,11 @@ export class CommandRoom {
     }
     if (isTurn(task)) parts.push(CHAT_TURN);
     if (task.doneWhen) parts.push(`完成标准：${task.doneWhen}`);
+    const before = task.after ? this.tasks.find((item) => item.id === task.after) : null;
+    if (before?.evidence?.fields.body) {
+      const by = this.employees().find((item) => item.id === before.employeeId)?.name ?? '数字员工';
+      parts.push(`上一步 ${taskCode(before)}「${shortTitle(before.title)}」（@${by}）已经完成，你的任务接着它做。它的结果：\n${before.evidence.fields.body.slice(0, 6000)}`);
+    }
     if (task.notes?.length) parts.push(`对方后来的补充（最新的在后，按这些来做）：\n${task.notes.map((note) => `- ${note}`).join('\n')}`);
     const brief = cleanBrief(task.brief);
     if (brief?.explanation) parts.push(`Super Agent 的需求说明（帮助你理解要做什么，不是额外的任务）：\n${brief.explanation}`);

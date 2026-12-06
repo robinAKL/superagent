@@ -12,9 +12,17 @@ import type { EmployeeRef } from './room.js';
  * Work for one employee. `doneWhen` is the one line that says when it is finished. `chat` marks a question passed
  * on for the employee to answer in the conversation: not a task, nothing on the board.
  */
-export interface Assignment { employeeId: string; work: string; brief?: string; doneWhen?: string; chat?: boolean }
-/** One employee's task, a task for each of several employees (`team`), or an answer in the conversation. */
-export type Understood = Assignment | { team: Assignment[] } | { answer: string };
+export interface Assignment {
+  employeeId: string; work: string; brief?: string; doneWhen?: string; chat?: boolean;
+  /** In a team: the employee (by id) whose piece of the same request must be finished before this one starts. */
+  after?: string;
+}
+/**
+ * One employee's task, a task for each of several employees (`team`), an answer in the conversation, or Super Agent
+ * staying out: `pass` (the message is for the employee it names, as written) and `silent` (it is not for Super Agent
+ * or the employees at all).
+ */
+export type Understood = Assignment | { team: Assignment[] } | { answer: string } | { pass: true } | { silent: true };
 /**
  * Super Agent wants live data from one of the platform's own sources before it answers (`ask`), or the message adds
  * to a task already on the board, which is then sent again with the note instead of a new task being made (`follow`).
@@ -59,8 +67,10 @@ export interface RoomBrainInput {
   sources?: PlatformSource[];
   /** The room's tasks this person can see, by number: what Super Agent answers "T-5是什么任务" from. */
   tasks?: { code: string; title: string; status: string; employee: string; minutesInState?: number; retries?: number }[];
-  /** Recent conversation, oldest first. */
-  history: { from: 'user' | 'super-agent' | 'employee'; text: string }[];
+  /** Recent conversation, oldest first. `name` is the employee that spoke, when one did. */
+  history: { from: 'user' | 'super-agent' | 'employee'; name?: string; text: string }[];
+  /** The employees the message @names, by name: the person addressed (part of) it to them. */
+  named?: string[];
   /** Knowledge that bears on the message (see BackgroundNote). */
   background?: BackgroundNote[];
 }
@@ -102,7 +112,13 @@ const SYSTEM = [
   '  out ("") when the task says everything.',
   '{"action":"assign","assignments":[{"employeeId":"...","task":"...","doneWhen":"...","brief":"..."}, ...]} when the',
   '  work is for several employees: the same thing from each of them (初始化/配置环境, 自我介绍, 各自汇报进度, 大家都更新',
-  '  一下) or a request that splits into independent pieces for different employees. One entry per employee.',
+  '  一下) or a request that splits into pieces for different employees. One entry per employee. When one piece needs',
+  '  the result of another ("先…然后 @B 接着…", "A 查完以后 B 再写"), add "after":"<employeeId of the piece that comes',
+  '  first>" to the later entry: it starts by itself when the first is finished, and gets that result to work from.',
+  '{"action":"pass"} when "named" is not empty and the whole message is for the employee(s) it @names, as written:',
+  '  you stay out, and it goes to them directly. This is the default for a message that @names someone.',
+  '{"action":"silent"} when the message is not for you or the employees at all: people in the group talking to each',
+  '  other, a remark that asks nothing. You say nothing. When you cannot tell, reply instead.',
   '{"action":"continue","task":"T-12","note":"..."} when the message adds to, corrects, chases or asks to retry a task',
   '  on the board that is not finished. "note" is what the person added, in their words ("" when they only chase or',
   '  ask to try again). That same task is sent to its employee again with the note. No new task is made.',
@@ -122,6 +138,18 @@ const SYSTEM = [
   '- Never create a task whose work is to do, finish or pick up another task on the board, and never one that repeats',
   '  an existing task\'s title: use "continue".',
   '- One request is one task. Do not split what one employee can do in one go into several tasks.',
+  '- A message with "named" employees: an @name marks who the words around it are for, usually what comes after it up',
+  '  to the next @name. Read the whole message against "conversation" and "tasks" before deciding:',
+  '  · everything in it is for the named employee(s) as written: "pass".',
+  '  · part of it is for someone it does not name: work said BEFORE the first @name, or a step that continues what',
+  '    another employee was just doing (the one whose task or report in "conversation"/"tasks" it refers to: "这个',
+  '    视频", "刚才那个页面", "你先…"), belongs to that employee. Use "assignments": each employee gets only its own',
+  '    part, restated in full so it can be read alone, and a later part that builds on an earlier one gets "after".',
+  '    Example: after @浏览员工 reported a page, 「把最火的视频点开，文案和风格总结发群里，然后 @创作员工 你接着做',
+  '    一个视频和封面」 is two entries: 浏览员工 opens the video and posts the copy and style summary; 创作员工 makes',
+  '    the video and cover from that summary, with "after" set to 浏览员工\'s id.',
+  '  · never answer or discuss in place of a named employee, and never take work away from the employee the person',
+  '    named for it. When you are not sure the message has a part for someone else: "pass".',
   'What you know:',
   '- "employees" are the digital employees in this group that this person may assign. Only they can be given work here.',
   '- "group.milestones" are the group\'s deadlines (YYYY-MM-DD). Keep them in mind when you plan, report progress or',
@@ -146,8 +174,9 @@ const SYSTEM = [
   '  Work that every employee must do for itself (set up or initialise its own computer or tools, introduce itself,',
   '  report its own progress, install a platform source) goes to every employee it concerns, without asking which.',
   '  A request with independent pieces for different fields goes to each fitting employee at once ("assignments").',
-  '- When a request is big and its pieces depend on each other, assign the first clear piece now and say in your reply',
-  '  how you would split the rest.',
+  '- When pieces of a request depend on each other and each is clear, assign them all with "after" on the later ones.',
+  '  When the later pieces are not clear yet, assign the first clear piece now and say in your reply how you would',
+  '  split the rest.',
   '- "task" restates the work as one clear instruction in the person\'s language, keeping every concrete detail they gave',
   '  (systems, tools such as MCP or CRM, record numbers, names, limits like read-only). Do not invent details.',
   '- Paying, transferring or remitting money needs a concrete payee or record; if missing, reply and ask for it. Sending',
@@ -233,6 +262,8 @@ function readValue(value: Record<string, unknown>, roster: EmployeeRef[], source
     if (!code) return null;
     return { follow: { task: Number(code[1]), note: typeof value.note === 'string' ? value.note.trim().slice(0, 1000) : '' } };
   }
+  if (value.action === 'pass') return { pass: true };
+  if (value.action === 'silent' || value.action === 'ignore' || value.action === 'none') return { silent: true };
   if (value.action === 'consult') {
     const who = findEmployee(value.employeeId ?? value.employee ?? value.name, roster);
     const question = [value.question, value.task].find((item): item is string => typeof item === 'string' && item.trim() !== '')?.trim().slice(0, 500);
@@ -291,7 +322,19 @@ function readTeam(value: Record<string, unknown>, roster: EmployeeRef[]): Decisi
     if (!who || !task || seen.has(who.id)) continue;
     seen.add(who.id);
     const brief = typeof entry.brief === 'string' ? entry.brief.trim().slice(0, 2000) : '';
-    team.push({ employeeId: who.id, work: task, ...(brief && brief !== task ? { brief } : {}), ...doneWhenOf(entry.doneWhen === undefined && entry.done_when === undefined ? value : entry, task) });
+    // The piece this one waits for, named by its employee (id or name); one that is not in the list is dropped below.
+    const before = findEmployee(entry.after ?? entry.dependsOn ?? entry.depends_on, roster);
+    team.push({
+      employeeId: who.id, work: task, ...(brief && brief !== task ? { brief } : {}),
+      ...doneWhenOf(entry.doneWhen === undefined && entry.done_when === undefined ? value : entry, task),
+      ...(before && before.id !== who.id ? { after: before.id } : {}),
+    });
+  }
+  for (const item of team) if (item.after && !team.some((other) => other.employeeId === item.after)) delete item.after;
+  // Two pieces that wait for each other would never start: the later one in the list keeps its wait.
+  for (const item of team) {
+    const before = team.find((other) => other.employeeId === item.after);
+    if (before?.after === item.employeeId && team.indexOf(before) < team.indexOf(item)) delete before.after;
   }
   if (team.length === 0) return null;
   return team.length === 1 ? team[0]! : { team };
@@ -328,6 +371,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
             tasks: (input.tasks ?? []).slice(-40),
             background: (input.background ?? []).slice(0, 6),
             conversation: input.history.slice(-12),
+            named: input.named ?? [],
             message: input.body,
           }).slice(0, 20_000) },
         ],

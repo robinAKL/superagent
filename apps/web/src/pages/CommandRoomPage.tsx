@@ -410,7 +410,7 @@ export function taskStatusLabel(task: Pick<ApiTask, 'status' | 'waitingReason'>,
 export function taskWaitKind(task: Pick<ApiTask, 'status' | 'waitingReason'>): 'waiting' | 'blocked' | 'not_done' | null {
   if (task.status !== 'waiting') return null;
   if (task.waitingReason === '没有做成' || task.waitingReason === '执行失败') return 'not_done';
-  if (task.waitingReason === '等待连接' || !task.waitingReason) return 'waiting';
+  if (task.waitingReason === '等待连接' || task.waitingReason === '等待上一步' || !task.waitingReason) return 'waiting';
   return 'blocked';
 }
 

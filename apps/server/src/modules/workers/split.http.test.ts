@@ -1,0 +1,158 @@
+import Fastify from 'fastify';
+import { beforeEach, expect, it } from 'vitest';
+import { setFallbackTenant } from '../../tenancy.js';
+import { readDecision, type RoomBrainInput, type Understood } from '../room/brain.js';
+import { bindRoomBrain, bindRoomStore, createCommandRoom, roomModule, roomState } from '../room/index.js';
+import type { EmployeeRef } from '../room/room.js';
+import { registerWorker, resetWorkers, workerLinkModule, workersState } from './index.js';
+
+const tenantId = '11111111-1111-4111-8111-111111111111';
+setFallbackTenant(tenantId);
+const owner = { userId: 'owner', roles: ['owner' as const], projectScopes: [] };
+const browser: EmployeeRef = { id: 'emp-browser', name: 'developer', ownerUserId: 'user-a', status: 'active' };
+const maker: EmployeeRef = { id: 'emp-maker', name: '开发编程ClaudeCode', ownerUserId: 'user-b', status: 'active' };
+const SAID = '你看这个最火的这个视频，你把这个视频点开，把文案什么的发下，还有这个视频的风格你也总结下 发群里然后 @开发编程ClaudeCode 你来在继续创作一个 视频 还有封面图';
+
+beforeEach(() => {
+  resetWorkers();
+  bindRoomStore(null);
+  bindRoomBrain(null);
+  roomState.current = createCommandRoom(() => [browser, maker]);
+});
+
+type LinkEvent = { seq: number; kind: string; payload: { roomTaskId: string; prompt?: string } };
+
+async function setup(decide: (input: RoomBrainInput) => Understood | null) {
+  const now = Date.now();
+  workersState.now = () => now;
+  const links = new Map<string, { token: string; cursor: number }>();
+  for (const employee of [browser, maker]) {
+    const link = await registerWorker(workersState.registry, {
+      tenantId, name: employee.name, kind: 'link', createdBy: 'owner', capabilities: { roomAssignments: [{ projectId: 'p-' + employee.id, employeeId: employee.id }] },
+    }, now);
+    await workersState.registry.heartbeat(link.worker.id, now, {});
+    links.set(employee.id, { token: link.token, cursor: 0 });
+  }
+  const app = Fastify();
+  app.addHook('preHandler', async (request) => { request.user = { tenantId, ...owner }; });
+  await app.register(roomModule, { prefix: '/room' });
+  await app.register(workerLinkModule, { prefix: '/link' });
+  const read: RoomBrainInput[] = [];
+  bindRoomBrain({ understand: async (input) => { read.push(input); return decide(input); } });
+  let n = 0;
+  const say = async (body: string) => {
+    const before = read.length;
+    const sent = (await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body, clientMessageId: `c${++n}` } })).json();
+    // Super Agent answers after the message is stored: wait until it has.
+    if (sent.awaiting) for (let i = 0; i < 100 && (read.length === before || roomState.current.listTasks(owner).every((task) => task.messageId !== sent.message.id) && !roomState.current.eventsAfter('room-1', 0, owner).some((m) => m.clientMessageId === `reply:${sent.message.id}`)); i += 1) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 30));
+    return sent;
+  };
+  const poll = async (employee: EmployeeRef): Promise<LinkEvent[]> => {
+    const link = links.get(employee.id)!;
+    const events: LinkEvent[] = (await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + link.token }, payload: { waitMs: 0, since: link.cursor } })).json().events;
+    link.cursor = Math.max(link.cursor, ...events.map((event) => event.seq));
+    return events.filter((event) => event.kind === 'wake');
+  };
+  const update = (employee: EmployeeRef, runId: string, action: 'progress' | 'report', body: string) => app.inject({
+    method: 'POST', url: `/link/room-tasks/${encodeURIComponent(runId)}/${action}`, headers: { authorization: 'Bearer ' + links.get(employee.id)!.token }, payload: { body },
+  });
+  return { app, say, poll, update, read };
+}
+
+it('Super Agent reads its options from the model: stay out, say nothing, or pieces that follow one another', () => {
+  const roster = [browser, maker];
+  expect(readDecision('{"action":"pass"}', roster)).toEqual({ pass: true });
+  expect(readDecision('{"action":"silent"}', roster)).toEqual({ silent: true });
+  expect(readDecision(JSON.stringify({ action: 'assign', assignments: [
+    { employeeId: 'emp-browser', task: '打开视频，把文案和风格总结发到群里', doneWhen: '文案和风格总结发到群里' },
+    { employeeId: 'emp-maker', task: '按总结创作一个视频和封面图', doneWhen: '视频和封面发到群里', after: 'developer' },
+  ] }), roster)).toEqual({ team: [
+    { employeeId: 'emp-browser', work: '打开视频，把文案和风格总结发到群里', doneWhen: '文案和风格总结发到群里' },
+    { employeeId: 'emp-maker', work: '按总结创作一个视频和封面图', doneWhen: '视频和封面发到群里', after: 'emp-browser' },
+  ] });
+  // A wait for someone who has no piece, or for itself, is dropped; two that wait for each other keep one wait.
+  const loop = readDecision(JSON.stringify({ action: 'assign', assignments: [
+    { employeeId: 'emp-browser', task: 'a', after: 'emp-maker' }, { employeeId: 'emp-maker', task: 'b', after: 'emp-browser' },
+  ] }), roster) as { team: { after?: string }[] };
+  expect(loop.team.map((item) => item.after)).toEqual([undefined, 'emp-browser']);
+});
+
+it('a plain "@员工 做这件事" goes straight to that employee; Super Agent reads only a message that may be shared', async () => {
+  const s = await setup(() => ({ pass: true }));
+  const room = roomState.current;
+  expect(room.namesButMayBeShared(owner, 'room-1', '@developer 你先点开 然后发群里，把总结的')).toBe(false);
+  expect(room.namesButMayBeShared(owner, 'room-1', SAID)).toBe(true);
+  expect(room.namesButMayBeShared(owner, 'room-1', '@developer 查一下 @开发编程ClaudeCode 写出来')).toBe(true);
+  expect(room.namesButMayBeShared(owner, 'room-1', '@开发编程ClaudeCode 等 developer 查完你再写')).toBe(true);
+  expect(room.namesButMayBeShared(owner, 'room-1', '好的 @developer 开始吧')).toBe(false);
+
+  const direct = await s.say('@developer 你先点开 然后发群里，把总结的');
+  expect(direct.task.employeeId).toBe('emp-browser');
+  expect(s.read).toHaveLength(0);
+
+  // Read, and found to be all for the employee it names: it goes to that employee as written, and nothing is said.
+  await s.say('先别管前面那个了 @开发编程ClaudeCode 你写个封面文案');
+  expect(s.read).toHaveLength(1);
+  expect(s.read[0]!.named).toEqual(['开发编程ClaudeCode']);
+  const tasks = room.listTasks(owner);
+  expect(tasks).toHaveLength(2);
+  expect(tasks[1]!.employeeId).toBe('emp-maker');
+  expect(room.eventsAfter('room-1', 0, owner).filter((message) => message.authorUserId === 'super-agent')).toEqual([]);
+});
+
+it('one message with work for two employees is split: the second starts by itself when the first is done, with its result', async () => {
+  const s = await setup(() => ({ team: [
+    { employeeId: 'emp-browser', work: '打开最火的那个视频，把文案和风格总结发到群里', doneWhen: '文案和风格总结发到群里' },
+    { employeeId: 'emp-maker', work: '结合 TaxTidy，按总结创作一个视频和封面图', doneWhen: '视频和封面发到群里', after: 'emp-browser' },
+  ] }));
+  // The employee that was working in the browser has just reported: the model sees who spoke.
+  const first = await s.say('@developer 对小红书笔记管理页面截图发群里');
+  const [shot] = await s.poll(browser);
+  await s.update(browser, shot!.payload.roomTaskId, 'report', '截图已发到群里，浏览器停在笔记管理页。');
+
+  await s.say(SAID);
+  expect(s.read).toHaveLength(1);
+  expect(s.read[0]!.history.some((item) => item.from === 'employee' && item.name === 'developer')).toBe(true);
+  const room = roomState.current;
+  const [, open, make] = room.listTasks(owner);
+  expect([open!.employeeId, open!.status]).toEqual(['emp-browser', 'assigned']);
+  expect([make!.employeeId, make!.status, make!.waitingReason, make!.after]).toEqual(['emp-maker', 'waiting', '等待上一步', open!.id]);
+  const said = room.eventsAfter('room-1', 0, owner).at(-1)!;
+  expect(said.body).toContain('已分给 2 位数字员工');
+  expect(said.body).toMatch(/@开发编程ClaudeCode：.+（等 @developer 的 T-2 完成后自动开始）/);
+  expect(room.boardSummary(owner, 'room-1')).toContain('等 T-2 完成后自动开始');
+
+  // Only the first piece is on a computer; the second is not sent, and cannot be retried into starting early.
+  const [sent] = await s.poll(browser);
+  expect(sent!.payload.roomTaskId).toBe(open!.id);
+  expect(await s.poll(maker)).toEqual([]);
+  expect(room.mayRetry(owner, make!)).toBe(false);
+
+  await s.update(browser, open!.id, 'report', '视频文案：三步搞定报税。风格：快节奏口播，大字幕，结尾引导关注。');
+  const [next] = await s.poll(maker);
+  expect(next!.payload.roomTaskId).toBe(make!.id);
+  expect(next!.payload.prompt).toContain('上一步 T-2');
+  expect(next!.payload.prompt).toContain('快节奏口播');
+  expect(room.listTasks(owner)[2]!.status).toBe('assigned');
+  expect(first.task).toBeTruthy();
+});
+
+it('a step that is cancelled takes with it what waited for its result; a message for nobody gets no answer', async () => {
+  const s = await setup((input) => input.body.includes('午饭') ? { silent: true } : { team: [
+    { employeeId: 'emp-browser', work: '打开视频并总结' }, { employeeId: 'emp-maker', work: '按总结创作视频', after: 'emp-browser' },
+  ] });
+  await s.say(SAID);
+  const [open, make] = roomState.current.listTasks(owner);
+  const cancelled = await s.app.inject({ method: 'POST', url: `/room/tasks/${open!.id}/cancel`, payload: { clientMessageId: 'x1' } });
+  expect(cancelled.statusCode).toBe(200);
+  expect(roomState.current.listTasks(owner).map((task) => task.status)).toEqual(['cancelled', 'cancelled']);
+  expect(await s.poll(maker)).toEqual([]);
+  expect(make!.after).toBe(open!.id);
+
+  const before = roomState.current.eventsAfter('room-1', 0, owner).length;
+  await s.say('老王，中午午饭一起吃吗');
+  // Stored, and that is all: no reply, no task.
+  expect(roomState.current.eventsAfter('room-1', 0, owner).length).toBe(before + 1);
+  expect(roomState.current.listTasks(owner)).toHaveLength(2);
+});

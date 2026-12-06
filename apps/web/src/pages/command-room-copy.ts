@@ -151,6 +151,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "已退回": "Returned",
   "等待": "Waiting",
   "等待连接": "Waiting for connection",
+  "等待上一步": "Waiting for the step before it",
   "执行失败": "Failed on the computer",
   "没有做成": "Not done",
   "未完成": "Not done",
