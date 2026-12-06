@@ -3,7 +3,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { loadRoomRows, loadRoomTenants, saveRoomRows, type Queryable } from './pg-room.js';
 import { currentTenant, forEachTenant, tenantScoped } from '../../tenancy.js';
 import { employeesState } from '../employees/index.js';
-import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, workersState } from '../workers/index.js';
+import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, stopRoomRun, workersState } from '../workers/index.js';
 import { linkIdleSince, linkMayBeOnline, linkOnline } from '../workers/presence.js';
 import { knowledgeHooks } from '../knowledge/domain.js';
 import type { PlatformSource, RoomBrain, RoomBrainInput } from './brain.js';
@@ -487,11 +487,24 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     if (last && said) { body.followupTo = last.id; continued = said; }
     else if (!names(body.body)) aboutTask = '没有可以重试的未完成任务。';
   }
+  // In a one-to-one chat the person talks to the employee as they would to someone at work: what they say while it is
+  // busy is for the work in hand. It is added to that task, the run stops and starts again with it, so the employee
+  // reacts now instead of after the task ends (and after everything queued behind it).
+  if (oneToOne && aboutTask === null && continued === undefined && !body.followupTo && fresh) {
+    const busy = room.inFlight(viewer, roomId, body.body);
+    if (busy) {
+      room.addNote(busy, body.body);
+      if (await retryAndSay(viewer, roomId, { taskId: busy.id })) { body.followupTo = busy.id; continued = null; }
+    }
+  }
   // A follow-up that adds to a task still open ("加上上个月的数据", "密码是…，再登录"): the same task takes it and is
   // sent again with it. A question about the task is conversation, answered by its employee.
   if (aboutTask === null && continued === undefined && typeof body.followupTo === 'string' && body.followupTo && fresh) {
     const open = room.continuable(viewer, roomId, body.followupTo, body.body);
-    if (open) {
+    // "继续啊", "再试一次" on a task: that task is sent again as it is. Nothing is added to it, and nothing new is made.
+    const again = !open && asksRetryLast(room.workOf(body.body, roomId)) ? await retryAndSay(viewer, roomId, { taskId: body.followupTo }) : null;
+    if (again) continued = oneToOne ? null : again;
+    else if (open) {
       room.addNote(open, body.body);
       const said = await retryAndSay(viewer, roomId, { taskId: open.id });
       continued = said ? `已把你的补充加到原任务，没有新建任务。\n${said}` : '已把你的补充记到原任务上；它现在没有电脑能接，接上后会带着补充一起做。';
@@ -765,8 +778,14 @@ export const roomModule: FastifyPluginAsync = async (app) => {
       const body = (req.body ?? {}) as { clientMessageId?: string };
       if (!body.clientMessageId) return reply.code(400).send({ error: 'missing_fields' });
       try {
-        const message = roomState.current[action](params.id, viewerFrom(req.headers, req.user), body.clientMessageId);
+        const viewer = viewerFrom(req.headers, req.user);
+        // A cancelled task stops on the employee's computer too: otherwise it runs on and what is sent next waits.
+        const stopping = action === 'cancel' ? roomState.current.listTasks(viewer).find((task) => task.id === params.id) : undefined;
+        const message = roomState.current[action](params.id, viewer, body.clientMessageId);
         await flushRoom();
+        if (stopping && stopping.status === 'cancelled') {
+          await stopRoomRun(stopping).catch((error: unknown) => console.warn(`room cancel could not stop the run: ${error instanceof Error ? error.message : String(error)}`));
+        }
         return message;
       } catch (error) {
         const refused = refusal(error);

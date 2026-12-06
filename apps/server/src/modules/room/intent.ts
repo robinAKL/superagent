@@ -150,7 +150,7 @@ export function isTalk(body: string): boolean {
 }
 
 /** "再试一次" / "在试一次" / "重试" / "再来一次" with no task number: the person means the task that just failed. */
-const RETRY_LAST = /^(那|那就|你|请|麻烦)?(再|在|重新?)(试|试试|来|做|跑|执行)(一下|一次|一遍|下|试)?(吧|啊|呀|看看|看)?[!！。.~\s]*$|^(重试|retry|try again)[!！。.~\s]*$/iu;
+const RETRY_LAST = /^(那|那就|你|请|麻烦)?(再|在|重新?)(试|试试|来|做|跑|执行)(一下|一次|一遍|下|试)?(吧|啊|呀|看看|看)?[!！。.~\s]*$|^(那|那就|你|请|麻烦)?(继续|接着)(做|干|弄|跑|执行|来)?(吧|啊|呀|下去)?[!！。.~\s]*$|^(重试|retry|try again|continue|go on)[!！。.~\s]*$/iu;
 export function asksRetryLast(body: string): boolean {
   return RETRY_LAST.test(body.trim());
 }

@@ -279,6 +279,21 @@ export async function queueRoomDispatch(task: RoomTask, target: { workerId: stri
 }
 
 /**
+ * Tells the employee's computer to stop the run it has for this task (the one sent last): the task was cancelled, or
+ * it is being sent again with something the person added. Without this the computer works the old run to its end and
+ * everything sent after it waits behind it: the employee seems not to react. Returns how many computers were told.
+ */
+export async function stopRoomRun(task: RoomTask): Promise<number> {
+  const runId = roomRunId(task.id, sendNumber(task));
+  let told = 0;
+  for (const worker of await workersState.registry.list(task.tenantId)) {
+    if (worker.revokedAt !== null || !worker.capabilities.roomAssignments?.some((binding) => binding.employeeId === task.employeeId)) continue;
+    if (await workersState.registry.appendEvent(task.tenantId, worker.id, 'cancel', { roomTaskId: runId }, 'super-agent', workersState.now())) told++;
+  }
+  return told;
+}
+
+/**
  * Super Agent sends a task it is resuming or retrying to the employee's computer again: the same task id, with a
  * higher attempt number so Link runs it once more instead of treating it as already done. False when no single
  * bound computer can take it (it then stays assigned, and the heartbeat re-dispatch picks it up later).
@@ -292,6 +307,8 @@ export async function retryRoomDispatch(task: RoomTask): Promise<boolean> {
   const target = await resolveRoomDispatch(sendable, null) ?? (task.projectId ? await resolveRoomDispatch({ ...sendable, projectId: null }, null) : undefined);
   if (!target) return false;
   task.projectId = target.projectId;
+  // The run this replaces stops first, so the computer starts the new one now instead of after the old one ends.
+  await stopRoomRun(task);
   await workersState.registry.releaseRoomDispatch(task.tenantId, task.id);
   await queueRoomDispatch(task, target, sendNumber(task) + 1);
   return true;

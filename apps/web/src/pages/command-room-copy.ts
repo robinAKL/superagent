@@ -6,6 +6,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   "指挥室": "Command room",
   "给员工的说明": "Brief for the employee",
   "完成标准": "Done when",
+  "系统提示": "Notice",
   "后来的补充": "Added later",
   "对方现在不在线，上线后会回复。": "They are offline now and will reply when back.",
   "知识库": "Knowledge",
