@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BackgroundBrowser, SIGN_IN_PAGE, TOOLS, findBrowser, handle, launchOutsideTask, openForSignIn, requestSignIn, runningBrowser, screenshotPath, takeSignInRequest, webUrl } from './browser-mcp.mjs';
+import { BackgroundBrowser, SIGN_IN_PAGE, TOOLS, findBrowser, handle, launchOutsideTask, openForSignIn, requestSignIn, roomUpload, runningBrowser, screenshotPath, takeSignInRequest, webUrl, windowsCommandLine } from './browser-mcp.mjs';
 
 describe('background browser: rules', () => {
   it('opens only web pages', () => {
@@ -279,7 +279,8 @@ describe('a page that waits for its person', { skip: executable ? false : 'no Ch
     await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
     const base = `http://127.0.0.1:${server.address().port}`;
     const folder = await mkdtemp(join(tmpdir(), 'superagent-wait-'));
-    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile') });
+    const pictures = [];
+    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile'), upload: async (name, base64) => { pictures.push({ name, png: Buffer.from(base64, 'base64').subarray(1, 4).toString() }); } });
     t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
 
     await browser.open(base + '/two-factor');
@@ -296,6 +297,11 @@ describe('a page that waits for its person', { skip: executable ? false : 'no Ch
     assert.equal(done.done, true);
     assert.equal(done.page.url, base + '/home');
     assert.match(done.page.text, /欢迎回来/);
+    // The person may be away from this computer: a picture of the waiting page went into the conversation, once.
+    assert.equal(pictures.length, 1);
+    assert.match(pictures[0].name, /^needs-you-127\.0\.0\.1-\d{6}\.png$/);
+    assert.equal(pictures[0].png, 'PNG');
+    assert.match(waiting.screenshot, /A picture of the page was sent to the command room/);
   });
 
   it('gives up after its time limit without closing the page, and notices a page that changes without changing its address', { timeout: 90_000 }, async (t) => {
@@ -329,5 +335,58 @@ describe('a page that waits for its person', { skip: executable ? false : 'no Ch
       { waitForPerson: async (args) => { calls.push(args); return { done: true }; } }, tmpdir());
     assert.deepEqual(calls, [{ message: '请在 GitHub Mobile 里输入 42' }]);
     assert.equal(JSON.parse(reply.result.content[0].text).done, true);
+  });
+});
+
+describe('the employees\' browser is nobody\'s child', () => {
+  it('writes one Windows command line that reads back as the same arguments', () => {
+    const B = String.fromCharCode(92);
+    assert.equal(
+      windowsCommandLine(`C:${B}Program Files${B}Chrome${B}chrome.exe`, [`--user-data-dir=C:${B}a b${B}p${B}`, '--new-window', 'https://x.y/?a=1', 'say "hi"', 'plain']),
+      `"C:${B}Program Files${B}Chrome${B}chrome.exe" "--user-data-dir=C:${B}a b${B}p${B}${B}" --new-window https://x.y/?a=1 "say ${B}"hi${B}"" plain`,
+    );
+  });
+
+  it('on Windows is started by Windows itself, so the client ending everything it started leaves it open', () => {
+    // Codex ends its whole job with the task: a browser its tool started, however detached, closed with every task.
+    const runs = [];
+    const run = (command, args, options) => { runs.push({ command, args, options }); return { stdout: command === 'powershell.exe' ? '7001' : '9999' }; };
+    const child = launchOutsideTask('C:/Program Files/Chrome/chrome.exe', ['--remote-debugging-port=0', 'about:blank'], {}, { platform: 'win32', run, alive: () => true });
+    assert.equal(child.pid, 7001);
+    assert.equal(runs.length, 1, 'no launcher of our own when Windows started it');
+    assert.match(runs[0].args.join(' '), /Invoke-CimMethod -ClassName Win32_Process -MethodName Create/);
+    assert.equal(runs[0].options.env.SUPERAGENT_START_COMMAND, '"C:/Program Files/Chrome/chrome.exe" --remote-debugging-port=0 about:blank');
+  });
+
+  it('falls back to its own launcher where Windows will not start it', () => {
+    const runs = [];
+    const run = (command) => { runs.push(command); if (command === 'powershell.exe') return { stdout: '', status: 1 }; return { stdout: '8002' }; };
+    assert.equal(launchOutsideTask('chrome.exe', ['about:blank'], {}, { platform: 'win32', run, alive: () => true }).pid, 8002);
+    assert.deepEqual(runs, ['powershell.exe', process.execPath]);
+    const broken = (command) => { if (command === 'powershell.exe') throw new Error('no powershell'); return { stdout: '8003' }; };
+    assert.equal(launchOutsideTask('chrome.exe', [], {}, { platform: 'win32', run: broken, alive: () => true }).pid, 8003);
+  });
+
+  it('really outlives a client that ends its whole job', { skip: process.platform !== 'win32' }, async () => {
+    const child = launchOutsideTask(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true });
+    const parent = Number(spawnSync('powershell.exe', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${child.pid}").ParentProcessId`], { encoding: 'utf8' }).stdout.trim());
+    try { process.kill(child.pid); } catch { /* gone */ }
+    assert.ok(child.pid > 0);
+    assert.notEqual(parent, process.pid, 'this process is not its parent');
+  });
+});
+
+describe('a picture for the command room', () => {
+  it('goes through Link\'s bridge for this task, and says so when there is none', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-upload-'));
+    const file = join(folder, 'bridge.json');
+    writeFileSync(file, JSON.stringify({ url: 'http://127.0.0.1:4555/room-docs', secret: 's3' }));
+    const sent = [];
+    const request = async (url, init) => { sent.push({ url, auth: init.headers.authorization, body: JSON.parse(init.body) }); return { ok: true, json: async () => ({ document: { id: 'd1' } }) }; };
+    await roomUpload('needs-you.png', 'AAAA', { SUPERAGENT_ROOM_DOCS_FILE: file }, request);
+    assert.deepEqual(sent, [{ url: 'http://127.0.0.1:4555/room-docs/upload', auth: 'Bearer s3', body: { name: 'needs-you.png', base64: 'AAAA' } }]);
+    await assert.rejects(roomUpload('x.png', 'AAAA', {}, request), /not available/);
+    await assert.rejects(roomUpload('x.png', 'AAAA', { SUPERAGENT_ROOM_DOCS_FILE: file }, async () => ({ ok: false })), /could not be sent/);
+    await rm(folder, { recursive: true, force: true });
   });
 });

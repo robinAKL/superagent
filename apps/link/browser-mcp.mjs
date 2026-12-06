@@ -155,7 +155,7 @@ export const TOOLS = [
   {
     name: 'browser_wait_for_person',
     description: 'The open page is waiting for something only the person can do away from you: approve the sign-in on their phone, type the number the page shows into an app, scan a code. '
-      + 'Keeps the page open and waits for it to move on. The person is told `message` in the command room at once, so say exactly what to do and include any number or code the page shows. '
+      + 'Keeps the page open and waits for it to move on. The person is told `message` in the command room at once, with a picture of the page as it is now, so say exactly what to do and include any number or code the page shows. '
       + 'Returns done: true with the page once it has moved on (carry on with the task), or done: false while it is still waiting: call it again with the same message. '
       + 'gaveUp: true means nobody acted in ten minutes: report that, and leave the page open. Never close the browser, open another page or call browser_sign_in_window while a page is waiting like this.',
     inputSchema: {
@@ -182,12 +182,14 @@ export const TOOLS = [
  */
 export function launchOutsideTask(file, args, options = {}, { platform = process.platform, run = spawnSync, alive = isAlive } = {}) {
   if (platform !== 'win32') return spawn(file, args, options);
+  let pid = startThroughWindows(file, args, run);
   const starter = 'const { spawn } = require("node:child_process");'
     + 'const [file, hide, ...args] = process.argv.slice(1);'
     + 'const child = spawn(file, args, { detached: true, stdio: "ignore", windowsHide: hide === "1" });'
     + 'child.on("error", () => process.exit(2)); if (child.pid) { process.stdout.write(String(child.pid)); child.unref(); }';
-  const started = run(process.execPath, ['-e', starter, file, options.windowsHide ? '1' : '0', ...args], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
-  const pid = Number(String(started.stdout ?? '').trim()) || 0;
+  // Windows would not start it (its management service is off or locked down): the launcher that only escapes taskkill.
+  const started = pid ? null : run(process.execPath, ['-e', starter, file, options.windowsHide ? '1' : '0', ...args], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+  if (!pid) pid = Number(String(started.stdout ?? '').trim()) || 0;
   if (!pid) throw new Error('The background browser could not be started.' + (started.stderr ? ' ' + String(started.stderr).trim().slice(-300) : ''));
   const child = new EventEmitter();
   child.pid = pid;
@@ -201,6 +203,35 @@ export function launchOutsideTask(file, args, options = {}, { platform = process
   // Started: stop watching (the browser outlives this process on purpose).
   child.unref = () => { if (watch) clearInterval(watch); };
   return child;
+}
+
+/** One Windows command line from a program and its arguments, quoted the way CreateProcess reads them back. */
+export function windowsCommandLine(file, args) {
+  return [file, ...args].map((part) => {
+    const text = String(part);
+    if (text && !/[\s"]/.test(text)) return text;
+    return '"' + text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
+  }).join(' ');
+}
+
+/**
+ * Asks Windows itself (its management service, WMI) to start the program, and returns its pid, or 0 when that did not
+ * work. A program started that way is nobody's child here. That matters because Codex puts everything it starts, and
+ * everything those start, in one job that Windows ends with the task: a browser started by the launcher below, though
+ * detached, was in that job, so the employees' browser closed every time a task finished, whatever page it was on.
+ */
+function startThroughWindows(file, args, run) {
+  try {
+    const script = '$ErrorActionPreference = "Stop"; '
+      + '$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:SUPERAGENT_START_COMMAND }; '
+      + 'if ($made.ReturnValue -eq 0) { [Console]::Out.Write($made.ProcessId) }';
+    const started = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+      encoding: 'utf8', windowsHide: true, timeout: 30_000, env: { ...process.env, SUPERAGENT_START_COMMAND: windowsCommandLine(file, args) },
+    });
+    return Number(String(started?.stdout ?? '').trim()) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 function isAlive(pid) {
@@ -219,6 +250,7 @@ export class BackgroundBrowser {
   #port = 0;
   #secrets;
   #viaLink;
+  #upload;
   #next = 1;
   /** The page a person is being waited for: its address, and since when. */
   #waitingFor = null;
@@ -227,8 +259,9 @@ export class BackgroundBrowser {
 
   /** `visible`: a window the person at the computer can watch; otherwise headless. Driven the same way either way. */
   /** `viaLink`: Link started this task and opens the sign-in window itself when the task ends (requestSignIn). */
-  constructor({ executable = findBrowser(), profile, visible = false, launch = launchOutsideTask, request = fetch, secrets = roomSecret, viaLink = false } = {}) {
+  constructor({ executable = findBrowser(), profile, visible = false, launch = launchOutsideTask, request = fetch, secrets = roomSecret, viaLink = false, upload = roomUpload } = {}) {
     this.#viaLink = viaLink;
+    this.#upload = upload;
     this.#secrets = secrets;
     this.#executable = executable;
     this.#profile = profile;
@@ -390,8 +423,11 @@ export class BackgroundBrowser {
     await this.#start();
     const address = async () => String(await this.#evaluate('location.href').catch(() => '')).split('#')[0];
     const here = await address();
-    if (!this.#waitingFor || this.#waitingFor.url !== here) this.#waitingFor = { url: here, since: now() };
-    const { url, since } = this.#waitingFor;
+    if (!this.#waitingFor || this.#waitingFor.url !== here) {
+      this.#waitingFor = { url: here, since: now(), shown: await this.#showPerson(here) };
+    }
+    const { url, since, shown } = this.#waitingFor;
+    const picture = shown ? { screenshot: `A picture of the page was sent to the command room (${shown}).` } : {};
     const text = typeof gone === 'string' ? gone.trim() : '';
     const moved = async () => {
       const at = await address();
@@ -413,7 +449,25 @@ export class BackgroundBrowser {
       this.#waitingFor = null;
       return { done: false, gaveUp: true, waitedSeconds, note: 'Nobody acted in time. The page is still open as it was: report that the person did not confirm, and that they can ask you to retry.' };
     }
-    return { done: false, waitedSeconds, note: 'Still waiting for the person; the page is open as it was. Call browser_wait_for_person again with the same message. Do not close the browser or open anything else.' };
+    return { done: false, waitedSeconds, ...picture, note: 'Still waiting for the person; the page is open as it was. Call browser_wait_for_person again with the same message. Do not close the browser or open anything else.' };
+  }
+
+  /**
+   * The person may be nowhere near this computer: a picture of the page that is waiting for them goes into the
+   * conversation, so they see what it asks (the number to type, the code to scan). Returns the file's name, or null
+   * when it could not be sent (the wait goes on all the same).
+   */
+  async #showPerson(address) {
+    try {
+      const { data } = await this.#send('Page.captureScreenshot', { format: 'png' });
+      let host = 'page';
+      try { host = new URL(address).hostname.replace(/[^\w.-]/g, '') || 'page'; } catch { /* no address */ }
+      const name = `needs-you-${host}-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.png`;
+      await this.#upload(name, data);
+      return name;
+    } catch {
+      return null;
+    }
   }
 
   /** The task is over: let go of the browser, which stays open on its last page for the person and the next task. */
@@ -566,6 +620,26 @@ export async function roomSecret(secretId, env = process.env, request = fetch) {
     throw new Error({ secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.' }[data?.error] ?? 'The credential could not be read.');
   }
   return data;
+}
+
+/** Link's loopback bridge for this task (the room's documents and credentials), or null when Link did not start it. */
+function roomBridge(env) {
+  try {
+    const { url, secret } = JSON.parse(readFileSync(env.SUPERAGENT_ROOM_DOCS_FILE ?? '', 'utf8'));
+    if (typeof url === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/room-docs$/.test(url) && typeof secret === 'string' && secret) return { url, secret };
+  } catch { /* not started by Link for a room task */ }
+  return null;
+}
+
+/** Puts a file (base64) into the command room's conversation as this task's employee. */
+export async function roomUpload(name, base64, env = process.env, request = fetch) {
+  const link = roomBridge(env);
+  if (!link) throw new Error('The command room is not available for this task.');
+  const response = await request(`${link.url}/upload`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + link.secret }, body: JSON.stringify({ name, base64 }),
+  });
+  if (!response.ok) throw new Error('The picture could not be sent to the command room.');
+  return response.json().catch(() => ({}));
 }
 
 /** The first page shown when the person opens the employees' browser to sign in. */

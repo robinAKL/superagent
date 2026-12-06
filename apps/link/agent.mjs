@@ -160,7 +160,7 @@ export function personWaitMessage(item) {
     if (typeof call.name !== 'string' || !call.name.endsWith('browser_wait_for_person')) continue;
     let input = call.input;
     if (typeof input === 'string') { try { input = JSON.parse(input); } catch { input = null; } }
-    const said = typeof input?.message === 'string' ? input.message.replace(/s+/g, ' ').trim().slice(0, 500) : '';
+    const said = typeof input?.message === 'string' ? input.message.replace(/\s+/g, ' ').trim().slice(0, 500) : '';
     return said ? `${PERSON_WAIT_PREFIX}${said}` : PERSON_WAIT_DEFAULT;
   }
   return null;
