@@ -235,6 +235,8 @@ export async function dispatchWaitingRoomTasks(tenantId: string, employeeId: str
     if (await workersState.registry.appendEvent(task.tenantId, target.workerId, 'wake', {
       roomTaskId: roomRunId(task.id, sendNumber(task)), projectId: target.projectId, prompt: roomState.current.dispatchPrompt(task), attempt: sendNumber(task),
       ...groupOf(task),
+    ...saidOf(task),
+      ...saidOf(task),
     }, 'super-agent', workersState.now(), task.id)) sent++;
   }
   return sent;
@@ -252,6 +254,15 @@ function groupOf(task: RoomTask): { room?: { id: string; name: string; folder: s
   return info ? { room: { id: info.id, name: info.name, folder: info.folder ?? info.id } } : {};
 }
 
+/**
+ * Who said it, where, and in what words. An employee that is in the middle of a task and waiting for this same person
+ * (to confirm on their phone, to scan a code) is given what they say next in that conversation at once, instead of
+ * finding it as another task after the wait has run out.
+ */
+function saidOf(task: RoomTask): { said: { roomId: string; userId: string; text: string } } {
+  return { said: { roomId: task.roomId, userId: task.createdByUserId, text: task.title.slice(0, 2_000) } };
+}
+
 /** The wake number Link compares: how many times the task has been sent again (0 for the first send). */
 const sendNumber = (task: RoomTask) => task.watch?.sends ?? task.watch?.attempts ?? 0;
 
@@ -262,6 +273,7 @@ export async function queueRoomDispatch(task: RoomTask, target: { workerId: stri
     prompt: roomState.current.dispatchPrompt(task),
     attempt,
     ...groupOf(task),
+    ...saidOf(task),
   }, 'super-agent', workersState.now(), task.id);
 }
 

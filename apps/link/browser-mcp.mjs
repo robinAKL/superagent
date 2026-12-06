@@ -252,6 +252,7 @@ export class BackgroundBrowser {
   #secrets;
   #viaLink;
   #upload;
+  #heard;
   #next = 1;
   /** The page a person is being waited for: its address, and since when. */
   #waitingFor = null;
@@ -260,9 +261,10 @@ export class BackgroundBrowser {
 
   /** `visible`: a window the person at the computer can watch; otherwise headless. Driven the same way either way. */
   /** `viaLink`: Link started this task and opens the sign-in window itself when the task ends (requestSignIn). */
-  constructor({ executable = findBrowser(), profile, visible = false, launch = launchOutsideTask, request = fetch, secrets = roomSecret, viaLink = false, upload = roomUpload } = {}) {
+  constructor({ executable = findBrowser(), profile, visible = false, launch = launchOutsideTask, request = fetch, secrets = roomSecret, viaLink = false, upload = roomUpload, heard = roomHeard } = {}) {
     this.#viaLink = viaLink;
     this.#upload = upload;
+    this.#heard = heard;
     this.#secrets = secrets;
     this.#executable = executable;
     this.#profile = profile;
@@ -436,6 +438,12 @@ export class BackgroundBrowser {
     const picture = shown ? { screenshot: `A picture of the page was sent to the command room (${shown}).` } : {};
     const text = typeof gone === 'string' ? gone.trim() : '';
     for (const until = now() + stepMs; ;) {
+      const personSaid = await this.heard();
+      if (personSaid.length) {
+        // A fresh wait afterwards: the page may look different once the employee has done what was said.
+        this.#waitingFor = null;
+        return { done: false, personSaid, page: await this.read(), note: PERSON_SAID_NOTE };
+      }
       const at = await address();
       const said = at && at === url ? await this.#evaluate('document.body ? document.body.innerText : ""').catch(() => null) : null;
       // No address for a moment: the page is on its way somewhere else.
@@ -464,6 +472,16 @@ export class BackgroundBrowser {
       return { done: false, gaveUp: true, waitedSeconds, note: 'Nobody acted in time. The page is still open as it was: report that the person did not confirm, and that they can ask you to retry.' };
     }
     return { done: false, waitedSeconds, ...picture, note: 'Still waiting for the person; the page is open as it was. Call browser_wait_for_person again with the same message. Do not close the browser or open anything else.' };
+  }
+
+  /** What the person has said in the conversation since this task began (never throws: nothing heard is an empty list). */
+  async heard() {
+    try {
+      const messages = await this.#heard();
+      return Array.isArray(messages) ? messages.filter((text) => typeof text === 'string' && text.trim()) : [];
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -645,6 +663,24 @@ function roomBridge(env) {
   return null;
 }
 
+/** Said with what the person said meanwhile: the employee decides what it means for the work in hand. */
+export const PERSON_SAID_NOTE = 'personSaid is what the person you are working for has just said in the conversation, while you were working. Read it now and judge: '
+  + 'if it adds to or changes what you are doing (for example "use the QR code", "it timed out, refresh"), do that at once; if it is a different matter, finish what you are doing first and then do it too. '
+  + 'Say in your report what you did about it. It will not be sent to you again.';
+
+/** What the person has said in this conversation while the task runs: Link hands over the messages queued behind it. */
+export async function roomHeard(env = process.env, request = fetch) {
+  const link = roomBridge(env);
+  if (!link) return [];
+  const response = await request(`${link.url}/person-said`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + link.secret }, body: '{}',
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (!response.ok) return [];
+  const data = await response.json().catch(() => ({}));
+  return Array.isArray(data?.messages) ? data.messages : [];
+}
+
 /** Puts a file (base64) into the command room's conversation as this task's employee. */
 export async function roomUpload(name, base64, env = process.env, request = fetch) {
   const link = roomBridge(env);
@@ -716,6 +752,11 @@ export async function handle(message, browser, output) {
       else if (params?.name === 'browser_sign_in_window') value = await browser.signInWindow(args.url);
       else if (params?.name === 'browser_wait_for_person') value = await browser.waitForPerson(args);
       else return { id, error: { code: -32602, message: 'Unknown tool' } };
+      // What the person said while the employee was working reaches it with the next thing it does in the browser.
+      if (value && typeof value === 'object' && !value.personSaid && typeof browser.heard === 'function') {
+        const personSaid = await browser.heard();
+        if (personSaid.length) value = { ...value, personSaid, note: value.note ? `${value.note} ${PERSON_SAID_NOTE}` : PERSON_SAID_NOTE };
+      }
       return { id, result: { content: [{ type: 'text', text: JSON.stringify(value) }] } };
     } catch (error) {
       return { id, result: { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] } };
