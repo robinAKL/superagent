@@ -6,6 +6,7 @@ import { IncomingNotice } from './direct-unread';
 import { LinkRunLog } from './LinkRunLog';
 import { LocalClients } from './LocalClients';
 import { agentLabel, clientUsers, LINK_INSTALLER_URL, projectFolder, type LinkDevice } from './link-devices';
+import { EmployeeRename } from './EmployeeRename';
 import { OwnEmployeeForm } from './OwnEmployee';
 import { PermissionMode, ToolRules, type PermissionModeName } from './PermissionMode';
 import { WorkerApprovals } from './WorkerApprovals';
@@ -138,6 +139,7 @@ export function ConsolePage() {
                   <strong>@{employee.name}</strong>
                   {employee.duty ? <span className="helper"> · {employee.duty}</span> : null}
                   <span className="helper"> · {employee.status === 'paused' ? t('paused') : on.length ? on.map((device) => t('onComputer').replace('{name}', device.name)).join('、') : t('notOnComputer')}</span>
+                  {' '}<EmployeeRename employeeId={employee.id} name={employee.name} lang={lang} onRenamed={() => void load()} />
                 </li>
               );
             })}
@@ -185,6 +187,8 @@ export function ConsolePage() {
               {bound.length === 0 ? <p className="helper">{t('noEmployees')}</p> : bound.map((employeeId) => (
                 <div key={employeeId} className="console-employee" data-console-employee={employeeId}>
                   <strong>@{names.get(employeeId) ?? employeeId}</strong>
+                  {names.has(employeeId) && mine.some((employee) => employee.id === employeeId)
+                    ? <> <EmployeeRename employeeId={employeeId} name={names.get(employeeId)!} lang={lang} onRenamed={() => void load()} /></> : null}
                   {roomAssignments.filter((binding) => binding.employeeId === employeeId).map(({ projectId }) => {
                     const project = projects.find((item) => item.id === projectId);
                     return <small key={projectId} className="helper">
