@@ -631,3 +631,33 @@ describe('a publish page built for a mouse and a keyboard', { skip: executable ?
     assert.match(clicked.text, /cover editor opened/);
   });
 });
+
+describe('a button inside one of the page\'s own widgets', { skip: executable ? false : 'no Chrome or Edge on this machine' }, () => {
+  // Like RedNote's editor: the side menu has 发布笔记, and the red 发布 at the bottom is <xhs-publish-btn> whose words
+  // are in a closed shadow root, which no script in the page can look into.
+  const PAGE = '<title>编辑笔记</title>'
+    + '<nav><div class="publish-video"><span class="btn-text">发布笔记</span></div></nav>'
+    + '<p id="where">editing</p>'
+    + '<xhs-publish-btn></xhs-publish-btn>'
+    + '<script>'
+    + 'document.querySelector(".publish-video").addEventListener("click", () => { document.getElementById("where").innerText = "side menu opened"; });'
+    + 'customElements.define("xhs-publish-btn", class extends HTMLElement { constructor() { super(); const root = this.attachShadow({ mode: "closed" });'
+    + 'root.innerHTML = "<div class=\\"bar\\"><button class=\\"draft\\">暂存离开</button> <button class=\\"red\\" style=\\"background:red;color:#fff;padding:8px 24px\\">发布</button></div>";'
+    + 'root.querySelector(".red").addEventListener("click", (e) => { document.getElementById("where").innerText = e.isTrusted ? "published" : "script click ignored"; }); } });'
+    + '</script>';
+
+  it('is listed, and clicked by its exact words instead of a side-menu item that only contains them', { timeout: 60_000 }, async (t) => {
+    const server = createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(PAGE); });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-widget-'));
+    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile'), upload: async () => {}, heard: async () => [] });
+    t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
+    const page = await browser.open('http://127.0.0.1:' + server.address().port + '/');
+    assert.doesNotMatch(page.text, /暂存离开/);
+    assert.deepEqual(page.widgetControls, ['暂存离开', '发布']);
+    const clicked = await browser.click({ text: '发布' });
+    assert.match(clicked.text, /published/);
+    // Words only a side-menu item contains still reach it when nothing has exactly those words.
+    assert.match((await browser.click({ text: '发布笔' })).text, /side menu opened/);
+  });
+});
