@@ -1,12 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BackgroundBrowser, PERSON_SAID_NOTE, SIGN_IN_PAGE, TOOLS, findBrowser, handle, launchOutsideTask, openForSignIn, requestSignIn, roomHeard, roomUpload, runningBrowser, screenshotPath, takeSignInRequest, webUrl, windowsCommandLine } from './browser-mcp.mjs';
+import { BackgroundBrowser, PERSON_SAID_NOTE, SIGN_IN_PAGE, TOOLS, findBrowser, handle, launchOutsideTask, openForSignIn, requestSignIn, roomHeard, roomUpload, runningBrowser, screenshotPath, takeSignInRequest, uploadPaths, webUrl, windowsCommandLine } from './browser-mcp.mjs';
 
 describe('background browser: rules', () => {
   it('opens only web pages', () => {
@@ -496,5 +496,92 @@ describe('a page waiting for its person, when the person speaks', { skip: execut
     assert.deepEqual(heard.personSaid, ['用qr码']);
     assert.equal(heard.note, PERSON_SAID_NOTE);
     assert.match(heard.page.text, /QR code/);
+  });
+});
+
+describe('files for a page to upload', () => {
+  it('are found in the project folder, by path or by the name of a file downloaded from the room; a missing one is named', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-upload-paths-'));
+    mkdirSync(join(folder, 'room-documents'));
+    writeFileSync(join(folder, 'room-documents', 'video-v2.mp4'), 'video');
+    writeFileSync(join(folder, 'cover.png'), 'cover');
+    assert.deepEqual(uploadPaths(folder, ['room-documents/video-v2.mp4', 'cover.png']), [join(folder, 'room-documents', 'video-v2.mp4'), join(folder, 'cover.png')]);
+    assert.deepEqual(uploadPaths(folder, 'video-v2.mp4'), [join(folder, 'room-documents', 'video-v2.mp4')]);
+    assert.deepEqual(uploadPaths(folder, [join(folder, 'cover.png')]), [join(folder, 'cover.png')]);
+    assert.throws(() => uploadPaths(folder, ['nowhere.mp4']), /nowhere.mp4.*room_document_download/);
+    assert.throws(() => uploadPaths(folder, ['room-documents']), /no file/);
+    assert.throws(() => uploadPaths(folder, []), /Give the files/);
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  it('is a tool the employee is offered, and told to use instead of the file window', async () => {
+    const tool = TOOLS.find(({ name }) => name === 'browser_upload');
+    assert.deepEqual(tool.inputSchema.required, ['files']);
+    assert.match(tool.description, /only way to upload/);
+    const calls = [];
+    const browser = { upload: async (folder, args) => { calls.push([folder, args]); return { uploaded: ['a.mp4'], page: { title: 'Publish' } }; } };
+    const answer = await handle({ id: 1, method: 'tools/call', params: { name: 'browser_upload', arguments: { files: ['a.mp4'], text: '上传视频' } } }, browser, 'C:/project');
+    assert.deepEqual(JSON.parse(answer.result.content[0].text), { uploaded: ['a.mp4'], page: { title: 'Publish' } });
+    assert.deepEqual(calls, [['C:/project', { files: ['a.mp4'], text: '上传视频' }]]);
+  });
+});
+
+describe('a page that takes a file from this computer', { skip: executable ? false : 'no Chrome or Edge on this machine' }, () => {
+  const PAGE = '<title>Publish</title><h1>Publish</h1>'
+    + '<button id="pick-video">上传视频</button><input id="video" type="file" accept="video/*" style="display:none">'
+    + '<button id="pick-cover">上传封面</button>'
+    + '<input id="cover" type="file" accept=".png,.jpg" style="display:none">'
+    + '<p id="got-video">no video</p><p id="got-cover">no cover</p><p id="got-made">no attachment</p>'
+    + '<button id="pick-made">添加附件</button>'
+    + '<script>'
+    + 'const show = (id, input) => { const f = input.files[0]; document.getElementById(id).innerText = f ? "chosen " + f.name + " " + f.size + " bytes" : "none"; };'
+    + 'const video = document.getElementById("video"), cover = document.getElementById("cover");'
+    + 'video.onchange = () => show("got-video", video); cover.onchange = () => show("got-cover", cover);'
+    + 'document.getElementById("pick-video").onclick = () => video.click();'
+    + 'document.getElementById("pick-cover").onclick = () => cover.click();'
+    // A file field that is never in the page: made on the click, as many upload buttons do.
+    + 'document.getElementById("pick-made").onclick = () => { const made = document.createElement("input"); made.type = "file"; made.onchange = () => show("got-made", made); made.click(); };'
+    + '</script>';
+
+  it('is given the file without any file window: by the page\'s own field, by its button, and by a field made on the click', { timeout: 90_000 }, async (t) => {
+    const server = createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(req.url === '/plain' ? '<title>Plain</title><h1>Nothing to upload here</h1>' : PAGE); });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-upload-'));
+    mkdirSync(join(folder, 'room-documents'));
+    writeFileSync(join(folder, 'room-documents', 'taxtidy-video-v2.mp4'), 'x'.repeat(2048));
+    writeFileSync(join(folder, 'room-documents', 'taxtidy-cover-v2.png'), 'y'.repeat(512));
+    writeFileSync(join(folder, 'notes.txt'), 'z'.repeat(7));
+    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile'), upload: async () => {}, heard: async () => [] });
+    t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
+    await browser.open(base + '/');
+
+    // No selector: each file goes to the field that takes its kind.
+    const video = await browser.upload(folder, { files: ['room-documents/taxtidy-video-v2.mp4'] });
+    assert.deepEqual(video.uploaded, ['taxtidy-video-v2.mp4']);
+    assert.match(video.page.text, /chosen taxtidy-video-v2.mp4 2048 bytes/);
+    assert.match(video.page.text, /no cover/);
+    const cover = await browser.upload(folder, { files: ['taxtidy-cover-v2.png'] });
+    assert.match(cover.page.text, /chosen taxtidy-cover-v2.png 512 bytes/);
+
+    // A text file is not put into a field that takes only videos or only pictures.
+    await assert.rejects(browser.upload(folder, { files: ['notes.txt'] }), /no place to upload/);
+    assert.match((await browser.read()).text, /chosen taxtidy-video-v2.mp4 2048 bytes/);
+    // By the visible text of the button that would open the file window, whose field exists only for that click.
+    const made = await browser.upload(folder, { files: ['notes.txt'], text: '添加附件' });
+    assert.match(made.page.text, /chosen notes.txt 7 bytes/);
+    assert.equal(made.page.text.split('chosen notes.txt').length, 2, 'it went to that button, and nowhere else');
+    assert.match(made.page.text, /chosen taxtidy-video-v2.mp4 2048 bytes/);
+    // By the selector of a file field, and through the tool as the employee calls it.
+    await browser.open(base + '/');
+    const answer = await handle({ id: 3, method: 'tools/call', params: { name: 'browser_upload', arguments: { files: ['room-documents/taxtidy-cover-v2.png'], selector: '#cover' } } }, browser, folder);
+    assert.match(JSON.parse(answer.result.content[0].text).page.text, /chosen taxtidy-cover-v2.png 512 bytes/);
+
+    // A file that is not on this computer, and a page with nowhere to put one, are said plainly.
+    const missing = await handle({ id: 4, method: 'tools/call', params: { name: 'browser_upload', arguments: { files: ['gone.mp4'] } } }, browser, folder);
+    assert.equal(missing.result.isError, true);
+    assert.match(missing.result.content[0].text, /no file gone.mp4/);
+    await browser.open(base + '/plain');
+    await assert.rejects(browser.upload(folder, { files: ['notes.txt'] }), /no place to upload/);
   });
 });

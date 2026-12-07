@@ -17,7 +17,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -65,6 +65,22 @@ export function screenshotPath(folder, name) {
   return resolve(folder, base.toLowerCase().endsWith('.png') ? base : `${base}.png`);
 }
 
+/**
+ * The files to upload, as full paths: a path in the project folder, a full path, or just the name of a file the
+ * employee downloaded from the room (room-documents/<name>). A file that is not there is named, so the employee
+ * fetches it instead of the page being given nothing.
+ */
+export function uploadPaths(folder, files) {
+  const list = (Array.isArray(files) ? files : [files]).filter((file) => typeof file === 'string' && file.trim());
+  if (!list.length) throw new Error('Give the files to upload: paths in the project folder, for example room-documents/video.mp4.');
+  return list.map((file) => {
+    const isFile = (path) => { try { return statSync(path).isFile(); } catch { return false; } };
+    const found = [resolve(folder, file), resolve(folder, 'room-documents', basename(file))].find(isFile);
+    if (!found) throw new Error(`There is no file ${file} on this computer. Download it into the project folder first (room_document_download), then upload it.`);
+    return found;
+  });
+}
+
 /** The page as text a model can read: title, address, visible text and the first links. */
 const READ_PAGE = `(() => {
   const text = (document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n');
@@ -84,6 +100,32 @@ const FIND = `(target) => {
   const items = [...document.querySelectorAll('a, button, input[type=submit], input[type=button], [role=button], label, summary')];
   return items.find((el) => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase() === want)
     || items.find((el) => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase().includes(want));
+}`;
+
+/**
+ * The file field to give files to: the one named, else the page's own (also inside open shadow roots), preferring one
+ * that accepts these files and never one that does not (a cover picture is not put where the video goes). Returns nothing when the named element is not a file field (it is the button to click).
+ */
+const FILE_FIELD = `(target) => {
+  const isFile = (el) => el && el.tagName === 'INPUT' && el.type === 'file';
+  if (target.selector || target.text) {
+    const el = (${FIND})(target);
+    if (isFile(el)) return el;
+    const inside = el && el.querySelector ? el.querySelector('input[type=file]') : null;
+    const labelled = el && el.tagName === 'LABEL' && el.control;
+    return isFile(inside) ? inside : isFile(labelled) ? labelled : undefined;
+  }
+  const all = [];
+  const walk = (root) => { for (const el of root.querySelectorAll('*')) { if (isFile(el)) all.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
+  walk(document);
+  const kinds = target.names.map((name) => name.slice(name.lastIndexOf('.')).toLowerCase());
+  const video = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v'], image = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'];
+  const takes = (el) => {
+    const accept = (el.accept || '').toLowerCase();
+    if (!accept) return 1;
+    return kinds.every((kind) => accept.includes(kind) || (accept.includes('video/') && video.includes(kind)) || (accept.includes('image/') && image.includes(kind))) ? 2 : 0;
+  };
+  return all.filter((el) => takes(el) === 2)[0] || all.filter((el) => takes(el) === 1)[0];
 }`;
 
 const CLICK = `((target) => {
@@ -136,6 +178,21 @@ export const TOOLS = [
         selector: { type: 'string' }, value: { type: 'string' }, submit: { type: 'boolean' },
         secretId: { type: 'string', description: 'A credential from room_secrets_list / room_secret_wait, typed instead of value.' },
         field: { type: 'string', enum: ['value', 'username'], description: 'With secretId: "username" types the account of a login, otherwise the secret itself.' },
+      },
+    },
+  },
+  {
+    name: 'browser_upload',
+    description: 'Give files on this computer to the page in the background browser: a video, picture or document for an upload button or file field (a post, a form, an attachment). '
+      + 'The page\'s file window never opens and cannot be clicked, and browser_type cannot fill a file field: this is the only way to upload. '
+      + 'files are paths in the project folder (for example room-documents/video.mp4) or full paths. Without selector or text, the page\'s own file field is used; '
+      + 'pass selector (a file field, or the button that opens the file window) or text (that button\'s visible text) when the page has several. '
+      + 'Returns the page afterwards: read it to see the upload going on or finished before you continue.',
+    inputSchema: {
+      type: 'object', required: ['files'],
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: 'One or more files on this computer.' },
+        selector: { type: 'string' }, text: { type: 'string' },
       },
     },
   },
@@ -406,6 +463,40 @@ export class BackgroundBrowser {
       if (!text) throw new Error('This credential has no account name. Ask for a login (kind login) if you need one.');
     }
     return this.#act(TYPE, { selector, value: text, submit: Boolean(submit) });
+  }
+
+  /**
+   * Gives files on this computer to the page. A page's file window is the operating system's: nothing in the page can
+   * click it, and a script may not set a file field's value, so an employee asked to post a video stopped at the
+   * upload button. The browser itself may set the files of a file field, which is what choosing them by hand does.
+   */
+  async upload(folder, { files, selector, text } = {}) {
+    const paths = uploadPaths(folder, files);
+    await this.#start();
+    const pick = `(${FILE_FIELD})(${JSON.stringify({ selector, text, names: paths.map((path) => basename(path)) })})`;
+    const found = async () => (await this.#send('Runtime.evaluate', { expression: pick, returnByValue: false })).result;
+    let field = await found();
+    let backendNodeId = null;
+    if (field?.subtype !== 'node' && (selector || text)) {
+      // Not a file field: the button that opens the file window. Catch that window instead of letting it open.
+      await this.#send('Page.setInterceptFileChooserDialog', { enabled: true });
+      try {
+        const opened = this.#event('Page.fileChooserOpened', 5_000);
+        // A page may open its file window only on a person's click: this click counts as one.
+        const clicked = await this.#send('Runtime.evaluate', { expression: `${CLICK}(${JSON.stringify({ selector, text })})`, returnByValue: true, userGesture: true });
+        const outcome = clicked.result?.value;
+        if (outcome === 'not_found') throw new Error('Nothing on the page matched. Read the page and use a selector or visible text that is there.');
+        backendNodeId = (await opened)?.backendNodeId ?? null;
+      } finally {
+        await this.#send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+      }
+      // Some pages add their file field only once the button is clicked, and open no window.
+      if (!backendNodeId) field = await (async () => (await this.#send('Runtime.evaluate', { expression: `(${FILE_FIELD})(${JSON.stringify({ names: paths.map((path) => basename(path)) })})`, returnByValue: false })).result)();
+    }
+    if (!backendNodeId && field?.subtype !== 'node') throw new Error('This page has no place to upload a file right now. Read the page: open its upload step first, or pass the selector or visible text of the upload button meant for this kind of file.');
+    await this.#send('DOM.setFileInputFiles', backendNodeId ? { files: paths, backendNodeId } : { files: paths, objectId: field.objectId });
+    await this.#settle();
+    return { uploaded: paths.map((path) => basename(path)), page: await this.read() };
   }
 
   async screenshot(folder, name) {
@@ -747,6 +838,7 @@ export async function handle(message, browser, output) {
       else if (params?.name === 'browser_read') value = await browser.read();
       else if (params?.name === 'browser_click') value = await browser.click(args);
       else if (params?.name === 'browser_type') value = await browser.type(args);
+      else if (params?.name === 'browser_upload') value = await browser.upload(output, args);
       else if (params?.name === 'browser_screenshot') value = { saved: await browser.screenshot(output, args.name) };
       else if (params?.name === 'browser_close') value = await browser.quit();
       else if (params?.name === 'browser_sign_in_window') value = await browser.signInWindow(args.url);
