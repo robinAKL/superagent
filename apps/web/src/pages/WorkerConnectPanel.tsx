@@ -1,11 +1,11 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { LocalClients, type ClientUsers } from './LocalClients';
+import { LocalClients } from './LocalClients';
 import { LinkRunLog } from './LinkRunLog';
 import { api } from '../api';
 import { useLang, useT, type Dict, type Lang } from '../i18n';
 import { EmployeeRename } from './EmployeeRename';
 import { WorkspaceFolders } from './WorkspaceFolders';
-import { agentLabel, allowsBinding, LINK_INSTALLER_URL, projectFolder, useLinkDevices, type LinkBinding, type LinkDevice } from './link-devices';
+import { agentLabel, allowsBinding, clientUsers, LINK_INSTALLER_URL, projectFolder, useLinkDevices, type LinkBinding, type LinkDevice } from './link-devices';
 
 const TEXT = {
   en: {
@@ -245,19 +245,6 @@ function DeviceBindings({ worker, employees, employeesLoaded, boundEmployees, de
       <button className="btn primary" disabled={busy || !employeeId || !projectId}>{t('bind')}</button>
     </form> : projects.length ? null : <p className="helper">{t('noProjects')}</p>}
   </>;
-}
-
-/** Which bound employee uses which client on this computer, and in which folder. Exported for tests. */
-export function clientUsers(worker: LinkDevice, employees: EmployeeChoice[]): ClientUsers {
-  const { projects = [], roomAssignments = [] } = worker.capabilities;
-  const users: ClientUsers = {};
-  for (const binding of roomAssignments) {
-    const project = projects.find(item => item.id === binding.projectId);
-    if (!project) continue;
-    const employee = employees.find(item => item.id === binding.employeeId)?.name ?? binding.employeeId;
-    (users[project.agent] ??= []).push({ employee, folder: projectFolder(project) });
-  }
-  return users;
 }
 
 /** Puts elements in place of {name} placeholders in a translated sentence. */

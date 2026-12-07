@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { LINK_AGENT_LABELS, type LinkAgent } from '@superagent/shared';
 import { api } from '../api';
 import { useT } from '../i18n';
-import type { LinkDevice } from './link-devices';
+import type { ClientUsers, LinkDevice } from './link-devices';
 
 /**
  * The local clients on one computer (Claude Code, Codex, Cursor CLI, GitHub Copilot CLI, Gemini CLI, Qwen Code): where each stands and the one step that comes next. A click
@@ -11,8 +11,6 @@ import type { LinkDevice } from './link-devices';
  */
 export type ClientState = 'missing' | 'signed-out' | 'ready';
 export interface LocalClient { agent: LinkAgent; state: ClientState; connected: boolean }
-/** Who runs tasks with a client on this computer: each bound employee and the folder it works in. */
-export type ClientUsers = Partial<Record<LinkAgent, { employee: string; folder: string }[]>>;
 
 const TEXT = {
   en: {
