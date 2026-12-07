@@ -931,3 +931,33 @@ test('a wake from a server that does not say who spoke is never handed over: it 
   await link.runNext();
   assert.deepEqual(seen.heard, []);
 });
+
+test('a result Super Agent does not know the task for (it was restarting for an update) is sent again until it is taken', async (t) => {
+  const waits = [];
+  let f;
+  f = await fixture(t, 'codex', { sleep: async (ms) => { waits.push(ms); if (waits.length === 2) f.control.rejectReport = null; } });
+  f.control.rejectReport = { status: 404, error: 'task_not_found' };
+  f.wake(1, 'Inspect the project');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  await link.flushRunEvents();
+  assert.equal(f.requests.filter(({ path }) => path.endsWith('/report')).length, 3);
+  assert.deepEqual(waits, [5_000, 15_000]);
+  assert.equal(f.control.runEvents[0].reported, true);
+});
+
+test('a result Super Agent never comes to know the task for is given up after a few minutes, and that is logged', async (t) => {
+  const waits = [];
+  const f = await fixture(t, 'codex', { sleep: async (ms) => { waits.push(ms); } });
+  f.control.rejectReport = { status: 404, error: 'task_not_found' };
+  f.wake(1, 'Inspect the project');
+  const link = f.make();
+  await link.poll(undefined, 0);
+  await link.runNext();
+  await link.flushRunEvents();
+  assert.equal(f.requests.filter(({ path }) => path.endsWith('/report')).length, 6);
+  assert.ok(waits.reduce((sum, ms) => sum + ms, 0) >= 3 * 60_000, 'longer than a deploy');
+  assert.equal((await f.state()).jobs[0].status, 'done');
+  assert.equal(f.control.runEvents[0].reported, false);
+});

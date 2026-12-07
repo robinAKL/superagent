@@ -585,3 +585,49 @@ describe('a page that takes a file from this computer', { skip: executable ? fal
     await assert.rejects(browser.upload(folder, { files: ['notes.txt'] }), /no place to upload/);
   });
 });
+
+describe('a publish page built for a mouse and a keyboard', { skip: executable ? false : 'no Chrome or Edge on this machine' }, () => {
+  // Like RedNote's: the body is a rich-text box that takes only typed text, and the cover's 编辑封面 is a span shown
+  // only while the mouse is over the cover, reacting to a real press only.
+  const PAGE = '<title>Publish</title><style>.cover{width:200px;height:120px;background:#ccc;position:relative}'
+    + '.cover .edit{display:none;position:absolute;inset:40px}.cover:hover .edit{display:block}</style>'
+    + '<input id="title" placeholder="Title">'
+    + '<div class="editor" contenteditable="true" role="textbox" style="min-height:60px"><p data-placeholder="Write the text"><br></p></div>'
+    + '<div class="cover"><div class="edit"><span class="edit-text">编辑封面</span></div></div>'
+    + '<p id="pressed">not pressed</p><p id="body-seen">nothing typed</p>'
+    + '<script>'
+    + 'const editor = document.querySelector(".editor");'
+    // Like ProseMirror: a value set by a script is not taken; only typed input counts.
+    + 'let typed = 0; editor.addEventListener("beforeinput", () => { typed++; });'
+    + 'editor.addEventListener("input", () => { document.getElementById("body-seen").innerText = typed ? "typed " + editor.innerText.trim().split("\\n").filter(Boolean).length + " lines" : "ignored"; });'
+    + 'document.querySelector(".edit-text").addEventListener("mousedown", (e) => { if (e.isTrusted) document.getElementById("pressed").innerText = "cover editor opened"; });'
+    + '</script>';
+
+  it('types into the rich-text box as a keyboard does, and clicks a button shown only on hover', { timeout: 60_000 }, async (t) => {
+    const server = createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(PAGE); });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-editor-'));
+    const browser = new BackgroundBrowser({ executable, profile: join(folder, 'profile'), upload: async () => {}, heard: async () => [] });
+    t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
+    const page = await browser.open('http://127.0.0.1:' + server.address().port + '/');
+
+    // The page says where the body is and that 编辑封面 is there though not shown.
+    const editor = page.fields.find((field) => field.type === 'rich-text');
+    assert.equal(editor.placeholder, 'Write the text');
+    assert.ok(page.hiddenControls.includes('编辑封面'));
+    assert.doesNotMatch(page.text, /编辑封面/);
+
+    const typed = await browser.type({ selector: editor.selector, value: '一句话，让AI去报GST\n第二行 #报税' });
+    assert.match(typed.text, /一句话，让AI去报GST\n+第二行 #报税/);
+    assert.match(typed.text, /typed 2 lines/);
+    // Typing again replaces what is there.
+    const again = await browser.type({ selector: editor.selector, value: '只有这一行' });
+    assert.match(again.text, /只有这一行/);
+    assert.doesNotMatch(again.text, /第二行/);
+    // A plain field is still set as before.
+    assert.equal((await browser.type({ selector: '#title', value: '报税小助手' })).fields.find((field) => field.id === 'title').type, 'text');
+
+    const clicked = await browser.click({ text: '编辑封面' });
+    assert.match(clicked.text, /cover editor opened/);
+  });
+});

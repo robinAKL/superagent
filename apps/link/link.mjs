@@ -96,6 +96,8 @@ export const POLL_TIMEOUT_MS = POLL_WAIT_MS + 15_000;
 /** Saying a task was received, its progress or its result: a slow server must not make Link give up early. */
 export const TASK_UPDATE_TIMEOUT_MS = 30_000;
 const MAX_POLL_RETRY_MS = 5_000;
+/** Waits before sending a result again that Super Agent did not know the task for: about four minutes in all, longer than a deploy. */
+const REPORT_RETRY_MS = [5_000, 15_000, 30_000, 60_000, 120_000];
 /** How long a client kept running for a conversation stays with nothing said there, before Link lets it go. */
 export const LIVE_IDLE_MS = Number(process.env.SUPERAGENT_LIVE_IDLE_MS) > 0 ? Number(process.env.SUPERAGENT_LIVE_IDLE_MS) : 15 * 60_000;
 /** Conversations whose session Link remembers; the oldest are forgotten past this. */
@@ -789,11 +791,27 @@ export class WorkerLink {
     return result === 'opened';
   }
 
+  /**
+   * Sends a task's result, again for a few minutes while Super Agent says it does not know the task. While the server
+   * restarts for an update, a task made just before can be missing for a moment: the result was thrown away and the
+   * person was left looking at "正在处理任务…" for good. Any other refusal (the run was replaced) is final at once.
+   */
+  async #reportPatiently(job, body) {
+    for (const wait of [...REPORT_RETRY_MS, null]) {
+      try {
+        return await this.#update(job, 'report', body);
+      } catch (error) {
+        if (wait === null || error.status !== 404) throw error;
+        await this.#sleep(wait);
+      }
+    }
+  }
+
   async #finish(job, outcome = job.outcome) {
     // Taken either way, so a request from a cancelled task is not opened after a later one.
     const opened = await this.#openRequestedSignIn(job.status !== 'cancelled');
     if (job.status === 'cancelled') return;
-    if (outcome.result) await this.#update(job, 'report', opened ? outcome.result : await this.#withSignInWindow(outcome.result));
+    if (outcome.result) await this.#reportPatiently(job, opened ? outcome.result : await this.#withSignInWindow(outcome.result));
     else if (outcome.authentication) {
       // Tell the tray first: it opens the CLI's own sign-in and restarts Link, which re-queues this task.
       const agent = this.#projects.get(job.projectId)?.agent;
