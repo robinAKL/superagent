@@ -95,7 +95,9 @@ export function browserServer(project, env = process.env, find = findBrowser, { 
 }
 
 /** Said before the task, so the client reaches for the background browser rather than the screen. */
-const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_screenshot，以及确实需要本人登录时用的 browser_sign_in_window）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
+const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_upload、browser_screenshot，以及确实需要本人登录时用的 browser_sign_in_window）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
+  + '网页要上传本机文件时（发帖的视频、封面图片、表单附件）用 browser_upload，files 填项目文件夹里的路径（指挥室的文件先用 room_document_download 下载，例如 room-documents/video.mp4）：'
+  + '不要去点开系统的文件选择窗口，也不要用 browser_type 往文件框里填路径，那样做不成。上传后读页面，等它显示上传完成再继续。'
   + '做完后不要关闭浏览器：它会停在最后的页面，方便人查看，下一个任务也从这里接着做。只有交办人明确让你关闭时，才调用 browser_close。';
 
 /**
