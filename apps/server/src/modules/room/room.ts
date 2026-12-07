@@ -337,6 +337,8 @@ export interface UnderstoodWork {
   employeeId: string; work: string; brief?: string; doneWhen?: string; chat?: boolean;
   /** In a team: the employee whose piece of the same request must be finished before this one starts. */
   after?: string;
+  /** The person's words handed to the employee as they are: it answers, does the work, or says they are not for it. */
+  hand?: boolean;
 }
 
 export interface PostInput {
@@ -390,6 +392,15 @@ const WORK_ON_ASSUMPTIONS = '先用上面已有的信息直接做。信息不全
 const CHAT_TURN = '（这是对话，不是任务：对方在和你说话。像同事一样直接、简短地回答；问候、闲聊、提问、讨论方案都只需要回答，不要去改文件或运行东西，也不要把它登记成任务。'
   + '只有当对方明确要你动手做事（做出、修改、查询、运行、发送某样东西）时，先调用 room_task_open 登记任务（title 用一句话写清要做什么，done_when 写怎样算完成），再去做，做完回报结果。没有这个工具时直接做并回报。'
   + '对方是在补充或催之前的事时，接着那件事做，不要另起一件。）';
+/** The employee's whole answer when words it heard in a group are not for it. */
+export const NOT_MINE = 'NOT_MINE';
+/**
+ * Said with words the person wrote in a group without naming anyone: the employee hears them as a member of the group
+ * and judges for itself whether they are its business.
+ */
+const HEARD_IN_GROUP = '（这句话是对方在群里说的，没有 @ 任何人。你是群里的一员，听到了它。先结合上面的对话和你自己做过的事判断：这是不是在对你说、是不是你的工作。'
+  + '是你的（接着你刚才的事、问你的结果、要你继续或修改）：按上面的规则直接回答或动手做。'
+  + `明显是对别的员工说的、或是别人负责的事：只回复 ${NOT_MINE} 这一个词，不要解释，不要做任何事。拿不准时当作是你的。）`;
 const WAITING_CONNECTION = '等待连接';
 const WAITING_FAILED = '执行失败';
 const WAITING_SIGN_IN = '等待本地登录';
@@ -1150,7 +1161,9 @@ export class CommandRoom {
     // back. It still watches the task like any other (supervise()) and speaks up when something needs someone.
     const direct = !input.systemWork && !original && mentions[0] === employee;
     // In a one-to-one chat Super Agent never answers: the task card shows when the employee is offline.
-    if ((direct && !waiting) || oneToOne) return { message, reply: null, task, duplicate: false };
+    // Words Super Agent only handed on are the employee's to answer: Super Agent says nothing about them.
+    const handed = Boolean(asked?.hand) && chat;
+    if (((direct || handed) && !waiting) || oneToOne) return { message, reply: null, task, duplicate: false };
     const reply = say(
       modelDown
         ? '暂时无法处理。任务已保留，状态是等待模型。'
@@ -1395,6 +1408,56 @@ export class CommandRoom {
       });
     }
     return reported;
+  }
+
+  /**
+   * Whether this is a conversation turn for words said in a group that did not name this employee (Super Agent handed
+   * them on): the employee may answer that they are not its business.
+   */
+  mayDecline(task: RoomTask): boolean {
+    if (!isTurn(task) || !OPEN.has(task.status) || task.followupTo || this.isDirect(task.roomId)) return false;
+    const origin = this.messages.find((item) => item.id === task.messageId);
+    if (!origin || origin.authorUserId === 'super-agent') return false;
+    return !this.resolveMentions(origin.body, task.roomId).mentions.some((named) => named.id === task.employeeId);
+  }
+
+  /** Whether what the employee answered is "these words are not for me" (NOT_MINE and nothing more than a line). */
+  declines(task: RoomTask, body: string): boolean {
+    const text = body.trim();
+    return this.mayDecline(task) && text.length <= 200 && /^[\s`"'「『\[(（]*NOT[_\s-]?MINE\b/i.test(text);
+  }
+
+  /**
+   * The employee heard the person's words and said they are not its business. Nothing of that is shown: the turn is
+   * withdrawn. When exactly one other employee in the group has not heard them, it hears them next (returned, to be
+   * sent to its computer); otherwise Super Agent asks the person whom they meant.
+   */
+  decline(taskId: string, tenantId: string, permitted: (task: RoomTask) => boolean): { next: RoomTask | null } {
+    const task = this.tasks.find((item) => item.id === taskId && item.tenantId === tenantId);
+    if (!task || !permitted(task) || !this.mayDecline(task)) throw new Error('task_not_found');
+    const origin = this.messages.find((item) => item.id === task.messageId)!;
+    task.status = 'cancelled';
+    task.waitingReason = null;
+    const heard = this.tasks.filter((item) => item.messageId === task.messageId);
+    const author: Viewer = { userId: task.createdByUserId, roles: ['employee'], projectScopes: [] };
+    const others = this.roster(author, task.roomId).filter((employee) => ACTIVE(employee) && !heard.some((item) => item.employeeId === employee.id));
+    if (others.length === 1) {
+      const next = this.makeTask(origin, {
+        roomId: task.roomId, tenantId, projectId: null, authorUserId: task.createdByUserId, body: origin.body, clientMessageId: origin.clientMessageId,
+      }, others[0]!, task.title, null, null, heard.length, { chat: true });
+      origin.taskIds = [...origin.taskIds, next.id];
+      return { next };
+    }
+    const name = (id: string | null) => this.employees().find((item) => item.id === id)?.name ?? '数字员工';
+    const said = heard.map((item) => `@${name(item.employeeId)}`).join('、');
+    this.push({
+      roomId: task.roomId, tenantId, authorUserId: 'super-agent',
+      body: others.length
+        ? `这句话我转给了 ${said}，它看了说不是它的事。要交给谁？请 @ 一位：${others.slice(0, 6).map((employee) => `@${employee.name}`).join('、')}。`
+        : `这句话我转给了 ${said}，${heard.length > 1 ? '它们都' : '它'}说不是自己的事。请 @ 一位数字员工，并说清楚要做什么。`,
+      clientMessageId: `declined:${task.id}`, mentions: [], taskIds: [], kind: 'reply',
+    });
+    return { next: null };
   }
 
   /** A conversation turn becomes a task on the board: it gets the group's next number. */
@@ -1911,6 +1974,7 @@ export class CommandRoom {
       parts.push(`所在群：「${room.name}」${room.purpose ? `。这个群负责：${room.purpose}` : ''}`);
     }
     if (isTurn(task)) parts.push(CHAT_TURN);
+    if (this.mayDecline(task)) parts.push(HEARD_IN_GROUP);
     if (task.doneWhen) parts.push(`完成标准：${task.doneWhen}`);
     const before = task.after ? this.tasks.find((item) => item.id === task.after) : null;
     if (before?.evidence?.fields.body) {

@@ -1013,6 +1013,18 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     // still deliver late, for instance after its computer timed out and sent again: that must not be counted as the
     // current run's word, or the current run's own identical update would be taken for a repeat and dropped.
     if (current && !currentRun) return reply.code(409).send({ error: 'run_replaced' });
+    // Words it heard in a group and says are not its business: nothing is shown. The next employee hears them, or
+    // Super Agent asks the person whom they meant.
+    if (action === 'report' && current && roomState.current.declines(current, body)) {
+      try {
+        const { next } = roomState.current.decline(id, worker.tenantId, bound);
+        await flushRoom();
+        if (next?.employeeId) await dispatchWaitingRoomTasks(worker.tenantId, next.employeeId).catch((error: unknown) => req.log.warn({ err: error }, 'handed words were not sent on'));
+        return { declined: true };
+      } catch (error) {
+        return reply.code(404).send({ error: (error as Error).message });
+      }
+    }
     let message;
     try {
       message = roomState.current.updateFromWorker(
