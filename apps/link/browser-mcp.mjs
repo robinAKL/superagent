@@ -26,6 +26,9 @@ import { fileURLToPath } from 'node:url';
 
 const TEXT_LIMIT = 20_000;
 const LOAD_TIMEOUT_MS = 30_000;
+/** How long the mouse rests over a part of the page before the buttons it shows on hover are looked for. */
+const HOVER_MS = 400;
+const NOT_FOUND = 'Nothing on the page matched. Read the page and use a selector or visible text that is there (hiddenControls lists buttons shown only on hover).';
 const START_TIMEOUT_MS = 45_000;
 /** One browser_wait_for_person call waits this long (under a client's tool time limit); the employee calls again. */
 export const PERSON_WAIT_STEP_MS = 40_000;
@@ -91,16 +94,81 @@ const READ_PAGE = `(() => {
     tag: el.tagName.toLowerCase(), type: el.type || '', name: el.name || '', id: el.id || '',
     placeholder: el.placeholder || '', label: (el.labels && el.labels[0] ? el.labels[0].innerText : '').trim().slice(0, 60),
   }));
-  return JSON.stringify({ title: document.title, url: location.href, text: text.slice(0, ${TEXT_LIMIT}), links, fields });
+  // Rich-text boxes (a post's body, a comment box) are not form fields: each is given a selector browser_type can use.
+  const editable = '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+  [...document.querySelectorAll(editable)].filter((el) => !(el.parentElement && el.parentElement.closest(editable))).slice(0, 10).forEach((el, n) => {
+    el.setAttribute('data-superagent-editor', String(n + 1));
+    const hint = el.querySelector('[data-placeholder]');
+    fields.push({ tag: el.tagName.toLowerCase(), type: 'rich-text', name: '', id: el.id || '', selector: '[data-superagent-editor="' + (n + 1) + '"]',
+      placeholder: (el.getAttribute('aria-placeholder') || el.getAttribute('data-placeholder') || (hint ? hint.getAttribute('data-placeholder') : '') || '').slice(0, 60), label: (el.getAttribute('aria-label') || '').slice(0, 60) });
+  });
+  // Buttons that are on the page but not shown: many appear only while the mouse is over a picture or a card.
+  const shown = (el) => { const box = el.getBoundingClientRect(); if (!box.width || !box.height) return false; for (let up = el; up && up !== document.body; up = up.parentElement) { const style = getComputedStyle(up); if (style.visibility === 'hidden' || Number(style.opacity) < 0.05) return false; } return true; };
+  const hiddenControls = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (hiddenControls.length >= 20) break;
+    if (['SCRIPT', 'STYLE', 'TEMPLATE', 'OPTION', 'NOSCRIPT'].includes(el.tagName)) continue;
+    const own = [...el.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent).join('').trim();
+    if (!own || own.length > 20 || hiddenControls.includes(own) || shown(el)) continue;
+    const near = el.parentElement && el.parentElement.parentElement;
+    if (near && shown(near)) hiddenControls.push(own);
+  }
+  return JSON.stringify({ title: document.title, url: location.href, text: text.slice(0, ${TEXT_LIMIT}), links, fields, ...(hiddenControls.length ? { hiddenControls } : {}) });
 })()`;
 
 const FIND = `(target) => {
   if (target.selector) return document.querySelector(target.selector);
   const want = String(target.text || '').trim().toLowerCase();
+  const named = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || el.textContent || '').trim().toLowerCase();
+  const own = (el) => [...el.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent).join('').trim().toLowerCase();
   const items = [...document.querySelectorAll('a, button, input[type=submit], input[type=button], [role=button], label, summary')];
-  return items.find((el) => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase() === want)
-    || items.find((el) => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase().includes(want));
+  // Not every button is a button: many pages make them of a div or a span with the words in it.
+  const all = () => [...document.querySelectorAll('body *')];
+  return items.find((el) => named(el) === want) || all().find((el) => own(el) === want)
+    || items.find((el) => named(el).includes(want)) || all().find((el) => own(el) && own(el).includes(want));
 }`;
+
+/**
+ * Where to click the element: its middle, when it is shown and nothing else is on top of it. One that is not shown
+ * yet (a picture's 编辑 button, shown while the mouse is over the picture) gives the middle of the part of the page
+ * it belongs to, so the mouse can be moved there first.
+ */
+const LOCATE = `((target) => {
+  const el = (${FIND})(target);
+  if (!el) return 'not_found';
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  const spot = (node) => {
+    const box = node.getBoundingClientRect();
+    if (!box.width || !box.height) return null;
+    for (let up = node; up && up !== document.body; up = up.parentElement) { const style = getComputedStyle(up); if (style.visibility === 'hidden' || Number(style.opacity) < 0.05) return null; }
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  };
+  const at = spot(el);
+  if (at) { const top = document.elementFromPoint(at.x, at.y); return { ...at, shown: true, covered: !(top && (top === el || el.contains(top) || top.contains(el))) }; }
+  for (let up = el.parentElement; up; up = up.parentElement) { const near = spot(up); if (near) return { ...near, shown: false }; }
+  return { shown: false };
+})`;
+
+/** A rich-text box (contenteditable) to type into: focused, with what is in it selected so typing replaces it. */
+const FOCUS_EDITOR = `((target) => {
+  const el = (${FIND})(target);
+  if (!el) return 'not_found';
+  const editable = '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+  const box = el.isContentEditable ? el : el.querySelector ? el.querySelector(editable) : null;
+  if (!box) return 'field';
+  box.scrollIntoView({ block: 'center' });
+  if (target.select) {
+    box.focus();
+    const range = document.createRange();
+    range.selectNodeContents(box);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return 'editor';
+  }
+  const at = box.getBoundingClientRect();
+  return { x: at.left + Math.min(12, at.width / 2), y: at.top + Math.min(12, at.height / 2) };
+})`;
 
 /**
  * The file field to give files to: the one named, else the page's own (also inside open shadow roots), preferring one
@@ -165,12 +233,14 @@ export const TOOLS = [
   },
   {
     name: 'browser_click',
-    description: 'Click a link or button in the background browser, found by a CSS selector or by its visible text. Returns the page after the click.',
+    description: 'Click a link or button in the background browser, found by a CSS selector or by its visible text (a div or span with those words counts too). The mouse moves there and clicks as a person would. '
+      + 'A button shown only while the mouse is over a picture or card (for example 编辑封面 over a video cover) is listed in the page\'s hiddenControls: click it by its text, and the mouse goes over that part of the page first. Returns the page after the click.',
     inputSchema: { type: 'object', properties: { selector: { type: 'string' }, text: { type: 'string' } } },
   },
   {
     name: 'browser_type',
     description: 'Type into a form field in the background browser, found by a CSS selector (for example input[name=q]). Set submit to send the form. Returns the page afterwards. '
+      + 'A rich-text box (a post\'s body, listed in fields with type rich-text) is typed into as with a keyboard, replacing what is in it, each new line as Enter: use the selector the page gives it. '
       + 'For an account, password, key or verification code a person gave you in the command room, pass its secretId instead of value (field "username" types the account of a login): the value is typed without passing through you. A password the person told you in the conversation may be typed as value; never repeat it in files or your report.',
     inputSchema: {
       type: 'object', required: ['selector'],
@@ -391,6 +461,8 @@ export class BackgroundBrowser {
     this.#port = port;
     claimProfile(this.#profile);
     await this.#send('Page.enable');
+    // The window is off screen or behind others, so it never has the focus: without this, typed keys go nowhere.
+    await this.#send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   }
 
   #send(method, params = {}) {
@@ -444,14 +516,73 @@ export class BackgroundBrowser {
   async #act(script, target) {
     await this.#start();
     const outcome = await this.#evaluate(`${script}(${JSON.stringify(target)})`);
-    if (outcome === 'not_found') throw new Error('Nothing on the page matched. Read the page and use a selector or visible text that is there.');
+    if (outcome === 'not_found') throw new Error(NOT_FOUND);
     await this.#settle();
     return this.read();
   }
 
-  click({ selector, text } = {}) {
+  /**
+   * Clicks as a person does: the mouse goes over the element and presses there. Pages built for a mouse react only to
+   * that (a script's click does nothing on some), and show some buttons only while the mouse is over the part of the
+   * page they belong to (a cover picture's 编辑封面): the mouse goes there first, then onto the button once shown.
+   */
+  async click({ selector, text } = {}) {
     if (!selector && !text) throw new Error('Give a selector or the visible text to click.');
-    return this.#act(CLICK, { selector, text });
+    await this.#start();
+    const target = { selector, text };
+    const locate = () => this.#evaluate(`${LOCATE}(${JSON.stringify(target)})`);
+    let spot = await locate();
+    if (spot === 'not_found') throw new Error(NOT_FOUND);
+    if (!spot.shown && Number.isFinite(spot.x)) {
+      await this.#mouse('mouseMoved', spot.x, spot.y);
+      await delay(HOVER_MS);
+      spot = await locate();
+      if (spot === 'not_found') throw new Error(NOT_FOUND);
+    }
+    if (spot.shown && !spot.covered) {
+      await this.#mouse('mouseMoved', spot.x, spot.y);
+      await this.#mouse('mousePressed', spot.x, spot.y);
+      await this.#mouse('mouseReleased', spot.x, spot.y);
+    } else if (await this.#evaluate(`${CLICK}(${JSON.stringify(target)})`) === 'not_found') {
+      throw new Error(NOT_FOUND);
+    }
+    await this.#settle();
+    return this.read();
+  }
+
+  #mouse(type, x, y) {
+    const press = type !== 'mouseMoved';
+    return this.#send('Input.dispatchMouseEvent', { type, x, y, button: press ? 'left' : 'none', buttons: type === 'mousePressed' ? 1 : 0, clickCount: press ? 1 : 0 });
+  }
+
+  #key(key, code, keyCode, text) {
+    const base = { key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+    return this.#send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) })
+      .then(() => this.#send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }));
+  }
+
+  /**
+   * Types into a rich-text box as a keyboard does. Such a box (a post's body on RedNote, built with ProseMirror) has no
+   * value to set: it takes only typed text, and a new line is the Enter key.
+   */
+  async #typeIntoEditor(selector, text) {
+    const lines = text.split(/\r?\n/);
+    // Typed as a keyboard types: the editor sees the same input events a person's typing makes.
+    if (!text) await this.#key('Backspace', 'Backspace', 8);
+    for (const [n, line] of lines.entries()) {
+      if (n > 0) await this.#key('Enter', 'Enter', 13, '\r');
+      if (line) await this.#send('Input.insertText', { text: line });
+    }
+    const landed = await this.#evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el ? el.innerText : ''; })()`).catch(() => '');
+    if (lines.every((line) => String(landed).includes(line))) return;
+    // Keys did not reach it: the browser's own editing commands do the same from inside the page.
+    await this.#evaluate(`${FOCUS_EDITOR}(${JSON.stringify({ selector, select: true })})`);
+    const edit = (command, value = '') => this.#evaluate(`document.execCommand(${JSON.stringify(command)}, false, ${JSON.stringify(value)})`);
+    if (!text) await edit('delete');
+    for (const [n, line] of lines.entries()) {
+      if (n > 0) await edit('insertParagraph');
+      if (line) await edit('insertText', line);
+    }
   }
 
   async type({ selector, value, submit = false, secretId, field } = {}) {
@@ -461,6 +592,17 @@ export class BackgroundBrowser {
       const sealed = await this.#secrets(secretId);
       text = field === 'username' ? sealed.username ?? '' : sealed.value;
       if (!text) throw new Error('This credential has no account name. Ask for a login (kind login) if you need one.');
+    }
+    await this.#start();
+    const kind = await this.#evaluate(`${FOCUS_EDITOR}(${JSON.stringify({ selector })})`);
+    if (kind === 'not_found') throw new Error(NOT_FOUND);
+    if (kind && typeof kind === 'object') {
+      // Clicked into first, as a person does: the editor then has its caret, and what is in it is selected to replace.
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await this.#mouse(type, kind.x, kind.y);
+      await this.#evaluate(`${FOCUS_EDITOR}(${JSON.stringify({ selector, select: true })})`);
+      await this.#typeIntoEditor(selector, text);
+      await this.#settle();
+      return this.read();
     }
     return this.#act(TYPE, { selector, value: text, submit: Boolean(submit) });
   }
