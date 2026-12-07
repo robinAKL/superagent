@@ -58,7 +58,7 @@ describe('linked computers', () => {
   });
 
   it('marks the client a bound employee uses, and a connected client nobody uses', async () => {
-    const { clientUsers } = await import('../src/pages/WorkerConnectPanel');
+    const { clientUsers } = await import('../src/pages/link-devices');
     const { LocalClients } = await import('../src/pages/LocalClients');
     const worker = { id: 'w1', name: 'PC', kind: 'link' as const, status: 'registered' as const, capabilities: {
       projects: [{ id: 'p1', name: 'super agent', agent: 'claude-code' as const }, { id: 'p2', name: 'super agent link', agent: 'codex' as const }],

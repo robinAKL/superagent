@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { LangProvider } from '../src/i18n';
 import { ConnectComputerPage } from '../src/pages/ConnectComputerPage';
-import { WorkerConnectPanel, clientUsers } from '../src/pages/WorkerConnectPanel';
-import { projectFolder } from '../src/pages/link-devices';
+import { WorkerConnectPanel } from '../src/pages/WorkerConnectPanel';
+import { clientUsers, projectFolder } from '../src/pages/link-devices';
 
 describe('connect this computer', () => {
   it('renders zh/en headings without mixing scripts in chrome', () => {

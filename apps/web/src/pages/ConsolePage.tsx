@@ -5,7 +5,7 @@ import { useLang, useT, type Dict } from '../i18n';
 import { IncomingNotice } from './direct-unread';
 import { LinkRunLog } from './LinkRunLog';
 import { LocalClients } from './LocalClients';
-import { LINK_INSTALLER_URL, type LinkDevice } from './link-devices';
+import { agentLabel, clientUsers, LINK_INSTALLER_URL, projectFolder, type LinkDevice } from './link-devices';
 import { OwnEmployeeForm } from './OwnEmployee';
 import { PermissionMode, ToolRules, type PermissionModeName } from './PermissionMode';
 import { WorkerApprovals } from './WorkerApprovals';
@@ -25,7 +25,7 @@ const TEXT = {
     approvals: 'Waiting for your decision', limit: 'Company limit', limitHelp: 'The most a digital employee may do without asking, on any computer in the company.',
     computers: 'My computers', none: 'You have not connected a computer yet.', download: 'Download Link', connect: 'Connect a computer',
     employees: 'Digital employees on this computer', noEmployees: 'No digital employee works here yet.', newEmployee: 'Create a digital employee here',
-    revoke: 'Disconnect this computer', revokeAsk: 'Disconnect “{name}”? Link on it stops taking work until it is paired again.', failed: 'Could not save. Try again.',
+    projectUnavailable: 'Project unavailable', revoke: 'Disconnect this computer', revokeAsk: 'Disconnect “{name}”? Link on it stops taking work until it is paired again.', failed: 'Could not save. Try again.',
     st_registered: 'Online', st_live: 'Working', st_waiting_auth: 'Needs sign-in', st_offline: 'Offline', st_revoked: 'Disconnected',
     strict: 'Strict', standard: 'Standard', full: 'Allow all',
     mine: 'My digital employees', mineHelp: 'The digital employees you answer for. Their work comes to you.',
@@ -40,7 +40,7 @@ const TEXT = {
     approvals: '等你决定的请求', limit: '公司权限上限', limitHelp: '公司里任何电脑上，数字员工不经询问最多能做到哪一步。',
     computers: '我的电脑', none: '你还没有连接电脑。', download: '下载 Link', connect: '连接电脑',
     employees: '在这台电脑上的数字员工', noEmployees: '这台电脑上还没有数字员工。', newEmployee: '在这台电脑上创建数字员工',
-    revoke: '断开这台电脑', revokeAsk: '断开「{name}」？断开后这台电脑上的 Link 不再接活；要再用，在 Link 托盘点「重新绑定」。', failed: '没有保存成功，请重试。',
+    projectUnavailable: '项目不可用', revoke: '断开这台电脑', revokeAsk: '断开「{name}」？断开后这台电脑上的 Link 不再接活；要再用，在 Link 托盘点「重新绑定」。', failed: '没有保存成功，请重试。',
     st_registered: '在线', st_live: '工作中', st_waiting_auth: '需要登录', st_offline: '离线', st_revoked: '已断开',
     strict: '严格', standard: '标准', full: '全部放行',
     mine: '我负责的数字员工', mineHelp: '由你负责的数字员工，它们的工作向你汇报。',
@@ -96,9 +96,10 @@ export function ConsolePage() {
   }
 
   const maxMode = policy?.policy.maxMode ?? 'full';
-  const names = new Map((roster?.employees ?? []).map((employee) => [employee.id, employee.name]));
+  const employees = roster?.employees ?? [];
+  const names = new Map(employees.map((employee) => [employee.id, employee.name]));
   // An owner's roster has every employee: here only the ones this person answers for.
-  const mine = (roster?.employees ?? []).filter((employee) => employee.ownerUserId === roster?.viewer?.userId);
+  const mine = employees.filter((employee) => employee.ownerUserId === roster?.viewer?.userId);
   return (
     <div className="console-page">
       <header className="page-head">
@@ -171,7 +172,8 @@ export function ConsolePage() {
             </div>
           </div>
         ) : devices.map((device) => {
-          const bound = [...new Set((device.capabilities.roomAssignments ?? []).map((binding) => binding.employeeId))];
+          const { projects = [], roomAssignments = [] } = device.capabilities;
+          const bound = [...new Set(roomAssignments.map((binding) => binding.employeeId))];
           return (
             <article key={device.id} className="panel console-device" data-console-device={device.id}>
               <div className="link-device-head">
@@ -183,6 +185,12 @@ export function ConsolePage() {
               {bound.length === 0 ? <p className="helper">{t('noEmployees')}</p> : bound.map((employeeId) => (
                 <div key={employeeId} className="console-employee" data-console-employee={employeeId}>
                   <strong>@{names.get(employeeId) ?? employeeId}</strong>
+                  {roomAssignments.filter((binding) => binding.employeeId === employeeId).map(({ projectId }) => {
+                    const project = projects.find((item) => item.id === projectId);
+                    return <small key={projectId} className="helper">
+                      {project ? <>{agentLabel(project.agent)} · <span className="link-folder-path">{projectFolder(project)}</span></> : t('projectUnavailable')}
+                    </small>;
+                  })}
                   <PermissionMode device={device} employeeId={employeeId} maxMode={maxMode} onChanged={() => void load()} />
                   <ToolRules device={device} employeeId={employeeId} onChanged={() => void load()} />
                 </div>
@@ -200,7 +208,7 @@ export function ConsolePage() {
                   </button>
                 )}
               </div>
-              <LocalClients device={device} onChanged={() => void load()} />
+              <LocalClients device={device} users={clientUsers(device, employees)} onChanged={() => void load()} />
               <LinkRunLog device={device} />
               <button type="button" className="btn" onClick={() => void revoke(device)}>{t('revoke')}</button>
             </article>

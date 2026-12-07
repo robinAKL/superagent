@@ -53,6 +53,21 @@ export interface LinkDevice {
   };
 }
 
+export type ClientUsers = Partial<Record<LinkAgent, { employee: string; folder: string }[]>>;
+
+/** Which bound employee uses which client on this computer, and in which folder. */
+export function clientUsers(worker: LinkDevice, employees: readonly { id: string; name: string }[]): ClientUsers {
+  const { projects = [], roomAssignments = [] } = worker.capabilities;
+  const users: ClientUsers = {};
+  for (const binding of roomAssignments) {
+    const project = projects.find(item => item.id === binding.projectId);
+    if (!project) continue;
+    const employee = employees.find(item => item.id === binding.employeeId)?.name ?? binding.employeeId;
+    (users[project.agent] ??= []).push({ employee, folder: projectFolder(project) });
+  }
+  return users;
+}
+
 export function useLinkDevices() {
   const [devices, setDevices] = useState<LinkDevice[] | null>(null);
   const [unavailable, setUnavailable] = useState(false);
