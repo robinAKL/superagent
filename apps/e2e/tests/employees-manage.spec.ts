@@ -30,7 +30,7 @@ test('the card wall manage button opens a drawer that pauses on the employees AP
   const drawer = page.getByRole('dialog', { name: '管理 订单审核员' });
   await expect(drawer).toBeVisible();
   await expect(drawer.getByText('核对信用额度')).toBeVisible();
-  await expect(drawer.getByText('v1')).toBeVisible();
+  await expect(drawer.getByText('v1', { exact: true })).toBeVisible();
   await expect(drawer.getByRole('link', { name: '打开员工工具' })).toHaveAttribute('href', `#tools?employee=${employee.id}`);
   // Renaming: the drawer and the card show the new name; a name another employee has is refused.
   const taken = await request.post('/api/v1/employees/', { headers: owner, data: { name: '已有的名字', duty: '占着名字', prompt: '占名字', source: 'manual' } });
