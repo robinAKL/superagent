@@ -625,7 +625,14 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
         const target = open && roomState.current.mayRetry(viewer, open) ? open : null;
         if (target && decision.follow.note) roomState.current.addNote(target, decision.follow.note);
         const said = target ? await retryAndSay(viewer, roomId, { taskId: target.id }) : null;
-        understood = { answer: said
+        // A task that is finished cannot be sent again, and its old report is not an answer to "还有封面和文案呢，也填好":
+        // the person wants more done on it. The same employee goes on from where it stopped, with their words.
+        const ended = !said && open && !['assigned', 'running', 'waiting'].includes(open.status)
+          && roster.some((employee) => employee.id === open.employeeId && employee.status !== 'paused');
+        understood = ended ? {
+          employeeId: open!.employeeId, work: text.slice(0, 2000),
+          brief: `这是接着 T-${decision.follow.task}「${open!.title.slice(0, 120)}」说的：那件事还没有做到位，在它已经做到的地方继续，不要从头重做。`,
+        } : { answer: said
           ? (decision.follow.note ? `已把你的补充加到 T-${decision.follow.task}，没有新建任务。\n${said}` : said)
           : open ? roomState.current.answerTask(open.id, viewer, roomId) ?? `T-${decision.follow.task} 现在不能重试。`
             : `我在看板上没有找到 T-${decision.follow.task}。` };

@@ -156,3 +156,19 @@ it('a step that is cancelled takes with it what waited for its result; a message
   expect(roomState.current.eventsAfter('room-1', 0, owner).length).toBe(before + 1);
   expect(roomState.current.listTasks(owner)).toHaveLength(2);
 });
+
+it('more asked of a task that is finished goes to its employee to carry on, not answered with the old report', async () => {
+  const s = await setup(() => ({ follow: { task: 1, note: '封面和文案也填好' } }) as never);
+  await s.say('@developer 用这个封面+视频+文案在小红书上发帖子');
+  const [sent] = await s.poll(browser);
+  await s.update(browser, sent!.payload.roomTaskId, 'report', '没有发布成功。视频已上传，标题已填好，正文和封面还没填。');
+  expect(roomState.current.listTasks(owner)[0]!.status).toBe('completed');
+
+  await s.say('还有封面和文案呢 也填好啊');
+  const [next] = await s.poll(browser);
+  expect(next!.payload.roomTaskId).not.toBe(sent!.payload.roomTaskId);
+  expect(next!.payload.prompt).toContain('还有封面和文案呢 也填好啊');
+  expect(next!.payload.prompt).toContain('接着 T-1');
+  const said = roomState.current.eventsAfter('room-1', 0, owner).filter((message) => message.authorUserId === 'super-agent');
+  expect(said.some((message) => message.body.includes('回报：'))).toBe(false);
+});
