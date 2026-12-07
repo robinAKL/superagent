@@ -172,3 +172,44 @@ it('more asked of a task that is finished goes to its employee to carry on, not 
   const said = roomState.current.eventsAfter('room-1', 0, owner).filter((message) => message.authorUserId === 'super-agent');
   expect(said.some((message) => message.body.includes('回报：'))).toBe(false);
 });
+
+it('words that name nobody go to the employee they are about as written; it may say they are not its business', async () => {
+  expect(readDecision('{"action":"hand","employeeId":"developer"}', [browser, maker])).toEqual({ employeeId: 'emp-browser', work: '', chat: true, hand: true });
+  const s = await setup(() => ({ employeeId: 'emp-browser', work: '', chat: true, hand: true }));
+  const room = roomState.current;
+  const agentSaid = () => room.eventsAfter('room-1', 0, owner).filter((message) => message.authorUserId === 'super-agent');
+  await s.say('@developer 用这个封面+视频+文案在小红书上发帖子');
+  const [first] = await s.poll(browser);
+  await s.update(browser, first!.payload.roomTaskId, 'report', '视频已上传，标题已填好，正文和封面还没填。');
+
+  // Handed on: Super Agent says nothing, the employee gets the person's own words and may decline them.
+  await s.say('还有封面和文案呢 也填好啊');
+  expect(agentSaid()).toEqual([]);
+  const [heard] = await s.poll(browser);
+  expect(heard!.payload.prompt!.startsWith('还有封面和文案呢 也填好啊')).toBe(true);
+  expect(heard!.payload.prompt).toContain('NOT_MINE');
+  expect(heard!.payload.prompt).toContain('视频已上传');
+  await s.update(browser, heard!.payload.roomTaskId, 'report', '好的，正文和封面现在补上。');
+  expect(room.eventsAfter('room-1', 0, owner).at(-1)!.body).toBe('好的，正文和封面现在补上。');
+
+  // Not its business: nothing of that is shown, and the other employee in the group hears the same words.
+  const before = room.eventsAfter('room-1', 0, owner).length;
+  await s.say('封面图再做一版亮一点的');
+  const [again] = await s.poll(browser);
+  const declined = await s.update(browser, again!.payload.roomTaskId, 'report', 'NOT_MINE');
+  expect(declined.json()).toEqual({ declined: true });
+  expect(room.eventsAfter('room-1', 0, owner).length).toBe(before + 1);
+  const [passed] = await s.poll(maker);
+  expect(passed!.payload.prompt!.startsWith('封面图再做一版亮一点的')).toBe(true);
+  // Nobody takes it: Super Agent asks the person whom they meant.
+  await s.update(maker, passed!.payload.roomTaskId, 'report', '`NOT_MINE`');
+  expect(agentSaid()).toHaveLength(1);
+  expect(agentSaid()[0]!.body).toMatch(/@developer、@开发编程ClaudeCode.*都说不是自己的事/);
+
+  // An employee the person named cannot decline: what it says is its answer.
+  await s.say('@developer 这个要多久？');
+  const [asked] = await s.poll(browser);
+  expect(asked!.payload.prompt).not.toContain('NOT_MINE');
+  await s.update(browser, asked!.payload.roomTaskId, 'report', 'NOT_MINE');
+  expect(room.eventsAfter('room-1', 0, owner).at(-1)!.body).toBe('NOT_MINE');
+});

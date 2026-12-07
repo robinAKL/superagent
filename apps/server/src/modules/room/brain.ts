@@ -14,6 +14,8 @@ import type { EmployeeRef } from './room.js';
  */
 export interface Assignment {
   employeeId: string; work: string; brief?: string; doneWhen?: string; chat?: boolean;
+  /** The person's words go to the employee as they are; it answers, does the work, or says they are not for it. */
+  hand?: boolean;
   /** In a team: the employee (by id) whose piece of the same request must be finished before this one starts. */
   after?: string;
 }
@@ -101,6 +103,12 @@ const SYSTEM = [
   '  or ask ONE short question.',
   '{"action":"ask","sourceId":"...","question":"..."} to look up live data (orders, customers, records, documents) in one',
   '  of the platform sources listed in "platformSources" before answering. The question is self-contained and specific.',
+  '{"action":"hand","employeeId":"..."} when the message is said to an employee, or is about an employee\'s own work,',
+  '  without @naming it: a reaction to what it just reported or said ("还有封面和文案呢，也填好", "不对，标题换一个",',
+  '  "为什么没发出去", "这个再大一点"), a follow-up in a thread it is in, a question about what it did or found. The',
+  '  person\'s words go to that employee exactly as written, with the conversation; the employee has the context you',
+  '  lack (what it did, where it stopped) and decides itself whether to answer, to do the work, or to say it is not its',
+  '  business. You say nothing. The employee is usually the one who spoke last in "conversation" (entries with "name").',
   '{"action":"consult","employeeId":"...","question":"..."} to pass a question to the employee who can answer it: about',
   '  its field (code, design, data, a customer), its opinion on a plan, how something could be done, what it found.',
   '  The employee answers in the conversation. This is conversation, not a task: nothing goes on the board.',
@@ -132,8 +140,14 @@ const SYSTEM = [
   '- When a message could be either, do not assign. Reply with your view in a sentence or two and end by asking, for',
   '  example: 「要我交给 @开发 来做吗？」 The person\'s yes ("好", "可以", "交给他吧", "做吧") is then the request:',
   '  assign what you proposed, taking the details from the conversation.',
-  '- A question only an employee can answer well is "consult", never "assign". A question you can answer from the',
-  '  board, the group or the conversation (who does what, status, what is stuck, what a task means) is a "reply".',
+  '- You are not the middleman of a conversation between a person and an employee. When the message goes on with what',
+  '  an employee just said or reported, "hand" it to that employee: do not answer it yourself, do not read the',
+  '  employee\'s report back, do not rewrite it into a task. Prefer "hand" over "reply" whenever the answer depends on',
+  '  what an employee did, saw or can do. When you cannot tell between "hand" and "reply", "hand" to the employee',
+  '  who spoke last.',
+  '- You "reply" yourself only to what is yours: the board as a whole, who does what, how work could be split, the',
+  '  group and its deadlines, or to ask whom the person means when several employees could be meant.',
+  '- A question for an employee who is not in the current exchange is "consult", never "assign".',
   '- A message about work already on the board is never a new task. Chasing or complaining ("T-5 你没完成啊", "刚才那个',
   '  怎么还没好", "结果呢") is a "reply" with that task\'s status and what you are doing about it. "再试一次", "重新做",',
   '  a correction ("不对，要按月") or an added detail ("密码是…", "加上上个月的") for a task that is not finished is',
@@ -267,6 +281,10 @@ function readValue(value: Record<string, unknown>, roster: EmployeeRef[], source
   }
   if (value.action === 'pass') return { pass: true };
   if (value.action === 'silent' || value.action === 'ignore' || value.action === 'none') return { silent: true };
+  if (value.action === 'hand' || value.action === 'forward') {
+    const who = findEmployee(value.employeeId ?? value.employee ?? value.name, roster);
+    return who ? { employeeId: who.id, work: '', chat: true, hand: true } : null;
+  }
   if (value.action === 'consult') {
     const who = findEmployee(value.employeeId ?? value.employee ?? value.name, roster);
     const question = [value.question, value.task].find((item): item is string => typeof item === 'string' && item.trim() !== '')?.trim().slice(0, 500);
