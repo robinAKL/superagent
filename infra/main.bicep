@@ -52,10 +52,15 @@ param customDomain string = ''
 @description('Managed certificate resource id for customDomain (created once with az containerapp hostname bind).')
 param customDomainCertificateId string = ''
 
-// Kept on every deployment, so a redeploy never drops the custom domain.
-var webCustomDomains = empty(customDomain) ? [] : [
+@description('More public host names of the web app: a JSON array of { "name": "...", "certificateId": "..." } (each bound once with az containerapp hostname bind). Empty: none.')
+param extraDomainsJson string = ''
+
+// Kept on every deployment, so a redeploy never drops a custom domain.
+var mainDomain = empty(customDomain) ? [] : [
   union({ name: customDomain, bindingType: 'Disabled' }, empty(customDomainCertificateId) ? {} : { certificateId: customDomainCertificateId, bindingType: 'SniEnabled' })
 ]
+var extraDomains = [for domain in (empty(extraDomainsJson) ? [] : json(extraDomainsJson)): { name: domain.name, certificateId: domain.certificateId, bindingType: 'SniEnabled' }]
+var webCustomDomains = concat(mainDomain, extraDomains)
 
 var prefix = 'sa-${env}'
 var uniq = uniqueString(resourceGroup().id)

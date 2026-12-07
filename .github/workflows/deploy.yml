@@ -4,7 +4,8 @@ name: deploy
 # Azure login uses OIDC federated credentials — no long-lived secrets in GitHub.
 # Required repository/environment variables (not secrets): AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
 # AZURE_RESOURCE_GROUP, ENTRA_TENANT_ID, ENTRA_CLIENT_ID, PG_ADMIN_GROUP_ID, PG_ADMIN_GROUP_NAME.
-# Optional: LOCATION, DOC_INTEL_LOCATION, EXISTING_CONTAINERAPPS_ENVIRONMENT_ID, CUSTOM_DOMAIN, CUSTOM_DOMAIN_CERTIFICATE_ID.
+# Optional: LOCATION, DOC_INTEL_LOCATION, EXISTING_CONTAINERAPPS_ENVIRONMENT_ID, CUSTOM_DOMAIN, CUSTOM_DOMAIN_CERTIFICATE_ID,
+# EXTRA_DOMAINS_JSON (more host names: [{"name":"www.example.com","certificateId":"<managed certificate id>"}]).
 # Unset or empty means the template default. An empty string is not passed, so it cannot override that default.
 # Staging sets EXISTING_CONTAINERAPPS_ENVIRONMENT_ID to the innopro Container Apps environment (subscription quota is one).
 #
@@ -51,6 +52,7 @@ jobs:
       ENV_NAME: ${{ inputs.environment || 'staging' }}
       SOURCE_DATABASES_JSON: ${{ vars.SOURCE_DATABASES_JSON }}
       KNOWLEDGE_SOURCES_JSON: ${{ vars.KNOWLEDGE_SOURCES_JSON }}
+      EXTRA_DOMAINS_JSON: ${{ vars.EXTRA_DOMAINS_JSON }}
       # Plain single-platform images, as before (no provenance attestation index).
       BUILDX_NO_DEFAULT_ATTESTATIONS: '1'
     steps:
@@ -69,6 +71,7 @@ jobs:
           parameters = {name: {"value": os.environ.get(env, "")} for name, env in [
               ("sourceDatabasesJson", "SOURCE_DATABASES_JSON"),
               ("knowledgeSourcesJson", "KNOWLEDGE_SOURCES_JSON"),
+              ("extraDomainsJson", "EXTRA_DOMAINS_JSON"),
           ]}
           with open("source-parameters.json", "w") as output:
               json.dump({"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#", "contentVersion": "1.0.0.0", "parameters": parameters}, output)
