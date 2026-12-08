@@ -562,8 +562,12 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   });
   if (!posted.duplicate && attachments.length) await documentStore().attach(tenantId, attachments.map((file) => file.id), posted.message.id);
   if (!think || posted.duplicate || continued !== undefined) {
-    await dispatch(posted.task);
-    return { ...posted, task: posted.task && taskForViewer(posted.task, viewer.userId) };
+    for (const task of posted.tasks ?? [posted.task]) await dispatch(task);
+    return {
+      ...posted,
+      task: posted.task && taskForViewer(posted.task, viewer.userId),
+      ...(posted.tasks ? { tasks: posted.tasks.map((task) => taskForViewer(task, viewer.userId)) } : {}),
+    };
   }
   await flushRoom();
 
@@ -581,6 +585,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     return { from, ...(name ? { name } : {}), text: message.body.slice(0, 1500) };
   });
   const text = body.body;
+  const named = room.namedIn(text, roomId);
   void (async () => {
     let understood: import('./brain.js').Understood | null = null;
     try {
@@ -598,9 +603,12 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
       const background = req.user ? await backgroundFor(req.user, roomId, roster, text) : [];
       const decision = await roomBrain!.understand({
         tenantId, body: text, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
-        named: room.namedIn(text, roomId),
+        named,
       });
-      if (decision && 'ask' in decision) {
+      if (named.length > 1) {
+        // Explicit recipients own the message. The model can only propose how to divide it.
+        understood = decision && 'team' in decision ? decision : null;
+      } else if (decision && 'ask' in decision) {
         // Super Agent looks it up itself through the person's own connection, then answers in the room.
         const source = sources.find((item) => item.id === decision.ask.sourceId);
         try {
@@ -642,7 +650,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
       // The model may "assign" a new task whose work is to do an open one (「去完成 T-16」). That would leave T-16
       // open beside a duplicate: Super Agent retries T-16 itself instead.
       const works = understood && 'work' in understood ? [understood.work] : understood && 'team' in understood ? understood.team.map((item) => item.work) : [];
-      if (works.length) {
+      if (named.length <= 1 && works.length) {
         const codes = [...works.join(' ').matchAll(/(?:^|[^A-Za-z0-9])[Tt]-(\d{1,6})(?!\d)/gu)].map((match) => Number(match[1]));
         const said = codes.length ? await retryAndSay(viewer, roomId, [...new Set(codes)]) : null;
         if (said) understood = { answer: said };

@@ -944,16 +944,19 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
 
   /** The message just sent, shown at once while the server (and Super Agent) answer. */
   const [outbox, setOutbox] = useState<{ id: string; body: string; files?: FileRef[] } | null>(null);
-  /** A message the server stored while Super Agent is still reading it: thinking until its reply shows up. */
-  const [awaiting, setAwaiting] = useState<string | null>(null);
+  /** A stored message still awaiting a reply or a dispatch result, with a deadline fixed at send time. */
+  const [awaiting, setAwaiting] = useState<{ messageId: string; expiresAt: number } | null>(null);
   useEffect(() => {
     if (!awaiting) return;
-    if (messages.some((message) => message.clientMessageId === `reply:${awaiting}`)) { setAwaiting(null); return; }
-    // Look for the answer every second while waiting, and give up showing the bubble after three minutes.
+    if (messages.some((message) => message.clientMessageId === `reply:${awaiting.messageId}`)
+      || tasks.some((task) => task.messageId === awaiting.messageId)) setAwaiting(null);
+  }, [awaiting, messages, tasks]);
+  useEffect(() => {
+    if (!awaiting) return;
     const tick = window.setInterval(() => void pull(), 1000);
-    const stop = window.setTimeout(() => setAwaiting(null), 180_000);
+    const stop = window.setTimeout(() => setAwaiting(null), Math.max(0, awaiting.expiresAt - Date.now()));
     return () => { window.clearInterval(tick); window.clearTimeout(stop); };
-  }, [awaiting, messages]);
+  }, [awaiting, pull]);
   // My message on its way and the typing bubbles are part of the latest lines: keep them in view.
   useEffect(() => {
     const el = scroller.current;
@@ -973,6 +976,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     setNotice('');
     // Show it straight away and clear the box; the reply arrives under it.
     const held = pendingFiles;
+    const expiresAt = Date.now() + 180_000;
     setOutbox({ id, body, files: sentFiles });
     setDraft('');
     setPendingFiles([]);
@@ -993,7 +997,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
         return;
       }
       const data = (await response.json()) as { message: ApiMessage; reply: ApiMessage | null; awaiting?: boolean };
-      if (data.awaiting) setAwaiting(data.message.id);
+      if (data.awaiting) setAwaiting({ messageId: data.message.id, expiresAt });
       pending.current = null;
       stick.current = true;
       setMessages((current) => mergeRoomMessages(current, [data.message, ...(data.reply ? [data.reply] : [])]));
