@@ -22,7 +22,7 @@ beforeEach(() => {
 
 type LinkEvent = { seq: number; kind: string; payload: { roomTaskId: string; prompt?: string } };
 
-async function setup(decide: (input: RoomBrainInput) => Understood | null) {
+async function setup(decide: ((input: RoomBrainInput) => Understood | null) | null) {
   const now = Date.now();
   workersState.now = () => now;
   const links = new Map<string, { token: string; cursor: number }>();
@@ -38,7 +38,7 @@ async function setup(decide: (input: RoomBrainInput) => Understood | null) {
   await app.register(roomModule, { prefix: '/room' });
   await app.register(workerLinkModule, { prefix: '/link' });
   const read: RoomBrainInput[] = [];
-  bindRoomBrain({ understand: async (input) => { read.push(input); return decide(input); } });
+  bindRoomBrain(decide ? { understand: async (input) => { read.push(input); return decide(input); } } : null);
   let n = 0;
   const say = async (body: string) => {
     const before = read.length;
@@ -99,6 +99,44 @@ it('a plain "@员工 做这件事" goes straight to that employee; Super Agent r
   expect(tasks).toHaveLength(2);
   expect(tasks[1]!.employeeId).toBe('emp-maker');
   expect(room.eventsAfter('room-1', 0, owner).filter((message) => message.authorUserId === 'super-agent')).toEqual([]);
+});
+
+
+it.each([
+  ['without a model', null],
+  ['when the model gives no answer', (): Understood | null => null],
+  ['when the model passes', (): Understood => ({ pass: true })],
+  ['when the model only assigns one person', (): Understood => ({ team: [{ employeeId: browser.id, work: '说一下谁更专业' }] })],
+] as const)('gives each explicitly mentioned employee a conversation turn %s', async (_scenario, decide) => {
+  const s = await setup(decide);
+  const question = '@developer @开发编程ClaudeCode 你们两个谁操作微信更专业';
+  const sent = await s.say(question);
+
+  const room = roomState.current;
+  const turns = room.listTasks(owner).filter((task) => task.messageId === sent.message.id);
+  expect(turns).toMatchObject([
+    { employeeId: browser.id, title: question, turn: 'chat' },
+    { employeeId: maker.id, title: question, turn: 'chat' },
+  ]);
+  expect(turns.map((task) => task.id)).toEqual((await Promise.all([s.poll(browser), s.poll(maker)])).map(([event]) => event?.payload.roomTaskId));
+  expect((await s.update(browser, turns[0]!.id, 'report', '我可以做日常运营。')).statusCode).toBe(200);
+  expect((await s.update(maker, turns[1]!.id, 'report', '我可以提供技术支持。')).statusCode).toBe(200);
+  expect(room.eventsAfter('room-1', 0, owner).filter((message) =>
+    message.taskIds.some((id) => turns.some((task) => task.id === id)),
+  ).map((message) => message.body)).toEqual(expect.arrayContaining(['我可以做日常运营。', '我可以提供技术支持。']));
+});
+
+it('waits for an offline recipient without delaying the other explicitly mentioned employee', async () => {
+  const s = await setup(() => null);
+  roomState.current = createCommandRoom(() => [browser, { ...maker, status: 'offline' }]);
+  const sent = await s.say('@developer @开发编程ClaudeCode 你们两个谁操作微信更专业');
+
+  const turns = roomState.current.listTasks(owner).filter((task) => task.messageId === sent.message.id);
+  expect(turns).toMatchObject([
+    { employeeId: browser.id, status: 'assigned' },
+    { employeeId: maker.id, status: 'waiting', waitingReason: '等待连接' },
+  ]);
+  expect(await s.poll(browser)).toHaveLength(1);
 });
 
 it('one message with work for two employees is split: the second starts by itself when the first is done, with its result', async () => {

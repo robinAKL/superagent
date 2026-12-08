@@ -1088,7 +1088,17 @@ export class CommandRoom {
     // whole of it for one employee) leaves the message to the employee the person named: their @ wins.
     const read = input.understood ?? null;
     const split = mentions.length > 0 && !original && !input.systemWork && read !== null && 'team' in read
-      && mentions.every((named) => read.team.some((item) => item.employeeId === named.id));
+      && mentions.every((named) => read.team.some((item) => item.employeeId === named.id && item.work.trim()));
+    if (mentions.length > 1 && !original && !input.systemWork && !split && /[\p{L}\p{N}]/u.test(named)) {
+      const team = mentions.map(({ id }) => ({
+        employeeId: id,
+        work: input.body.trim(),
+        brief: '这条消息同时点名了多位员工。请以自己的身份回复，只处理明确交给你的部分。',
+        chat: !isExternalAction(named),
+      }));
+      const assigned = this.assignTeam(message, input, author, team, say, noTask);
+      if (assigned) return assigned;
+    }
     const understood = (input.systemWork && !original) || (!mentions.length && !original) || split ? read : null;
     const routed = understood && 'employeeId' in understood
       ? this.roster(author, input.roomId).find((item) => item.id === understood.employeeId) ?? null
@@ -1199,7 +1209,7 @@ export class CommandRoom {
     const doable = picks.filter((item) => input.systemWork || !needsParameters(item.work));
     if (!doable.length) return noTask('这是付款类动作。请先补充具体对象（收款方或单号）、金额和依据，我再交给数字员工。');
     const tasks = doable.map((item, index) =>
-      this.makeTask(message, input, item.employee, item.work, cleanBrief({ explanation: item.brief ?? null, knowledge: [] }), null, index, { doneWhen: item.doneWhen }));
+      this.makeTask(message, input, item.employee, item.work, cleanBrief({ explanation: item.brief ?? null, knowledge: [] }), null, index, { chat: item.chat, doneWhen: item.doneWhen }));
     message.taskIds = tasks.map((task) => task.id);
     // A piece that builds on another's result waits for it: it is sent when that one is finished (see waitsFor).
     tasks.forEach((task, index) => {
@@ -1247,7 +1257,7 @@ export class CommandRoom {
   }
 
   /** The employees of a team Super Agent named that this person may assign here, each once, with its work. */
-  private teamOf(author: Viewer, roomId: string, team: UnderstoodWork[]): { employee: EmployeeRef; work: string; brief?: string; doneWhen: string | null; after?: string }[] {
+  private teamOf(author: Viewer, roomId: string, team: UnderstoodWork[]): { employee: EmployeeRef; work: string; brief?: string; doneWhen: string | null; chat?: boolean; after?: string }[] {
     const roster = this.roster(author, roomId);
     const seen = new Set<string>();
     return team.flatMap((item) => {
@@ -1255,7 +1265,7 @@ export class CommandRoom {
       const work = item.work.trim();
       if (!employee || !work || seen.has(employee.id)) return [];
       seen.add(employee.id);
-      return [{ employee, work, brief: item.brief, doneWhen: item.doneWhen ?? null, ...(item.after ? { after: item.after } : {}) }];
+      return [{ employee, work, brief: item.brief, doneWhen: item.doneWhen ?? null, chat: item.chat, ...(item.after ? { after: item.after } : {}) }];
     });
   }
 
