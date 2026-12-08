@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 process.env.SUPERAGENT_BROWSER_DISABLED = '1';
+process.env.SUPERAGENT_DESKTOP_DISABLED = '1';
 process.env.SUPERAGENT_AFTER_ANSWER_MS = '1500';
 const { launchAgent } = await import('./agent.mjs');
 

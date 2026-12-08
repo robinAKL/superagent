@@ -94,8 +94,31 @@ export function browserServer(project, env = process.env, find = findBrowser, { 
   };
 }
 
+const DESKTOP_TOOL = join(dirname(fileURLToPath(import.meta.url)), 'desktop-mcp.mjs');
+
+/**
+ * Windows programs (desktop-mcp.mjs) as an MCP server for one project, or null off Windows. Its own UI Automation and
+ * input, so it works without Codex's or Claude's desktop apps. The client may start it with a trimmed environment:
+ * what it needs is passed explicitly.
+ */
+export function desktopServer(project, env = process.env, platform = process.platform) {
+  if (platform !== 'win32' || env.SUPERAGENT_DESKTOP_DISABLED === '1') return null;
+  const passed = {};
+  for (const key of ['SystemRoot', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'TEMP', 'TMP']) if (env[key]) passed[key] = env[key];
+  return { command: process.execPath, args: [DESKTOP_TOOL], env: { ...passed, SUPERAGENT_DESKTOP_OUT: project.directory } };
+}
+
+/** Said before the task when the employee has Windows programs to hand: how to use them, and what to ask first. */
+export const DESKTOP_HINT = '（SuperAgent Link：要操作这台 Windows 电脑上的软件时（微信、Excel、Word、记事本、文件夹、公司系统、安装程序等；网页仍用员工浏览器），用 superagent_desktop 桌面工具：'
+  + 'desktop_windows 看开着哪些窗口，desktop_open 打开程序（用开始菜单里的名字，例如「微信」「WeChat」「Excel」，也可以是程序路径），desktop_screenshot 看窗口画面，desktop_read 读窗口上的按钮、菜单和输入框，'
+  + 'desktop_click、desktop_type、desktop_key、desktop_scroll、desktop_drag 点击、打字、按键、滚动、拖动；按钮有文字时按 name 点，没有就用截图里的 x、y。'
+  + '读不到多少控件的软件（例如微信）就看截图操作，多用快捷键：例如微信里 ctrl+f 搜联系人，回车打开对话，再用 desktop_type 在输入框里打字，enter:true 发送。每做一步看返回的截图，确认结果对了再做下一步。'
+  + '不要用 Codex 或其他客户端自带的 Computer Use / 屏幕控制，这台电脑上它可能连不上；桌面工具就是这台电脑上的屏幕控制。'
+  + '只操作任务需要的软件；不要动 SuperAgent Link、Codex、Claude 自己的窗口，不要关掉别人没保存的内容。付款、转账、删除、卸载这类改不回来的事，交办人没有在任务里明确要求就先回报问清楚。发消息、发邮件前核对对象和内容。'
+  + '屏幕锁定或远程桌面断开时桌面工具用不了，直接回报。）';
+
 /** Said before the task, so the client reaches for the background browser rather than the screen. */
-const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_upload、browser_screenshot，以及确实需要本人登录时用的 browser_sign_in_window）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。不要去操作屏幕上的其他窗口，也不要控制用户自己打开的浏览器。'
+const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_upload、browser_screenshot，以及确实需要本人登录时用的 browser_sign_in_window）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。网页不要通过屏幕去点浏览器窗口，也不要控制用户自己打开的浏览器。'
   + '正文、评论这类富文本框在 browser_read 的 fields 里标为 type rich-text，用 browser_type 和它给的 selector 填（会替换框里原有内容，换行照写）；'
   + '只在鼠标移到图片或卡片上才出现的按钮（例如视频封面上的「编辑封面」「设置封面」）列在 hiddenControls 里，直接用 browser_click 按它的文字点；'
   + '做在网页组件内部、页面文字里看不到的按钮（例如小红书编辑页底部红色的「发布」）列在 widgetControls 里，同样按它的完整文字点（「发布」不会点到「发布笔记」）。'
@@ -216,9 +239,10 @@ export function roomDocsServer(project, bridge) {
 }
 
 /** Claude Code's MCP servers for one run: the background browser, the room's documents, and the permission tool when the room approves. */
-function mcpArgs(approver, browser, room = null) {
+function mcpArgs(approver, browser, room = null, desktop = null) {
   const servers = {};
   if (room) servers.superagent_room = room;
+  if (desktop) servers.superagent_desktop = desktop;
   if (approver) {
     servers.superagent_link = {
       command: process.execPath, args: [PERMISSION_TOOL],
@@ -239,7 +263,7 @@ function mcpArgs(approver, browser, room = null) {
  * One headless run of the project's client. Claude Code asks the room through `approver`; Codex and the other clients
  * (agents.mjs) get the employee's authorisation `mode` as their own sandbox or approval setting.
  */
-export function launchAgent(project, prompt, session, notify, approver = null, { mode = 'standard', visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null } = {}) {
+export function launchAgent(project, prompt, session, notify, approver = null, { mode = 'standard', visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null, desktop = desktopServer(project) } = {}) {
   const codex = project.agent === 'codex';
   const claude = project.agent === 'claude-code';
   // Claude Code and Codex get the background browser; the hint makes them use it instead of the screen.
@@ -249,17 +273,21 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
   const room = codex || claude ? roomDocsServer(project, roomDocs) : null;
   // The browser types sealed credentials by id: it reads them through the same bridge.
   if (withBrowser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
+  // ... and Windows programs, with Link's own desktop control (what the person says meanwhile comes the same way).
+  const withDesktop = Boolean(desktop) && (codex || claude);
+  if (withDesktop && room) desktop = { ...desktop, env: { ...desktop.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
+  if (withDesktop) prompt = `${DESKTOP_HINT}\n\n${prompt}`;
   if (withBrowser) prompt = `${room ? BROWSER_SECRETS_HINT : BROWSER_HINT}\n\n${prompt}`;
   if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
   // ... and, for work on code repositories, how to report one Git cannot reach, which no web sign-in fixes.
   if ((codex || claude) && aboutRepository) prompt = `${prompt}\n\n${GIT_HINT}`;
-  const permissions = claude ? mcpArgs(approver, withBrowser ? browser : null, room?.server ?? null) : { args: [], cleanup: () => {} };
+  const permissions = claude ? mcpArgs(approver, withBrowser ? browser : null, room?.server ?? null, withDesktop ? desktop : null) : { args: [], cleanup: () => {} };
   const spec = agentSpec(project.agent);
   // An employee's folder is often plain business files, not a git repository: Codex refuses to run there unless told
   // not to check ("Not inside a trusted directory and --skip-git-repo-check was not specified").
   const args = codex
     ? ['exec', '--json', '--skip-git-repo-check', ...approvalArgs('codex', mode), ...codexBrowserArgs(withBrowser ? browser : null),
-      ...codexMcpArgs('superagent_room', room?.server ?? null), ...(session ? ['resume', session] : []), '-']
+      ...codexMcpArgs('superagent_room', room?.server ?? null), ...codexMcpArgs('superagent_desktop', withDesktop ? desktop : null), ...(session ? ['resume', session] : []), '-']
     : claude
       ? ['--print', '--output-format', 'stream-json', '--verbose', ...permissions.args, ...(session ? ['--resume', session] : [])]
       : headlessArgs(project.agent, { session, mode, prompt });
