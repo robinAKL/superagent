@@ -237,8 +237,9 @@ export const TOOLS = [
     description: 'Click a link or button in the background browser, found by a CSS selector or by its visible text (a div or span with those words counts too). The mouse moves there and clicks as a person would. '
       + 'A button shown only while the mouse is over a picture or card (for example 编辑封面 over a video cover) is listed in the page\'s hiddenControls: click it by its text, and the mouse goes over that part of the page first. '
       + 'A button inside one of the page\'s own widgets (for example RedNote\'s red 发布 at the bottom of the editor) is not in the page text: it is listed in widgetControls; click it by its exact words. '
-      + 'Words that are exactly a button\'s always win over a button that only contains them (发布 is not 发布笔记). Returns the page after the click.',
-    inputSchema: { type: 'object', properties: { selector: { type: 'string' }, text: { type: 'string' } } },
+      + 'Words that are exactly a button\'s always win over a button that only contains them (发布 is not 发布笔记). Returns the page after the click. '
+      + 'When the page shows a browser dialog (a "Leave site?" box, an alert, OK / Cancel), every tool says so and nothing else works until it is answered: decide first (save unsaved changes before leaving), then click its button by text, "Leave", "OK" or "Cancel" (value: the text for a prompt).',
+    inputSchema: { type: 'object', properties: { selector: { type: 'string' }, text: { type: 'string' }, value: { type: 'string', description: 'Only for a dialog that asks for text: what to enter.' } } },
   },
   {
     name: 'browser_type',
@@ -388,6 +389,11 @@ export class BackgroundBrowser {
   #waitingFor = null;
   #pending = new Map();
   #waiters = [];
+  /** A dialog the page opened (Leave site?, alert, confirm, prompt): until it is answered the page does nothing else. */
+  #dialog = null;
+  #dialogWatchers = new Set();
+  /** The tab driven: its id in the browser. */
+  #pageId = null;
 
   /** `visible`: a window the person at the computer can watch; otherwise headless. Driven the same way either way. */
   /** `viaLink`: Link started this task and opens the sign-in window itself when the task ends (requestSignIn). */
@@ -448,6 +454,7 @@ export class BackgroundBrowser {
     const pages = (await (await this.#request(`http://127.0.0.1:${port}/json/list`)).json()).filter((target) => target.type === 'page');
     const page = pages[0] ?? (running ? await (await this.#request(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json() : null);
     if (!page?.webSocketDebuggerUrl) throw new Error('The background browser has no page to use.');
+    this.#pageId = page.id ?? null;
     const socket = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((ok, fail) => { socket.onopen = ok; socket.onerror = () => fail(new Error('Could not connect to the background browser.')); });
     socket.onmessage = (event) => {
@@ -457,23 +464,88 @@ export class BackgroundBrowser {
         this.#pending.delete(message.id);
         if (message.error) fail(new Error(message.error.message)); else ok(message.result);
       } else if (message.method) {
+        if (message.method === 'Page.javascriptDialogOpening') {
+          const { type, message: said, defaultPrompt } = message.params ?? {};
+          this.#dialog = { type: String(type ?? 'alert'), message: String(said ?? '').slice(0, 500), ...(defaultPrompt ? { defaultPrompt: String(defaultPrompt).slice(0, 200) } : {}) };
+          for (const watcher of this.#dialogWatchers) watcher();
+        }
+        if (message.method === 'Page.javascriptDialogClosed') this.#dialog = null;
         this.#waiters = this.#waiters.filter((waiter) => !(waiter.method === message.method && (waiter.ok(message.params), true)));
       }
     };
     this.#socket = socket;
     this.#port = port;
     claimProfile(this.#profile);
-    await this.#send('Page.enable');
+    // A dialog the page opened in an earlier task (Leave site?) is not announced again, and the page answers nothing
+    // while it is up, not even this: a page found open that does not answer at once is taken to be held by one, for
+    // the employee to answer.
+    const enabled = this.#send('Page.enable').then(() => true, () => true);
+    if (!running) await enabled;
+    else if (!await Promise.race([enabled, delay(DIALOG_PROBE_MS).then(() => false)]) && !this.#dialog) this.#dialog = { type: 'unknown', message: '' };
     // The window is off screen or behind others, so it never has the focus: without this, typed keys go nowhere.
     await this.#send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   }
 
   #send(method, params = {}) {
+    // A page showing a dialog answers nothing until the dialog is answered: say so at once instead of waiting forever.
+    const answersDialog = method === 'Page.handleJavaScriptDialog' || method === 'Page.enable';
+    if (this.#dialog && !answersDialog) return Promise.reject(new Error(dialogNote(this.#dialog)));
     const id = this.#next++;
-    return new Promise((ok, fail) => {
+    const reply = new Promise((ok, fail) => {
       this.#pending.set(id, { ok, fail });
       this.#socket.send(JSON.stringify({ id, method, params }));
     });
+    if (answersDialog) return reply;
+    let watcher;
+    let timer;
+    const opened = new Promise((ok, fail) => {
+      watcher = () => fail(new Error(dialogNote(this.#dialog)));
+      this.#dialogWatchers.add(watcher);
+      // Nothing waits forever on a page that stopped answering.
+      timer = setTimeout(() => fail(new Error(`The page did not answer within ${Math.round(SEND_TIMEOUT_MS / 1000)} seconds: it may be frozen, or held by a browser dialog. Call browser_read to see.`)), SEND_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    return Promise.race([reply, opened]).finally(() => { this.#dialogWatchers.delete(watcher); clearTimeout(timer); });
+  }
+
+  /** The dialog the page is showing, or null. */
+  dialog() {
+    return this.#dialog;
+  }
+
+  /** Answers the page's dialog: `accept` presses its OK / Leave, otherwise Cancel / Stay. */
+  async #answerDialog(accept, promptText) {
+    const dialog = this.#dialog;
+    // A dialog left from an earlier task cannot be answered from here. Leaving: close the held tab, go on in a new
+    // one. Staying is only possible on the screen itself.
+    if (dialog?.type === 'unknown') {
+      if (!accept) {
+        throw new Error('This dialog was left open by an earlier task and cannot be answered "Cancel" from the browser tools. '
+          + 'If the employees\' browser shows as a window on this screen, use the desktop tools to click "Cancel" in it (desktop_screenshot of the Chrome window, then desktop_click), then try again here. '
+          + 'Otherwise press "Leave": the held tab is closed (changes not saved there are lost) and you go on in a new tab.');
+      }
+      const port = this.#port;
+      const held = this.#pageId;
+      this.close();
+      this.#dialog = null;
+      // The new tab first: a browser whose last tab closes quits.
+      await this.#request(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' }).catch(() => null);
+      if (held) await this.#request(`http://127.0.0.1:${port}/json/close/${held}`).catch(() => null);
+      await delay(500);
+      await this.#connect(port, true);
+      return { ...(await this.read()), answeredDialog: { type: 'unknown', pressed: 'Leave', note: 'The held tab was closed; this is a new tab. Open the page you need again.' } };
+    }
+    try {
+      await this.#send('Page.handleJavaScriptDialog', { accept, ...(typeof promptText === 'string' ? { promptText } : {}) });
+    } catch (error) {
+      // Taken for a dialog because the page did not answer, but there is none: it was only slow.
+      if (dialog?.type !== 'unknown') throw error;
+      this.#dialog = null;
+      return { ...(await this.read()), note: 'There was no dialog after all; the page was only slow. Carry on.' };
+    }
+    this.#dialog = null;
+    await this.#settle();
+    return { ...(await this.read()), answeredDialog: { ...dialog, pressed: accept ? dialogButtons(dialog).accept : dialogButtons(dialog).dismiss } };
   }
 
   #event(method, timeoutMs) {
@@ -501,6 +573,7 @@ export class BackgroundBrowser {
 
   async read() {
     await this.#start();
+    if (this.#dialog) return { dialog: { ...this.#dialog, buttons: Object.values(dialogButtons(this.#dialog)) }, note: dialogNote(this.#dialog) };
     const page = JSON.parse(await this.#evaluate(READ_PAGE));
     const lines = new Set(String(page.text).split('\n').map((line) => line.trim()));
     const widgetControls = (await this.#widgetTexts().catch(() => [])).filter((words) => !lines.has(words));
@@ -581,9 +654,15 @@ export class BackgroundBrowser {
    * that (a script's click does nothing on some), and show some buttons only while the mouse is over the part of the
    * page they belong to (a cover picture's 编辑封面): the mouse goes there first, then onto the button once shown.
    */
-  async click({ selector, text } = {}) {
+  async click({ selector, text, value } = {}) {
     if (!selector && !text) throw new Error('Give a selector or the visible text to click.');
     await this.#start();
+    // The page's dialog (Leave site?, OK / Cancel) is answered by its button's words.
+    if (this.#dialog) {
+      const accept = dialogChoice(this.#dialog, text);
+      if (accept === null) throw new Error(dialogNote(this.#dialog));
+      return this.#answerDialog(accept, value);
+    }
     // Words that are exactly a button's come first, also inside a page's own widgets (RedNote's 发布 lives in a closed
     // <xhs-publish-btn>); only then a button whose words merely contain them (发布笔记 in the side menu).
     let target = { selector, text, exactOnly: !selector };
@@ -805,6 +884,17 @@ export class BackgroundBrowser {
   }
 
   /** The task is over: let go of the browser, which stays open on its last page for the person and the next task. */
+  /**
+   * The task is over. A dialog still open is answered "Cancel" (stay, keeping what was typed): left open, it would
+   * hold the page so that the next task can do nothing there, and no later connection can answer it.
+   */
+  async release() {
+    if (this.#socket && this.#dialog && this.#dialog.type !== 'unknown') {
+      await Promise.race([this.#send('Page.handleJavaScriptDialog', { accept: false }).catch(() => {}), delay(2_000)]);
+    }
+    this.close();
+  }
+
   close() {
     try { this.#socket?.close(); } catch { /* closing */ }
     if (this.#socket) releaseProfile(this.#profile);
@@ -966,6 +1056,41 @@ function roomBridge(env) {
 }
 
 /** Said with what the person said meanwhile: the employee decides what it means for the work in hand. */
+/** How long a page found open may take to answer before it is taken to be held by a dialog. */
+const DIALOG_PROBE_MS = 3_000;
+/** How long any one command to the page may take. */
+const SEND_TIMEOUT_MS = 60_000;
+
+/** The buttons of a page's dialog, as Chrome shows them. */
+export function dialogButtons(dialog) {
+  if (dialog?.type === 'beforeunload' || dialog?.type === 'unknown') return { accept: 'Leave', dismiss: 'Cancel' };
+  if (dialog?.type === 'alert') return { accept: 'OK' };
+  return { accept: 'OK', dismiss: 'Cancel' };
+}
+
+/** Whether the words the employee clicked accept the dialog (true), dismiss it (false), or are neither (null). */
+export function dialogChoice(dialog, text) {
+  const words = String(text ?? '').trim().toLowerCase();
+  if (/^(leave|leave site|ok|okay|yes|reload|continue|确定|好|是|离开|重新加载|继续)$/u.test(words)) return true;
+  if (/^(cancel|stay|no|取消|否|留下|留在此页)$/u.test(words)) return dialog?.type === 'alert' ? true : false;
+  return null;
+}
+
+/** What the employee is told while the page waits on a dialog. */
+export function dialogNote(dialog) {
+  const buttons = dialogButtons(dialog);
+  const what = dialog?.type === 'beforeunload'
+    ? 'a "Leave site? Changes you made may not be saved." dialog: the page has changes that are not saved yet'
+    : dialog?.type === 'unknown'
+      ? 'a browser dialog left open since earlier (it does not answer; most often "Leave site? Changes you made may not be saved.", from leaving a page with unsaved changes)'
+      : `a ${dialog?.type ?? 'browser'} dialog${dialog?.message ? ` saying "${dialog.message}"` : ''}`;
+  return `The page is showing ${what}. Nothing else on the page works until it is answered. Decide what is right for the task: `
+    + (dialog?.type === 'beforeunload' || dialog?.type === 'unknown'
+      ? 'if your changes there still need saving, press "Cancel" to stay, save them (for example the page\'s Publish / Save button), then go on; if leaving is right, press "Leave". '
+      : '')
+    + `Answer with browser_click, text ${Object.values(buttons).map((label) => `"${label}"`).join(' or ')}${dialog?.type === 'prompt' ? ' (value: the text to enter)' : ''}.`;
+}
+
 export const PERSON_SAID_NOTE = 'personSaid is what the person you are working for has just said in the conversation, while you were working. Read it now and judge: '
   + 'if it adds to or changes what you are doing (for example "use the QR code", "it timed out, refresh"), do that at once; if it is a different matter, finish what you are doing first and then do it too. '
   + 'Say in your report what you did about it. It will not be sent to you again.';
@@ -981,6 +1106,33 @@ export async function roomHeard(env = process.env, request = fetch) {
   if (!response.ok) return [];
   const data = await response.json().catch(() => ({}));
   return Array.isArray(data?.messages) ? data.messages : [];
+}
+
+/**
+ * Asks Link for `resource` ('browser' or 'screen') for this task: employees on one computer work at the same time,
+ * but only one task drives the employees' browser, or the screen, at once. Waits up to `waitMs` for another
+ * employee's task to finish with it, then says which task has it. Without Link's bridge (run by hand) it goes ahead.
+ */
+export async function roomClaim(resource, { env = process.env, request = fetch, waitMs = 90_000, sleep = delay } = {}) {
+  const link = roomBridge(env);
+  if (!link) return;
+  const label = resource === 'screen' ? 'the screen (Windows programs, mouse and keyboard)' : "the employees' browser";
+  for (const until = Date.now() + waitMs; ;) {
+    let answer = { granted: true };
+    try {
+      const response = await request(`${link.url}/claim`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + link.secret }, body: JSON.stringify({ resource }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (response.ok) answer = await response.json();
+    } catch { /* an older Link, or none: go ahead */ }
+    if (answer?.granted !== false) return;
+    if (Date.now() >= until) {
+      throw new Error(`Another employee on this computer is using ${label} for its task${answer.busyWith ? ` ("${answer.busyWith}")` : ''}, and it is still busy after ${Math.round(waitMs / 1000)} seconds. `
+        + 'Do the parts that do not need it, then try again; if it is still busy, report: “这台电脑上另一位员工正在用' + (resource === 'screen' ? '屏幕' : '员工浏览器') + '，等它做完我再接着做。”');
+    }
+    await sleep(3_000);
+  }
 }
 
 /** Puts a file (base64) into the command room's conversation as this task's employee. */
@@ -1034,7 +1186,7 @@ export async function openForSignIn({ executable = findBrowser(), profile = brow
 }
 
 /** Answers one MCP request; `browser` does the work. */
-export async function handle(message, browser, output) {
+export async function handle(message, browser, output, claim = roomClaim) {
   const { id, method, params } = message;
   if (method === 'initialize') {
     return { id, result: { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'superagent-browser', version: '1.0.0' } } };
@@ -1044,6 +1196,9 @@ export async function handle(message, browser, output) {
   if (method === 'tools/call') {
     const args = params?.arguments ?? {};
     try {
+      // One task at a time drives the employees' browser; another employee's waits for it (the person's own sign-in
+      // window is not the employees' browser in use, so asking for it needs nothing).
+      if (TOOLS.some((tool) => tool.name === params?.name) && params.name !== 'browser_sign_in_window') await claim('browser');
       let value;
       if (params?.name === 'browser_open') value = await browser.open(args.url);
       else if (params?.name === 'browser_read') value = await browser.read();
@@ -1088,6 +1243,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (reply) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...reply }) + '\n');
     });
   });
-  reader.on('close', () => browser.close());
+  reader.on('close', () => { void browser.release(); });
   process.on('exit', () => browser.close());
 }
