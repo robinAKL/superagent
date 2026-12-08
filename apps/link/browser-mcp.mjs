@@ -28,7 +28,7 @@ const TEXT_LIMIT = 20_000;
 const LOAD_TIMEOUT_MS = 30_000;
 /** How long the mouse rests over a part of the page before the buttons it shows on hover are looked for. */
 const HOVER_MS = 400;
-const NOT_FOUND = 'Nothing on the page matched. Read the page and use a selector or visible text that is there (hiddenControls lists buttons shown only on hover).';
+const NOT_FOUND = 'Nothing on the page matched. Read the page and use a selector or visible text that is there (hiddenControls lists buttons shown only on hover, widgetControls buttons inside the page\'s widgets).';
 const START_TIMEOUT_MS = 45_000;
 /** One browser_wait_for_person call waits this long (under a client's tool time limit); the employee calls again. */
 export const PERSON_WAIT_STEP_MS = 40_000;
@@ -124,8 +124,9 @@ const FIND = `(target) => {
   const items = [...document.querySelectorAll('a, button, input[type=submit], input[type=button], [role=button], label, summary')];
   // Not every button is a button: many pages make them of a div or a span with the words in it.
   const all = () => [...document.querySelectorAll('body *')];
-  return items.find((el) => named(el) === want) || all().find((el) => own(el) === want)
-    || items.find((el) => named(el).includes(want)) || all().find((el) => own(el) && own(el).includes(want));
+  const exact = items.find((el) => named(el) === want) || all().find((el) => own(el) === want);
+  if (exact || target.exactOnly) return exact;
+  return items.find((el) => named(el).includes(want)) || all().find((el) => own(el) && own(el).includes(want));
 }`;
 
 /**
@@ -234,7 +235,9 @@ export const TOOLS = [
   {
     name: 'browser_click',
     description: 'Click a link or button in the background browser, found by a CSS selector or by its visible text (a div or span with those words counts too). The mouse moves there and clicks as a person would. '
-      + 'A button shown only while the mouse is over a picture or card (for example 编辑封面 over a video cover) is listed in the page\'s hiddenControls: click it by its text, and the mouse goes over that part of the page first. Returns the page after the click.',
+      + 'A button shown only while the mouse is over a picture or card (for example 编辑封面 over a video cover) is listed in the page\'s hiddenControls: click it by its text, and the mouse goes over that part of the page first. '
+      + 'A button inside one of the page\'s own widgets (for example RedNote\'s red 发布 at the bottom of the editor) is not in the page text: it is listed in widgetControls; click it by its exact words. '
+      + 'Words that are exactly a button\'s always win over a button that only contains them (发布 is not 发布笔记). Returns the page after the click.',
     inputSchema: { type: 'object', properties: { selector: { type: 'string' }, text: { type: 'string' } } },
   },
   {
@@ -498,7 +501,59 @@ export class BackgroundBrowser {
 
   async read() {
     await this.#start();
-    return JSON.parse(await this.#evaluate(READ_PAGE));
+    const page = JSON.parse(await this.#evaluate(READ_PAGE));
+    const lines = new Set(String(page.text).split('\n').map((line) => line.trim()));
+    const widgetControls = (await this.#widgetTexts().catch(() => [])).filter((words) => !lines.has(words));
+    return widgetControls.length ? { ...page, widgetControls } : page;
+  }
+
+  /**
+   * The whole page as the browser holds it, through every widget's own hidden part (closed shadow roots, which no
+   * script in the page can look into) and every frame.
+   */
+  async #wholePage() {
+    const { root } = await this.#send('DOM.getDocument', { depth: -1, pierce: true });
+    return root;
+  }
+
+  /** Short words shown inside the page's widgets: buttons the page's text does not include (RedNote's 发布). */
+  async #widgetTexts() {
+    const found = [];
+    const walk = (node, inWidget) => {
+      if (found.length >= 30 || !node) return;
+      if (node.nodeType === 3 && inWidget) {
+        const words = String(node.nodeValue ?? '').trim();
+        if (words && words.length <= 20 && !found.includes(words)) found.push(words);
+      }
+      if (['SCRIPT', 'STYLE'].includes(node.nodeName)) return;
+      for (const child of node.children ?? []) walk(child, inWidget);
+      for (const shadow of node.shadowRoots ?? []) if (shadow.shadowRootType !== 'user-agent') walk(shadow, true);
+    };
+    walk(await this.#wholePage(), false);
+    return found;
+  }
+
+  /** Where to click words that are exactly a button's inside a widget: the middle of the element holding them. */
+  async #widgetSpot(text) {
+    const want = String(text ?? '').trim().toLowerCase();
+    if (!want) return null;
+    const holders = [];
+    const walk = (node, parent, inWidget) => {
+      if (!node) return;
+      if (node.nodeType === 3 && inWidget && String(node.nodeValue ?? '').trim().toLowerCase() === want && parent) holders.push(parent.backendNodeId);
+      if (['SCRIPT', 'STYLE'].includes(node.nodeName)) return;
+      for (const child of node.children ?? []) walk(child, node, inWidget);
+      for (const shadow of node.shadowRoots ?? []) if (shadow.shadowRootType !== 'user-agent') walk(shadow, node, true);
+    };
+    walk(await this.#wholePage().catch(() => null), null, false);
+    for (const backendNodeId of holders) {
+      await this.#send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => {});
+      const box = await this.#send('DOM.getBoxModel', { backendNodeId }).catch(() => null);
+      const quad = box?.model?.border;
+      if (!quad || !box.model.width || !box.model.height) continue;
+      return { x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4 };
+    }
+    return null;
   }
 
   async open(url) {
@@ -529,9 +584,23 @@ export class BackgroundBrowser {
   async click({ selector, text } = {}) {
     if (!selector && !text) throw new Error('Give a selector or the visible text to click.');
     await this.#start();
-    const target = { selector, text };
+    // Words that are exactly a button's come first, also inside a page's own widgets (RedNote's 发布 lives in a closed
+    // <xhs-publish-btn>); only then a button whose words merely contain them (发布笔记 in the side menu).
+    let target = { selector, text, exactOnly: !selector };
     const locate = () => this.#evaluate(`${LOCATE}(${JSON.stringify(target)})`);
     let spot = await locate();
+    if (spot === 'not_found' && !selector) {
+      const inWidget = await this.#widgetSpot(text);
+      if (inWidget) {
+        await this.#mouse('mouseMoved', inWidget.x, inWidget.y);
+        await this.#mouse('mousePressed', inWidget.x, inWidget.y);
+        await this.#mouse('mouseReleased', inWidget.x, inWidget.y);
+        await this.#settle();
+        return this.read();
+      }
+      target = { selector, text };
+      spot = await locate();
+    }
     if (spot === 'not_found') throw new Error(NOT_FOUND);
     if (!spot.shown && Number.isFinite(spot.x)) {
       await this.#mouse('mouseMoved', spot.x, spot.y);
