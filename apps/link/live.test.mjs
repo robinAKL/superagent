@@ -241,6 +241,30 @@ test('Codex stays running for a conversation through its App Server, under the e
   assert.deepEqual(f.reports.slice(2), ['Result: elsewhere #1', 'Result: back #1']);
 });
 
+// The desktop tool goes with every way Link starts a client on Windows, the live ones included: a client kept for a
+// conversation that lacked it fell back to its own Computer Use and could not reach WeChat.
+test('on Windows, Codex and Claude Code kept for a conversation get the desktop tool and are told how to use it', { skip: process.platform === 'win32' ? false : 'the desktop tool is for Windows' }, async (t) => {
+  const saved = process.env.SUPERAGENT_DESKTOP_DISABLED;
+  process.env.SUPERAGENT_DESKTOP_DISABLED = '';
+  t.after(() => { process.env.SUPERAGENT_DESKTOP_DISABLED = saved; });
+  for (const agent of ['codex', 'claude-code']) {
+    const f = await fixture(t, agent);
+    await f.say('task1', '给大斌发微信', 'room-7');
+    await f.link.runNext();
+    const runs = await f.runs();
+    const argv = runs[0].argv.join(' ');
+    if (agent === 'codex') assert.match(argv, /mcp_servers\.superagent_desktop\.args=\[".+desktop-mcp\.mjs"\]/);
+    else {
+      const config = JSON.parse(await readFile(runs[0].argv[runs[0].argv.indexOf('--mcp-config') + 1], 'utf8').catch(() => '{}'));
+      assert.match(argv, /--mcp-config/);
+      if (config.mcpServers) assert.match(config.mcpServers.superagent_desktop.args[0], /desktop-mcp\.mjs$/);
+    }
+    const text = runs.find((run) => run.text).text;
+    assert.match(text, /superagent_desktop 桌面工具/, agent);
+    assert.match(text, /给大斌发微信/);
+  }
+});
+
 test('stopping a Codex task stops it; the conversation resumes with the next message', async (t) => {
   const f = await fixture(t, 'codex');
   await f.say('task1', 'hang', 'room-7');
