@@ -412,12 +412,13 @@ export const SESSION_GONE = /no conversation found|session[^\n]{0,60}not found|t
  * conversation is on disk under its session id, and the next launch resumes it.
  * Returns null for a client that has no such mode (they are started once per message, see launchAgent).
  */
-export function launchLiveAgent(project, session, approver = null, { mode = 'standard', visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null } = {}) {
-  if (project.agent === 'codex') return launchLiveCodex(project, session, { mode, browser, roomDocs });
+export function launchLiveAgent(project, session, approver = null, { mode = 'standard', visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null, desktop = desktopServer(project) } = {}) {
+  if (project.agent === 'codex') return launchLiveCodex(project, session, { mode, browser, roomDocs, desktop });
   if (project.agent !== 'claude-code') return null;
   const room = roomDocsServer(project, roomDocs);
   if (browser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
-  const permissions = mcpArgs(approver, browser || null, room?.server ?? null);
+  if (desktop && room) desktop = { ...desktop, env: { ...desktop.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
+  const permissions = mcpArgs(approver, browser || null, room?.server ?? null, desktop || null);
   const child = spawnAgent(project, ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     ...permissions.args, ...(session ? ['--resume', session] : [])]);
   let alive = true;
@@ -474,6 +475,7 @@ export function launchLiveAgent(project, session, approver = null, { mode = 'sta
     send(prompt, notify) {
       if (!alive || turn) return { completed: Promise.resolve({ failure: 'Agent CLI could not be started.' }), cancel() {} };
       const aboutRepository = mentionsRepository(prompt); // the message as sent, before Link's own hints
+      if (desktop) prompt = `${DESKTOP_HINT}\n\n${prompt}`;
       if (browser) prompt = `${room ? BROWSER_SECRETS_HINT : BROWSER_HINT}\n\n${prompt}`;
       if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
       if (aboutRepository) prompt = `${prompt}\n\n${GIT_HINT}`;
@@ -509,10 +511,12 @@ export const LIVE_START_MS = Number(process.env.SUPERAGENT_LIVE_START_MS) > 0 ? 
  * approval is declined). An App Server that does not start or does not know the protocol ends the first turn with
  * `liveUnavailable`, and Link starts Codex once per message as before.
  */
-function launchLiveCodex(project, session, { mode = 'standard', browser = null, roomDocs = null } = {}) {
+function launchLiveCodex(project, session, { mode = 'standard', browser = null, roomDocs = null, desktop = null } = {}) {
   const room = roomDocsServer(project, roomDocs);
   if (browser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
-  const child = spawnAgent(project, ['app-server', ...codexBrowserArgs(browser || null), ...codexMcpArgs('superagent_room', room?.server ?? null)]);
+  if (desktop && room) desktop = { ...desktop, env: { ...desktop.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
+  const child = spawnAgent(project, ['app-server', ...codexBrowserArgs(browser || null), ...codexMcpArgs('superagent_room', room?.server ?? null),
+    ...codexMcpArgs('superagent_desktop', desktop || null)]);
   let alive = true;
   let exited = false;
   let opened = false;
@@ -620,6 +624,7 @@ function launchLiveCodex(project, session, { mode = 'standard', browser = null, 
     send(prompt, notify) {
       if (!alive || turn) return { completed: Promise.resolve({ failure: 'Agent CLI could not be started.' }), cancel() {} };
       const aboutRepository = mentionsRepository(prompt); // the message as sent, before Link's own hints
+      if (desktop) prompt = `${DESKTOP_HINT}\n\n${prompt}`;
       if (browser) prompt = `${room ? BROWSER_SECRETS_HINT : BROWSER_HINT}\n\n${prompt}`;
       if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
       if (aboutRepository) prompt = `${prompt}\n\n${GIT_HINT}`;
