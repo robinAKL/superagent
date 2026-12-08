@@ -32,6 +32,7 @@ else {
 
 // These tests are about Link, not the background browser: keep their command lines the same on every machine.
 process.env.SUPERAGENT_BROWSER_DISABLED = '1';
+process.env.SUPERAGENT_DESKTOP_DISABLED = '1';
 process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1';
 // ... and they are about a client started once per message; one kept running for a conversation is in live.test.mjs.
 process.env.SUPERAGENT_LIVE_DISABLED = '1';

@@ -70,6 +70,7 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
 `;
 
 process.env.SUPERAGENT_BROWSER_DISABLED = '1';
+process.env.SUPERAGENT_DESKTOP_DISABLED = '1';
 process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1';
 
 async function fixture(t, agent, script = agent === 'claude-code' ? liveAgent : agent === 'codex' ? codexServer : oneShotAgent) {
