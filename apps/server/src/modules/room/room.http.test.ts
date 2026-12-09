@@ -3,8 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import Fastify from 'fastify';
 import { beforeEach, expect, it } from 'vitest';
-import { answerAwaiting, bindRoomBrain, bindRoomStore, createCommandRoom, hydrateRoom, loadRoom, reloadRoom, roomModule, roomState, saveRoom } from './index.js';
-import type { EmployeeRef } from './room.js';
+import { answerAwaiting, bindRoomBrain, bindRoomStore, catchUpRoom, createCommandRoom, hydrateRoom, loadRoom, reloadRoom, roomModule, roomState, saveRoom } from './index.js';
+import { CommandRoom, type EmployeeRef } from './room.js';
+import { loadRoomRows, loadRoomTenants, saveRoomRows } from './pg-room.js';
 import { LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL, LOAD_MESSAGES_SQL, LOAD_ROOMS_SQL, LOAD_TASKS_SQL, UPSERT_MEMBER_SQL, UPSERT_ROOM_SQL, UPSERT_MESSAGE_SQL, UPSERT_TASK_SQL } from './sql.js';
 
 const EMPLOYEES: EmployeeRef[] = [
@@ -393,6 +394,10 @@ function memoryRoomDb() {
           awaiting: params[12] == null ? null : JSON.parse(String(params[12])) as unknown,
         };
         const existing = messages.findIndex((item) => item.room_id === row.room_id && item.client_message_id === row.client_message_id);
+        // The primary key, as Postgres keeps it: one id is one message.
+        if (existing < 0 && messages.some((item) => item.tenant_id === row.tenant_id && item.id === row.id)) {
+          throw Object.assign(new Error('duplicate key value violates unique constraint "room_messages_pkey"'), { code: '23505' });
+        }
         if (existing >= 0) messages[existing] = { ...messages[existing]!, task_ids: row.task_ids, awaiting: row.awaiting };
         else messages.push(row);
         return { rows: [] };
@@ -542,6 +547,43 @@ it('asked to divide the work among the employees, Super Agent never stays silent
   bindRoomBrain({ understand: async () => ({ pass: true }) });
   await send('这个怎么样', 'pass-1');
   await expect.poll(async () => (await said()).length).toBe(3);
+});
+
+it('a deploy: the old server still writing does not make the new one fail to save, and what it wrote is taken in', async () => {
+  const db = memoryRoomDb();
+  bindRoomStore(db);
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const send = (body: string, id: string) => app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } });
+  expect((await send('@销售员工 整理询价草稿', 'before-1')).statusCode).toBe(200);
+  const tenantId = (await loadRoomTenants(db))[0]!;
+
+  // The old server, as it stands; then the new one starts and loads the same rows.
+  const old = CommandRoom.restore(EMPLOYEES, await loadRoomRows(db, tenantId));
+  roomState.current = createCommandRoom(EMPLOYEES);
+  await hydrateRoom();
+  // An employee's computer still reports to the old server, which saves it under the next number.
+  const task = old.listTasks({ userId: 'user-sales', roles: ['employee'], projectScopes: [] })[0]!;
+  old.report(task.id, 'user-sales', '询价草稿已整理', 'report-old');
+  await saveRoomRows(db, old.snapshot(), tenantId);
+
+  // The new server takes a message: it is saved (it used to be refused: the same number as the old server's report).
+  const sent = await send('@销售员工 再整理一份报价', 'after-1');
+  expect(sent.statusCode).toBe(200);
+  expect(sent.json().message.id).not.toBe(old.snapshot().messages.at(-1)!.id);
+  // ... and saving it left the old server's finished task alone.
+  expect((await loadRoomRows(db, tenantId)).tasks.find((item) => item.id === task.id)?.status).toBe('completed');
+
+  // Once the old server is gone, what it saved shows here too, in order, and its task is finished here as well.
+  expect(await catchUpRoom()).toBeGreaterThan(0);
+  const bodies = (await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages.map((m: { body: string }) => m.body);
+  expect(bodies).toEqual(['@销售员工 整理询价草稿', '询价草稿已整理', '@销售员工 再整理一份报价']);
+  const tasks = (await app.inject({ method: 'GET', url: '/api/v1/room/tasks?roomId=room-1' })).json().tasks;
+  expect(tasks.find((item: { id: string }) => item.id === task.id).status).toBe('completed');
+  expect(await catchUpRoom()).toBe(0);
+  // A later save here keeps it finished.
+  expect((await send('@销售员工 第三件事', 'after-2')).statusCode).toBe(200);
+  expect((await loadRoomRows(db, tenantId)).tasks.find((item) => item.id === task.id)?.status).toBe('completed');
 });
 
 it('a question about a numbered task is answered from the task, never turned into a new task', async () => {

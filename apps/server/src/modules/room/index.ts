@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import type { FastifyPluginAsync } from 'fastify';
-import { loadRoomRows, loadRoomTenants, saveRoomRows, type Queryable } from './pg-room.js';
+import { loadRoomRows, loadRoomTenants, markWritten, saveRoomRows, type Queryable, type WrittenRows } from './pg-room.js';
 import { currentTenant, forEachTenant, tenantScoped } from '../../tenancy.js';
 import { employeesState } from '../employees/index.js';
 import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, stopRoomRun, workersState } from '../workers/index.js';
@@ -302,8 +302,17 @@ export function bindRoomBrain(brain: RoomBrain | null, lookups: RoomLookups | nu
   roomLookups = lookups;
 }
 
+/** Per company: the rows as this process last wrote or loaded them, so a save writes only what changed. */
+const writtenRows = new Map<string, WrittenRows>();
+function writtenFor(tenantId: string): WrittenRows {
+  let rows = writtenRows.get(tenantId);
+  if (!rows) { rows = new Map(); writtenRows.set(tenantId, rows); }
+  return rows;
+}
+
 export function bindRoomStore(db: Queryable | null): void {
   roomStore = db;
+  writtenRows.clear();
   bindDocumentStore(db);
   bindSecretStore(db);
 }
@@ -321,8 +330,16 @@ export function messageCursor(value: string | undefined): number | null {
 }
 
 export async function flushRoom(): Promise<void> {
-  if (roomStore) await saveRoomRows(roomStore, roomState.current.snapshot(), currentTenant());
+  if (roomStore) await saveRoomRows(roomStore, roomState.current.snapshot(), currentTenant(), writtenFor(currentTenant()));
 }
+
+/**
+ * How far a process that has just loaded the rows numbers ahead. A deploy starts the new server while the old one
+ * still runs for a moment and still takes what employees' computers report; both number messages from what they
+ * loaded. Without the gap the two gave the same number to different messages, and the database then refused every
+ * save of the new server: sending failed, and nothing said after that was kept.
+ */
+export const NUMBER_AHEAD = 1000;
 
 /** Replaces the process-local room when the database already has messages or tasks. */
 export async function hydrateRoom(): Promise<void> {
@@ -330,8 +347,31 @@ export async function hydrateRoom(): Promise<void> {
   for (const tenantId of await loadRoomTenants(roomStore)) {
     const saved = await loadRoomRows(roomStore, tenantId);
     if (saved.messages.length === 0 && saved.tasks.length === 0 && (saved.rooms ?? []).length === 0) continue;
-    roomState.set(tenantId, CommandRoom.restore(employeeSource, saved));
+    const room = CommandRoom.restore(employeeSource, saved);
+    room.skipAhead(NUMBER_AHEAD);
+    roomState.set(tenantId, room);
+    const rows = writtenFor(tenantId);
+    rows.clear();
+    markWritten(rows, room.snapshot(), tenantId);
   }
+}
+
+/**
+ * Some time after start: take in what the server this one replaced still saved after this one had loaded the rows
+ * (an employee's report, a person's message), so it shows here too and its task is not seen as still running.
+ * Returns how many messages and tasks were taken in.
+ */
+export async function catchUpRoom(): Promise<number> {
+  const store = roomStore;
+  if (!store) return 0;
+  let taken = 0;
+  await forEachTenant(roomState.tenants(), async (tenantId) => {
+    const room = roomState.current;
+    const got = room.adopt(await loadRoomRows(store, tenantId));
+    taken += got.messages.length + got.tasks.length;
+    if (got.messages.length || got.tasks.length) markWritten(writtenFor(tenantId), room.snapshot(), tenantId, got);
+  }, (tenantId, error) => console.warn(`room catch-up failed for ${tenantId}: ${error instanceof Error ? error.message : String(error)}`));
+  return taken;
 }
 
 export function saveRoom(file: string): void {
