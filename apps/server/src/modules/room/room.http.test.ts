@@ -512,6 +512,38 @@ it('a message left unanswered too long ago is not answered after a restart', asy
   expect(roomState.current.awaitingAnswers()).toHaveLength(0);
 });
 
+it('asked to divide the work among the employees, Super Agent never stays silent', async () => {
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const send = async (body: string, id: string) => (await app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } })).json();
+  const said = async () => (await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages
+    .filter((m: { authorUserId: string }) => m.authorUserId === 'super-agent').map((m: { body: string }) => m.body);
+
+  // The model stays out at first; asked again, plainly, it divides the work.
+  const asked: string[] = [];
+  bindRoomBrain({ understand: async (input) => {
+    asked.push(input.body);
+    return asked.length === 1 ? { pass: true } : { team: [{ employeeId: 'emp-sales', work: '做方案第一部分' }, { employeeId: 'emp-ops', work: '做方案第二部分' }] };
+  } });
+  await send('可以就按这个方案把，你拆分下任务 把任务平均分配给数字员工让他们干活', 'split-1');
+  await expect.poll(async () => (await said()).length).toBe(1);
+  expect(asked).toHaveLength(2);
+  expect(asked[1]).toContain('分给这个群里的数字员工');
+  expect((await said())[0]).toContain('已分给 2 位数字员工');
+  expect((await app.inject({ method: 'GET', url: '/api/v1/room/tasks?roomId=room-1' })).json().tasks).toHaveLength(2);
+
+  // Still nothing: it says so instead of saying nothing.
+  bindRoomBrain({ understand: async () => ({ silent: true }) });
+  await send('按这个方案分工，分给大家去做', 'split-2');
+  await expect.poll(async () => (await said()).length).toBe(2);
+  expect((await said())[1]).toContain('没能拆出来');
+
+  // "pass" with no one named reaches no one: answered by the fixed rules, not left unanswered.
+  bindRoomBrain({ understand: async () => ({ pass: true }) });
+  await send('这个怎么样', 'pass-1');
+  await expect.poll(async () => (await said()).length).toBe(3);
+});
+
 it('a question about a numbered task is answered from the task, never turned into a new task', async () => {
   const app = Fastify();
   await app.register(roomModule, { prefix: '/api/v1/room' });
