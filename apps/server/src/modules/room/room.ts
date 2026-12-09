@@ -556,6 +556,8 @@ export class CommandRoom {
   private readonly byClientId = new Map<string, RoomMessage>();
   /** Messages Super Agent is still reading, with what they were posted with. Saved: a restart reads them again. */
   private readonly deferred = new Map<string, PostInput>();
+  /** Each task as it was loaded from the saved rows: tells a task this process has not touched since (adopt). */
+  private readonly loaded = new Map<string, string>();
   private readonly members = new Map<string, Set<string>>();
   private readonly rooms = new Map<string, RoomInfo>();
   private readonly source: EmployeeSource;
@@ -599,7 +601,11 @@ export class CommandRoom {
       room.messages.push(copy);
       room.byClientId.set(`${copy.roomId}:${copy.clientMessageId}`, copy);
     }
-    for (const task of saved.tasks) room.tasks.push(withDefaults(task));
+    for (const task of saved.tasks) {
+      const copy = withDefaults(task);
+      room.tasks.push(copy);
+      room.loaded.set(copy.id, JSON.stringify(copy));
+    }
     for (const member of saved.members) room.members.set(member.roomId, new Set(member.userIds));
     for (const info of saved.rooms ?? []) {
       room.rooms.set(info.id, {
@@ -618,17 +624,60 @@ export class CommandRoom {
       });
     }
     // What Super Agent was reading when the process stopped (a deploy, a crash): read again, not left unanswered.
-    for (const item of saved.awaiting ?? []) {
-      const message = room.messages.find((entry) => entry.id === item.messageId);
-      if (!message) continue;
-      room.deferred.set(message.id, {
-        roomId: message.roomId, tenantId: message.tenantId, projectId: item.projectId, authorUserId: message.authorUserId,
-        authorRoles: [...item.roles], authorProjectScopes: [...item.projectScopes], body: message.body,
-        clientMessageId: message.clientMessageId,
-        ...(message.attachments?.length ? { attachments: message.attachments.map((file) => ({ ...file })) } : {}),
-      });
-    }
+    for (const item of saved.awaiting ?? []) room.stillReading(item);
     return room;
+  }
+
+  private stillReading(item: AwaitingAnswer): void {
+    const message = this.messages.find((entry) => entry.id === item.messageId);
+    if (!message) return;
+    this.deferred.set(message.id, {
+      roomId: message.roomId, tenantId: message.tenantId, projectId: item.projectId, authorUserId: message.authorUserId,
+      authorRoles: [...item.roles], authorProjectScopes: [...item.projectScopes], body: message.body,
+      clientMessageId: message.clientMessageId,
+      ...(message.attachments?.length ? { attachments: message.attachments.map((file) => ({ ...file })) } : {}),
+    });
+  }
+
+  /**
+   * Leave room in the numbering for another process still writing. While a deploy replaces the server, the old
+   * process goes on for a moment (an employee's computer still reports to it): numbers it hands out after this one
+   * loaded the rows would otherwise be handed out here again, for other messages.
+   */
+  skipAhead(by: number): void {
+    this.seq += by;
+  }
+
+  /**
+   * Take in what another process saved after this one loaded the rows: messages and tasks this room does not have,
+   * and a newer state of a task this room has not touched since. Returns the ids taken in.
+   */
+  adopt(saved: RoomSnapshot): { messages: string[]; tasks: string[] } {
+    const taken = { messages: [] as string[], tasks: [] as string[] };
+    const have = new Set(this.messages.map((message) => message.id));
+    for (const message of saved.messages) {
+      if (have.has(message.id) || this.byClientId.has(`${message.roomId}:${message.clientMessageId}`)) continue;
+      const copy = {
+        ...message, mentions: [...message.mentions], taskIds: [...message.taskIds], kind: kindOf(message, saved.tasks),
+        ...(message.attachments?.length ? { attachments: message.attachments.map((file) => ({ ...file })) } : {}),
+      };
+      this.messages.push(copy);
+      this.byClientId.set(`${copy.roomId}:${copy.clientMessageId}`, copy);
+      taken.messages.push(copy.id);
+    }
+    if (taken.messages.length) this.messages.sort((a, b) => a.seq - b.seq);
+    for (const task of saved.tasks) {
+      const theirs = withDefaults(task);
+      const at = this.tasks.findIndex((item) => item.id === theirs.id);
+      if (at < 0) this.tasks.push(theirs);
+      // Ours has not changed since it was loaded, theirs has: theirs is the newer one.
+      else if (JSON.stringify(this.tasks[at]) === this.loaded.get(theirs.id) && JSON.stringify(theirs) !== this.loaded.get(theirs.id)) this.tasks[at] = theirs;
+      else continue;
+      this.loaded.set(theirs.id, JSON.stringify(theirs));
+      taken.tasks.push(theirs.id);
+    }
+    for (const item of saved.awaiting ?? []) if (taken.messages.includes(item.messageId)) this.stillReading(item);
+    return taken;
   }
 
   /** Messages Super Agent has not answered yet, oldest first, with what they were posted with. */

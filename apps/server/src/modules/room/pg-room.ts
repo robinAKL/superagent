@@ -133,12 +133,40 @@ function awaitingOf(messageId: string, value: unknown): AwaitingAnswer[] {
   }];
 }
 
+/** One row to write: `key` names the row, so that a row written once is not written again until it changes. */
+export interface RoomWrite { key: string; sql: string; params: unknown[] }
+
+/**
+ * Rows already in the database as this process last wrote or loaded them (key -> its values). With it, a save
+ * writes only what changed: a row this process did not touch is never written over (another process may have
+ * changed it meanwhile), and a save costs a few statements, not one for every message and task there ever was.
+ */
+export type WrittenRows = Map<string, string>;
+
 /** Writes the in-memory snapshot. Re-saving the same client message id updates the task link and does not insert a second row. */
-export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenantId: string): Promise<void> {
+export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenantId: string, written?: WrittenRows): Promise<void> {
+  for (const write of roomWrites(snapshot, tenantId)) {
+    const values = JSON.stringify(write.params);
+    if (written?.get(write.key) === values) continue;
+    await db.query(write.sql, write.params);
+    written?.set(write.key, values);
+  }
+}
+
+/** Marks these rows of the snapshot (all of them when no ids are given) as being in the database as they are. */
+export function markWritten(written: WrittenRows, snapshot: RoomSnapshot, tenantId: string, only?: { messages: string[]; tasks: string[] }): void {
+  const keys = only ? new Set([...only.messages.map((id) => `m:${id}`), ...only.tasks.map((id) => `t:${id}`)]) : null;
+  for (const write of roomWrites(snapshot, tenantId)) if (!keys || keys.has(write.key)) written.set(write.key, JSON.stringify(write.params));
+}
+
+/** Every row of the snapshot, in the order they are written. */
+export function roomWrites(snapshot: RoomSnapshot, tenantId: string): RoomWrite[] {
+  const writes: RoomWrite[] = [];
+  const db = { query: (sql: string, params: unknown[], key: string) => { writes.push({ key, sql, params }); } };
   const awaiting = new Map((snapshot.awaiting ?? []).map((item) => [item.messageId, item]));
   for (const message of snapshot.messages) {
     const waiting = awaiting.get(message.id);
-    await db.query(UPSERT_MESSAGE_SQL, [
+    db.query(UPSERT_MESSAGE_SQL, [
       message.id,
       message.seq,
       message.tenantId,
@@ -152,10 +180,10 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
       JSON.stringify(message.attachments ?? []),
       message.at ?? null,
       waiting ? JSON.stringify({ roles: waiting.roles, projectScopes: waiting.projectScopes, projectId: waiting.projectId }) : null,
-    ]);
+    ], `m:${message.id}`);
   }
   for (const task of snapshot.tasks) {
-    await db.query(UPSERT_TASK_SQL, [
+    db.query(UPSERT_TASK_SQL, [
       task.id,
       task.tenantId,
       task.roomId,
@@ -187,26 +215,27 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
         notes: task.notes?.length ? task.notes : null,
         after: task.after ?? null,
       } satisfies TaskContext),
-    ]);
+    ], `t:${task.id}`);
   }
   const rooms = snapshot.rooms ?? [];
   for (const room of rooms) {
     // A group's people are kept on its own row, so taking someone out of the group is kept too.
     const people = snapshot.members.find((member) => member.roomId === room.id)?.userIds ?? [];
-    await db.query(UPSERT_ROOM_SQL, [
+    db.query(UPSERT_ROOM_SQL, [
       tenantId, room.id, room.name, room.purpose,
       room.employeeIds === null ? null : JSON.stringify(room.employeeIds), JSON.stringify(people),
       room.createdByUserId, room.createdAt, room.archivedAt,
       JSON.stringify(room.milestones ?? []), JSON.stringify(room.mcpShares ?? []), room.folder ?? null,
       room.direct?.employeeId ?? null,
-    ]);
+    ], `r:${room.id}`);
   }
   for (const member of snapshot.members) {
     if (rooms.some((room) => room.id === member.roomId)) continue;
     for (const userId of member.userIds) {
-      await db.query(UPSERT_MEMBER_SQL, [tenantId, member.roomId, userId]);
+      db.query(UPSERT_MEMBER_SQL, [tenantId, member.roomId, userId], `u:${member.roomId}:${userId}`);
     }
   }
+  return writes;
 }
 
 /** Every company with saved command-room rows. */
