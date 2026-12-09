@@ -1,5 +1,5 @@
 import type { ResultEvidence, ResultHold, ResultVerification } from './result-gate.js';
-import { cleanBrief, type McpShare, type Milestone, type MessageAttachment, type MessageKind, type PromptSnapshot, type RoomInfo, type RoomSnapshot, type RoomTask, type TaskBrief, type TaskContract } from './room.js';
+import { cleanBrief, type AwaitingAnswer, type McpShare, type Milestone, type MessageAttachment, type MessageKind, type PromptSnapshot, type RoomInfo, type RoomSnapshot, type RoomTask, type TaskBrief, type TaskContract } from './room.js';
 import {
   LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL, LOAD_ROOMS_SQL, UPSERT_ROOM_SQL,
   LOAD_MESSAGES_SQL,
@@ -26,6 +26,7 @@ interface MessageRow {
   kind?: string | null;
   attachments?: unknown;
   sent_at?: Date | string | null;
+  awaiting?: unknown;
 }
 
 interface TaskRow {
@@ -118,9 +119,25 @@ function asStrings(value: unknown): string[] {
   return [];
 }
 
+/** Who said a message Super Agent had not answered yet (migration 0037). */
+function awaitingOf(messageId: string, value: unknown): AwaitingAnswer[] {
+  const parsed = typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
+  if (!parsed || typeof parsed !== 'object') return [];
+  const item = parsed as { roles?: unknown; projectScopes?: unknown; projectId?: unknown };
+  const strings = (list: unknown) => Array.isArray(list) ? list.filter((entry): entry is string => typeof entry === 'string') : [];
+  return [{
+    messageId,
+    roles: strings(item.roles) as AwaitingAnswer['roles'],
+    projectScopes: strings(item.projectScopes),
+    projectId: typeof item.projectId === 'string' ? item.projectId : null,
+  }];
+}
+
 /** Writes the in-memory snapshot. Re-saving the same client message id updates the task link and does not insert a second row. */
 export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenantId: string): Promise<void> {
+  const awaiting = new Map((snapshot.awaiting ?? []).map((item) => [item.messageId, item]));
   for (const message of snapshot.messages) {
+    const waiting = awaiting.get(message.id);
     await db.query(UPSERT_MESSAGE_SQL, [
       message.id,
       message.seq,
@@ -134,6 +151,7 @@ export async function saveRoomRows(db: Queryable, snapshot: RoomSnapshot, tenant
       message.kind,
       JSON.stringify(message.attachments ?? []),
       message.at ?? null,
+      waiting ? JSON.stringify({ roles: waiting.roles, projectScopes: waiting.projectScopes, projectId: waiting.projectId }) : null,
     ]);
   }
   for (const task of snapshot.tasks) {
@@ -226,6 +244,7 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
   const seq = messages.rows.reduce((max, row) => Math.max(max, Number(row.seq)), 0);
   return {
     seq,
+    awaiting: messages.rows.flatMap((row) => awaitingOf(row.id, row.awaiting)),
     messages: messages.rows.map((row) => ({
       id: row.id,
       seq: Number(row.seq),

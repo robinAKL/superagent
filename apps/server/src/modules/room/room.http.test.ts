@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Fastify from 'fastify';
 import { beforeEach, expect, it } from 'vitest';
-import { bindRoomBrain, bindRoomStore, createCommandRoom, hydrateRoom, loadRoom, reloadRoom, roomModule, roomState, saveRoom } from './index.js';
+import { answerAwaiting, bindRoomBrain, bindRoomStore, createCommandRoom, hydrateRoom, loadRoom, reloadRoom, roomModule, roomState, saveRoom } from './index.js';
 import type { EmployeeRef } from './room.js';
 import { LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL, LOAD_MESSAGES_SQL, LOAD_ROOMS_SQL, LOAD_TASKS_SQL, UPSERT_MEMBER_SQL, UPSERT_ROOM_SQL, UPSERT_MESSAGE_SQL, UPSERT_TASK_SQL } from './sql.js';
 
@@ -354,6 +354,8 @@ interface StoredMessage {
   client_message_id: string;
   mentions: string[];
   task_ids: string[];
+  sent_at?: string | null;
+  awaiting?: unknown;
 }
 
 interface StoredTask {
@@ -387,9 +389,11 @@ function memoryRoomDb() {
           client_message_id: String(params[6]),
           mentions: JSON.parse(String(params[7])) as string[],
           task_ids: JSON.parse(String(params[8])) as string[],
+          sent_at: params[11] == null ? null : String(params[11]),
+          awaiting: params[12] == null ? null : JSON.parse(String(params[12])) as unknown,
         };
         const existing = messages.findIndex((item) => item.room_id === row.room_id && item.client_message_id === row.client_message_id);
-        if (existing >= 0) messages[existing] = { ...messages[existing]!, task_ids: row.task_ids };
+        if (existing >= 0) messages[existing] = { ...messages[existing]!, task_ids: row.task_ids, awaiting: row.awaiting };
         else messages.push(row);
         return { rows: [] };
       }
@@ -463,6 +467,49 @@ it('a message is confirmed at once while Super Agent is still thinking; its answ
   const again = await app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body: '帮我整理询价草稿', clientMessageId: 'slow-1' } });
   expect(again.json().duplicate).toBe(true);
   expect(roomState.current.answerDeferred(sent.json().message.id, null)).toBeNull();
+});
+
+it('a message Super Agent was still reading when the server restarted (a deploy) is read again and answered', async () => {
+  const db = memoryRoomDb();
+  bindRoomStore(db);
+  // The model is still thinking when the process stops: no answer ever comes from it.
+  bindRoomBrain({ understand: () => new Promise(() => {}) });
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const sent = await app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body: '按这个方案拆分任务，分给员工干活', clientMessageId: 'deploy-1' } });
+  expect(sent.json()).toMatchObject({ reply: null, task: null, awaiting: true });
+
+  // The new process: the room comes back from the rows, and Super Agent reads the message again.
+  let read = '';
+  bindRoomBrain({ understand: async (input) => { read = input.body; return { employeeId: 'emp-sales', work: '拆分方案里的任务' }; } });
+  roomState.current = createCommandRoom(EMPLOYEES);
+  await hydrateRoom();
+  expect(await answerAwaiting()).toBe(1);
+  expect(read).toBe('按这个方案拆分任务，分给员工干活');
+  const after = (await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages;
+  expect(after.map((m: { clientMessageId: string }) => m.clientMessageId)).toEqual(['deploy-1', `reply:${sent.json().message.id}`]);
+  expect((await app.inject({ method: 'GET', url: '/api/v1/room/tasks?roomId=room-1' })).json().tasks).toHaveLength(1);
+
+  // Answered once: another restart does not answer it again.
+  roomState.current = createCommandRoom(EMPLOYEES);
+  await hydrateRoom();
+  expect(await answerAwaiting()).toBe(0);
+  expect((await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages).toHaveLength(2);
+});
+
+it('a message left unanswered too long ago is not answered after a restart', async () => {
+  bindRoomStore(memoryRoomDb());
+  bindRoomBrain({ understand: () => new Promise(() => {}) });
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  await app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body: '帮我整理询价草稿', clientMessageId: 'old-1' } });
+  let asked = 0;
+  bindRoomBrain({ understand: async () => { asked += 1; return { employeeId: 'emp-sales', work: '整理询价草稿' }; } });
+  roomState.current = createCommandRoom(EMPLOYEES);
+  await hydrateRoom();
+  expect(await answerAwaiting(Date.now() + 2 * 60 * 60_000)).toBe(0);
+  expect(asked).toBe(0);
+  expect(roomState.current.awaitingAnswers()).toHaveLength(0);
 });
 
 it('a question about a numbered task is answered from the task, never turned into a new task', async () => {

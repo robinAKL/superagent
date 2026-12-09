@@ -394,6 +394,46 @@ function readTeam(value: Record<string, unknown>, roster: EmployeeRef[]): Decisi
   return team.length === 1 ? team[0]! : { team };
 }
 
+/** How much of the group Super Agent's model reads at once (characters of JSON). */
+export const BRAIN_INPUT_LIMIT = 20_000;
+
+type BrainPayload = {
+  message: string;
+  named: string[];
+  conversation: Array<{ text: string } & Record<string, unknown>>;
+  tasks: Array<{ title: string } & Record<string, unknown>>;
+  schedules: unknown[];
+  background: unknown[];
+} & Record<string, unknown>;
+
+/**
+ * What the model reads: the message first, then the group around it. A busy group (a long plan just posted, dozens of
+ * tasks) says more than fits; the context is then shortened, oldest first, and the message itself is never cut.
+ * (Cutting the JSON at the limit once dropped the message, the last field: the model answered without having read it.)
+ */
+export function brainPayload(input: BrainPayload, limit = BRAIN_INPUT_LIMIT): string {
+  const clip = (text: string, size: number) => text.length > size ? `${text.slice(0, size)}…` : text;
+  const steps: Array<(value: BrainPayload) => BrainPayload> = [
+    // Earlier turns in short; the latest ones (what "这个方案" means) stay whole.
+    (value) => ({ ...value, conversation: value.conversation.map((item, index, all) => index < all.length - 3 ? { ...item, text: clip(item.text, 300) } : item) }),
+    (value) => ({ ...value, background: value.background.slice(0, 2), schedules: value.schedules.slice(0, 10) }),
+    (value) => ({ ...value, tasks: value.tasks.slice(-20).map((task) => ({ ...task, title: clip(task.title, 80) })) }),
+    (value) => ({ ...value, conversation: value.conversation.slice(-6).map((item, index, all) => index < all.length - 1 ? { ...item, text: clip(item.text, 300) } : item) }),
+    (value) => ({ ...value, tasks: value.tasks.slice(-10), background: [], schedules: [] }),
+    (value) => ({ ...value, conversation: value.conversation.slice(-3).map((item) => ({ ...item, text: clip(item.text, 800) })), tasks: value.tasks.slice(-5) }),
+    (value) => ({ ...value, conversation: [], tasks: [] }),
+  ];
+  let value = input;
+  let text = JSON.stringify(value);
+  for (const step of steps) {
+    if (text.length <= limit) return text;
+    value = step(value);
+    text = JSON.stringify(value);
+  }
+  // Only a message longer than the whole allowance is left: it goes in as much as fits, still first.
+  return text.length <= limit ? text : JSON.stringify({ ...value, message: clip(value.message, Math.max(1000, limit - (text.length - value.message.length) - 50)) });
+}
+
 /**
  * Reasoning models (gpt-5-mini and the like) spend hidden reasoning tokens from the same output allowance, so the
  * allowance is generous; billing settles on what was actually used. `onMiss` says why a reading was not usable.
@@ -416,19 +456,19 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
         effort: 'low',
         messages: [
           { role: 'system', content: SYSTEM },
-          { role: 'user', content: JSON.stringify({
+          { role: 'user', content: brainPayload({
+            message: input.body,
+            named: input.named ?? [],
             group: input.room
               ? { name: input.room.name, purpose: input.room.purpose, kind: input.room.company ? 'company room (everyone)' : input.room.direct ? 'one-to-one chat with the one employee in the roster (the person talks to it directly)' : 'project group', milestones: input.room.milestones ?? [] }
               : { name: 'company room', purpose: '', kind: 'company room (everyone)' },
             employees,
             platformSources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })),
+            conversation: input.history.slice(-12),
             tasks: (input.tasks ?? []).slice(-40),
             schedules: (input.schedules ?? []).slice(0, 30),
             background: (input.background ?? []).slice(0, 6),
-            conversation: input.history.slice(-12),
-            named: input.named ?? [],
-            message: input.body,
-          }).slice(0, 20_000) },
+          }) },
         ],
       });
       let timer: ReturnType<typeof setTimeout> | undefined;

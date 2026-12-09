@@ -222,6 +222,16 @@ export interface RoomSnapshot {
   members: Array<{ roomId: string; userIds: string[] }>;
   /** The company's groups (rooms). Snapshots from before groups have none: the company room is always there. */
   rooms?: RoomInfo[];
+  /** Messages Super Agent was still reading, with who said them: answered after a restart too (migration 0037). */
+  awaiting?: AwaitingAnswer[];
+}
+
+/** A message Super Agent has not answered yet: who said it, as much as answering it needs. */
+export interface AwaitingAnswer {
+  messageId: string;
+  roles: Viewer['roles'];
+  projectScopes: string[];
+  projectId: string | null;
 }
 
 /** The company room every company has: everyone and every digital employee is in it. */
@@ -544,7 +554,7 @@ export class CommandRoom {
   private readonly messages: RoomMessage[] = [];
   private readonly tasks: RoomTask[] = [];
   private readonly byClientId = new Map<string, RoomMessage>();
-  /** Messages Super Agent is still reading, with what they were posted with. Process-local: a restart drops them. */
+  /** Messages Super Agent is still reading, with what they were posted with. Saved: a restart reads them again. */
   private readonly deferred = new Map<string, PostInput>();
   private readonly members = new Map<string, Set<string>>();
   private readonly rooms = new Map<string, RoomInfo>();
@@ -572,6 +582,9 @@ export class CommandRoom {
       tasks: this.tasks.map((task) => withDefaults(task)),
       members: [...this.members.entries()].map(([roomId, userIds]) => ({ roomId, userIds: [...userIds] })),
       rooms: [...this.rooms.values()].map(copyRoom),
+      awaiting: [...this.deferred].map(([messageId, input]) => ({
+        messageId, roles: [...(input.authorRoles ?? [])], projectScopes: [...(input.authorProjectScopes ?? [])], projectId: input.projectId ?? null,
+      })),
     };
   }
 
@@ -604,7 +617,31 @@ export class CommandRoom {
         ...(info.direct?.employeeId ? { direct: { employeeId: info.direct.employeeId } } : {}),
       });
     }
+    // What Super Agent was reading when the process stopped (a deploy, a crash): read again, not left unanswered.
+    for (const item of saved.awaiting ?? []) {
+      const message = room.messages.find((entry) => entry.id === item.messageId);
+      if (!message) continue;
+      room.deferred.set(message.id, {
+        roomId: message.roomId, tenantId: message.tenantId, projectId: item.projectId, authorUserId: message.authorUserId,
+        authorRoles: [...item.roles], authorProjectScopes: [...item.projectScopes], body: message.body,
+        clientMessageId: message.clientMessageId,
+        ...(message.attachments?.length ? { attachments: message.attachments.map((file) => ({ ...file })) } : {}),
+      });
+    }
     return room;
+  }
+
+  /** Messages Super Agent has not answered yet, oldest first, with what they were posted with. */
+  awaitingAnswers(): Array<{ message: RoomMessage; input: PostInput }> {
+    return [...this.deferred].flatMap(([id, input]) => {
+      const message = this.messages.find((item) => item.id === id);
+      return message ? [{ message, input }] : [];
+    });
+  }
+
+  /** Stop waiting to answer a message (it is too old to answer now). */
+  dropAwaiting(messageId: string): void {
+    this.deferred.delete(messageId);
   }
 
   addMember(roomId: string, userId: string): void {

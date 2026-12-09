@@ -3,7 +3,7 @@ import { buildApp } from './app.js';
 import { forEachTenant, setFallbackTenant } from './tenancy.js';
 import { dispatchBound, runWorker } from './worker.js';
 import { bindRuntimeDb, runtimeState } from './modules/runtime/index.js';
-import { bindRoomBrain, bindRoomStore, hydrateRoom, startRoomSupervisor } from './modules/room/index.js';
+import { answerAwaiting, bindRoomBrain, bindRoomStore, hydrateRoom, startRoomSupervisor } from './modules/room/index.js';
 import { bindSecretValues } from './modules/room/secrets.js';
 import { gatewayBrain } from './modules/room/brain.js';
 import { answerFromMcp } from './modules/knowledge/mcp-answer.js';
@@ -100,7 +100,8 @@ if (role === 'web') {
     bindInboxStore(db);
     bindExecutionStore(db);
     // Never crash the web role on an unreachable database: retry in the background and stay not-ready until done.
-    const hydrate = () => hydrateRoom().then(() => { roomHydrated = true; startRoomSupervisor(); startScheduleTimer(); startMailPoller(() => accountsState.current); }, (e: unknown) => {
+    // Messages Super Agent was still reading when the last process stopped (a deploy) are read again and answered.
+    const hydrate = () => hydrateRoom().then(() => { roomHydrated = true; startRoomSupervisor(); startScheduleTimer(); startMailPoller(() => accountsState.current); void answerAwaiting(); }, (e: unknown) => {
       console.log(JSON.stringify({ msg: 'room hydration failed; retrying', error: e instanceof Error ? e.message : String(e) }));
       setTimeout(hydrate, 5000).unref();
     });
