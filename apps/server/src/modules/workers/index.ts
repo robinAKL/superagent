@@ -6,6 +6,7 @@ import { documentView, flushRoom, roomState, shareWorkerFile, taskKnowledgeRead,
 import { redactFor } from '../room/secrets.js';
 import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
 import { DEFAULT_ROOM_ID, taskCode, type RoomTask } from '../room/room.js';
+import { readScheduleAsk, roomScheduling } from '../room/scheduling.js';
 import { ownEmployees } from './own-employee.js';
 import { employeesState } from '../employees/index.js';
 import { runtimeState } from '../runtime/index.js';
@@ -1064,7 +1065,7 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
   app.post('/room-documents/:action', { bodyLimit: Math.ceil(MAX_DOCUMENT_BYTES / 3) * 4 + 64 * 1024 }, async (req, reply) => {
     const { action } = req.params as { action: string };
     const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown; secretId?: unknown; label?: unknown; kind?: unknown; note?: unknown; waitMs?: unknown; title?: unknown; doneWhen?: unknown };
-    if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read', 'task-open', ...SECRET_ACTIONS].includes(action)) return reply.code(404).send({ error: 'not_found' });
+    if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read', 'task-open', 'schedule', ...SECRET_ACTIONS].includes(action)) return reply.code(404).send({ error: 'not_found' });
     const worker = req.worker!;
     const task = await documentTask(worker, body.roomTaskId);
     if (!task) return reply.code(404).send({ error: 'task_not_found' });
@@ -1081,6 +1082,18 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
       } catch (error) {
         return reply.code(409).send({ error: (error as Error).message });
       }
+    }
+    // The person asked the employee for work that repeats ("以后每天下午 2 点发一条"): it goes on the platform calendar,
+    // for this employee, in this task's group, with the rights of the person whose words the task carries. Work the
+    // calendar or Super Agent started is nobody's request to schedule more.
+    if (action === 'schedule') {
+      const ask = readScheduleAsk(body as Record<string, unknown>);
+      if (!ask || !roomScheduling.handle) return reply.code(400).send({ error: 'bad_schedule' });
+      if (!task.createdByUserId || task.createdByUserId === 'super-agent') return reply.code(409).send({ error: 'no_person' });
+      const done = await roomScheduling.handle({
+        tenantId: worker.tenantId, roomId: task.roomId, person: { userId: task.createdByUserId, roles: [] }, ask, selfEmployeeId: task.employeeId,
+      });
+      return { ok: done.ok, message: done.text };
     }
     // Credentials people gave this task's employee in the room (room/secrets.ts): only ever its own.
     if ((SECRET_ACTIONS as readonly string[]).includes(action)) {

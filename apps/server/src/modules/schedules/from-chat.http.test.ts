@@ -1,0 +1,180 @@
+import Fastify from 'fastify';
+import { beforeEach, expect, it } from 'vitest';
+import { setFallbackTenant } from '../../tenancy.js';
+import { readDecision, type Decision, type RoomBrainInput } from '../room/brain.js';
+import { bindRoomBrain, bindRoomStore, createCommandRoom, roomModule, roomState } from '../room/index.js';
+import type { EmployeeRef } from '../room/room.js';
+import { registerWorker, resetWorkers, workerLinkModule, workersState } from '../workers/index.js';
+import { bindScheduleStore, schedulesModule, schedulesState, startScheduledRun } from './index.js';
+import { MemoryScheduleStore } from './schedules.js';
+
+const tenantId = '11111111-1111-4111-8111-111111111111';
+setFallbackTenant(tenantId);
+const owner = { userId: 'owner', roles: ['owner' as const], projectScopes: [] };
+const ops: EmployeeRef = { id: 'emp-ops', name: 'operations', ownerUserId: 'user-a', status: 'active' };
+const dev: EmployeeRef = { id: 'emp-dev', name: 'developer', ownerUserId: 'user-b', status: 'active' };
+let now = Date.parse('2026-12-09T13:00:00+13:00');
+let user: { userId: string; roles: Array<'owner' | 'employee'>; projectScopes: string[] } = owner;
+
+beforeEach(() => {
+  now = Date.parse('2026-12-09T13:00:00+13:00');
+  user = owner;
+  resetWorkers();
+  bindRoomStore(null);
+  bindRoomBrain(null);
+  roomState.current = createCommandRoom(() => [ops, dev]);
+  bindScheduleStore(new MemoryScheduleStore(), () => now);
+});
+
+type LinkEvent = { seq: number; kind: string; payload: { roomTaskId: string; prompt?: string } };
+
+async function setup(decide: (input: RoomBrainInput) => Decision | null) {
+  const started = Date.now();
+  workersState.now = () => started;
+  const links = new Map<string, { token: string; cursor: number }>();
+  for (const employee of [ops, dev]) {
+    const link = await registerWorker(workersState.registry, {
+      tenantId, name: employee.name, kind: 'link', createdBy: 'owner', capabilities: { roomAssignments: [{ projectId: 'p-' + employee.id, employeeId: employee.id }] },
+    }, started);
+    await workersState.registry.heartbeat(link.worker.id, started, {});
+    links.set(employee.id, { token: link.token, cursor: 0 });
+  }
+  const app = Fastify();
+  app.addHook('preHandler', async (request) => { request.user = { tenantId, ...user }; });
+  await app.register(roomModule, { prefix: '/room' });
+  await app.register(workerLinkModule, { prefix: '/link' });
+  await app.register(schedulesModule, { prefix: '/schedules' });
+  const read: RoomBrainInput[] = [];
+  bindRoomBrain({ understand: async (input) => { read.push(input); return decide(input); } });
+  let n = 0;
+  const messages = () => roomState.current.eventsAfter('room-1', 0, owner);
+  const say = async (body: string) => {
+    const sent = (await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body, clientMessageId: `c${++n}` } })).json();
+    for (let i = 0; sent.awaiting && i < 100 && !messages().some((m) => m.clientMessageId === `reply:${sent.message.id}`) && roomState.current.listTasks(owner).every((task) => task.messageId !== sent.message.id); i += 1) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 30));
+    return messages().filter((m) => m.authorUserId === 'super-agent').at(-1)?.body ?? '';
+  };
+  const poll = async (employee: EmployeeRef): Promise<LinkEvent[]> => {
+    const link = links.get(employee.id)!;
+    const events: LinkEvent[] = (await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + link.token }, payload: { waitMs: 0, since: link.cursor } })).json().events;
+    link.cursor = Math.max(link.cursor, ...events.map((event) => event.seq));
+    return events.filter((event) => event.kind === 'wake');
+  };
+  const link = (employee: EmployeeRef, url: string, payload: unknown) => app.inject({
+    method: 'POST', url: '/link/' + url, headers: { authorization: 'Bearer ' + links.get(employee.id)!.token }, payload: payload as Record<string, unknown>,
+  });
+  return { app, say, poll, link, read, messages };
+}
+
+const DAILY = { action: 'schedule', op: 'create', title: '每日 Shorts', employeeId: 'operations', work: '制作一支新的 Shorts，上传到 YouTube Studio 并排期公开', doneWhen: '视频已排期，链接发到群里', rule: { freq: 'daily', time: '14:00' } };
+
+it('the model\'s "schedule" is read as a calendar request, with the employee by name and the rule as given', () => {
+  const roster = [ops, dev];
+  expect(readDecision(JSON.stringify(DAILY), roster)).toEqual({ schedule: {
+    op: 'create', title: '每日 Shorts', employeeId: 'emp-ops', work: DAILY.work, doneWhen: DAILY.doneWhen, rule: { freq: 'daily', time: '14:00' },
+  } });
+  expect(readDecision('{"action":"schedule","op":"pause","target":"每日 Shorts"}', roster)).toEqual({ schedule: { op: 'pause', target: '每日 Shorts' } });
+  // An operation the calendar does not have is not a decision.
+  expect(readDecision('{"action":"schedule","op":"explode"}', roster)).toBeNull();
+});
+
+it('"每天下午 2 点…" said in the group becomes a schedule; said again it is changed, not doubled; then paused, resumed and removed by a sentence', async () => {
+  let next: Decision | null = readDecision(JSON.stringify(DAILY), [ops, dev]);
+  const { say, read } = await setup(() => next);
+  const made = await say('以后每天下午 2 点自动做一支 Shorts 并排期');
+  expect(made).toContain('定时任务建好了：「每日 Shorts」每天 14:00（Pacific/Auckland 时间），交给 @operations。');
+  let rows = await schedulesState.current.listFor(tenantId);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ status: 'active', employeeId: 'emp-ops', doneWhen: DAILY.doneWhen, rule: { freq: 'daily', hour: 14, minute: 0, timezone: 'Pacific/Auckland' }, updatedBy: 'owner' });
+  // Nothing went on the board: a schedule is not a task.
+  expect(roomState.current.listTasks(owner)).toHaveLength(0);
+
+  next = readDecision(JSON.stringify({ ...DAILY, rule: { freq: 'daily', time: '15:30' } }), [ops, dev]);
+  expect(await say('改成每天下午 3 点半')).toContain('已经有了，已按这次说的更新：每天 15:30');
+  // Super Agent was told what is already scheduled here.
+  expect(read.at(-1)!.schedules).toEqual([{ title: '每日 Shorts', when: '每天 14:00（Pacific/Auckland 时间）', status: 'active', employee: 'operations' }]);
+  rows = await schedulesState.current.listFor(tenantId);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.rule).toMatchObject({ hour: 15, minute: 30 });
+
+  next = { schedule: { op: 'pause', target: 'Shorts' } };
+  expect(await say('先暂停每天的 Shorts')).toContain('已暂停「每日 Shorts」');
+  expect((await schedulesState.current.listFor(tenantId))[0]!.status).toBe('paused');
+  next = { schedule: { op: 'resume' } };
+  expect(await say('恢复吧')).toContain('已恢复「每日 Shorts」');
+  next = { schedule: { op: 'update', target: '每日 Shorts', rule: { freq: 'weekly', weekdays: [1, 3], time: '09:00' } } };
+  expect(await say('改到每周一、三早上 9 点')).toContain('已更新「每日 Shorts」：每周一、三 09:00');
+  next = { schedule: { op: 'create', title: '周报', employeeId: 'emp-dev', work: '写周报', rule: { freq: 'sometimes' } } };
+  expect(await say('让 developer 时不时写个周报')).toContain('我没看懂时间');
+  next = { schedule: { op: 'remove', target: '每日 Shorts' } };
+  expect(await say('删掉这个定时任务')).toContain('已删除定时任务「每日 Shorts」');
+  expect(await schedulesState.current.listFor(tenantId)).toHaveLength(0);
+});
+
+it('someone who neither manages the room nor answers for the employee cannot schedule its work', async () => {
+  const { say } = await setup(() => readDecision(JSON.stringify(DAILY), [ops, dev]));
+  user = { userId: 'user-b', roles: ['employee'], projectScopes: [] };
+  expect(await say('以后每天下午 2 点让 operations 做 Shorts')).toContain('只有管理员、这个群的创建者，或 @operations 的负责人');
+  expect(await schedulesState.current.listFor(tenantId)).toHaveLength(0);
+  // The person who answers for the employee can.
+  user = { userId: 'user-a', roles: ['employee'], projectScopes: [] };
+  expect(await say('以后每天下午 2 点让 operations 做 Shorts')).toContain('定时任务建好了');
+});
+
+it('each run carries the done-when and the last run\'s result; a run still open is not doubled when the next time comes', async () => {
+  const { say, poll, link, messages } = await setup(() => readDecision(JSON.stringify(DAILY), [ops, dev]));
+  await say('以后每天下午 2 点自动做一支 Shorts 并排期');
+
+  now = Date.parse('2026-12-09T14:00:30+13:00');
+  const first = await schedulesState.current.due(startScheduledRun);
+  expect(first).toHaveLength(1);
+  const one = (await poll(ops))[0]!;
+  expect(one.payload.prompt).toContain('完成标准：视频已排期，链接发到群里');
+  expect(one.payload.prompt).not.toContain('上一次');
+  // Work the calendar started is not a person asking: the employee is not told to schedule more, and cannot.
+  expect(one.payload.prompt).not.toContain('room_schedule');
+  expect((await link(ops, 'room-documents/schedule', { roomTaskId: one.payload.roomTaskId, op: 'list' })).json()).toEqual({ error: 'no_person' });
+
+  // The next day the first run is still open: no second task, and the group is told why.
+  now = Date.parse('2026-12-10T14:00:30+13:00');
+  const held = await schedulesState.current.due(startScheduledRun);
+  expect(held[0]).toMatchObject({ status: 'skipped', taskId: null });
+  expect(roomState.current.listTasks(owner)).toHaveLength(1);
+  expect(messages().at(-1)!.body).toMatch(/^「每日 Shorts」到点了，但上一次的 T-\d+ 还没做完，这次不另开任务/);
+
+  await link(ops, `room-tasks/${encodeURIComponent(one.payload.roomTaskId)}/report`, { body: '已排期：主题「Agent Room 分工」，12 月 10 日 14:00 公开。' });
+  now = Date.parse('2026-12-11T14:00:30+13:00');
+  const third = await schedulesState.current.due(startScheduledRun);
+  expect(third[0]).toMatchObject({ status: 'started' });
+  const two = (await poll(ops)).at(-1)!;
+  expect(two.payload.roomTaskId).not.toBe(one.payload.roomTaskId);
+  expect(two.payload.prompt).toContain('上一次（2026-12-09 14:00）的结果如下');
+  expect(two.payload.prompt).toContain('主题「Agent Room 分工」');
+});
+
+it('an employee asked in conversation for repeating work schedules it for itself, with the rights of the person who asked', async () => {
+  const { say, poll, link } = await setup(() => ({ pass: true }));
+  user = { userId: 'user-a', roles: ['employee'], projectScopes: [] };
+  await say('@operations 以后每天下午 2 点自动发一条 Shorts');
+  const turn = (await poll(ops))[0]!;
+  expect(turn.payload.prompt).toContain('room_schedule');
+  const made = (await link(ops, 'room-documents/schedule', {
+    roomTaskId: turn.payload.roomTaskId, op: 'create', title: '每日 Shorts', work: '制作并排期一支 Shorts', rule: { freq: 'daily', time: '14:00' },
+    // An employee schedules only itself, whatever it names.
+    employeeId: 'emp-dev',
+  })).json();
+  expect(made.ok).toBe(true);
+  expect(made.message).toContain('定时任务建好了：「每日 Shorts」每天 14:00');
+  expect(await schedulesState.current.listFor(tenantId)).toMatchObject([{ employeeId: 'emp-ops', status: 'active', updatedBy: 'user-a' }]);
+  expect((await link(ops, 'room-documents/schedule', { roomTaskId: turn.payload.roomTaskId, op: 'pause', target: '每日 Shorts' })).json().ok).toBe(true);
+  expect((await link(ops, 'room-documents/schedule', { roomTaskId: turn.payload.roomTaskId, op: 'whatever' })).statusCode).toBe(400);
+
+  // The other employee, asked by someone who neither answers for it nor manages the room, is refused and says so.
+  await say('@developer 你也每天下午 3 点发一条');
+  const other = (await poll(dev))[0]!;
+  const refused = (await link(dev, 'room-documents/schedule', { roomTaskId: other.payload.roomTaskId, op: 'create', title: '每日发帖', work: '发一条', rule: { freq: 'daily', time: '15:00' } })).json();
+  expect(refused).toMatchObject({ ok: false });
+  expect(refused.message).toContain('@developer 的负责人');
+  // And it does not see or change the first employee's schedule.
+  expect((await link(dev, 'room-documents/schedule', { roomTaskId: other.payload.roomTaskId, op: 'list' })).json().message).toBe('这里还没有定时任务。');
+});

@@ -2,9 +2,11 @@ import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import { runAsTenant } from '../../tenancy.js';
 import type { UserContext } from '@superagent/shared';
 import { flushRoom, roomState } from '../room/index.js';
-import { DEFAULT_ROOM_ID } from '../room/room.js';
+import { DEFAULT_ROOM_ID, taskCode } from '../room/room.js';
+import { roomScheduling, type ScheduleAskContext } from '../room/scheduling.js';
+import { formatInTimeZone, pad } from '../sop/zoned-time.js';
 import { queueRoomDispatch, resolveRoomDispatch } from '../workers/index.js';
-import { describeRule, type Occurrence } from './rule.js';
+import { describeRule, nextOccurrences, parseRule, type Occurrence, type ScheduleRule } from './rule.js';
 import { MemoryScheduleStore, ScheduleError, ScheduleService, isManager, type EmployeeInfo, type Schedule, type ScheduleStore, type SuggestedSchedule } from './schedules.js';
 
 /** The command room Super Agent posts scheduled starts in (the web app's single room). */
@@ -43,6 +45,24 @@ async function startInTenant(schedule: Schedule, occurrence: Occurrence) {
   if (!employee) return { taskId: null, note: '负责的数字员工已不存在，请重新指派。', status: 'no_employee' as const };
   // "Run now" is a person's click, not a calendar time: said as such, with no internal stamp.
   const now = occurrence.stamp.startsWith('now-');
+  // What the earlier runs left: one still open is not doubled (a computer that was off for days would otherwise get
+  // every missed day at once), and the last finished one tells the employee where to go on from.
+  const recent = now ? [] : (await schedulesState.current.recentRuns(schedule))
+    .map((run) => ({ run, task: room.taskById(run.taskId!) }))
+    .filter((item) => item.task?.tenantId === schedule.tenantId);
+  const open = recent.find((item) => ['assigned', 'running', 'waiting'].includes(item.task!.status))?.task;
+  if (open) {
+    room.announce({
+      roomId: open.roomId, tenantId: schedule.tenantId, taskIds: [open.id], clientMessageId: `schedule-held:${schedule.id}:${occurrence.stamp}`,
+      body: `「${schedule.title}」到点了，但上一次的 ${taskCode(open)} 还没做完，这次不另开任务；它做完后下一次照常运行。`,
+    });
+    await flushRoom();
+    return { taskId: null, note: `上一次的 ${taskCode(open)} 还没做完，这次没有另开任务。`, status: 'skipped' as const };
+  }
+  const last = recent.find((item) => item.task?.evidence?.fields.body);
+  const brief = last
+    ? `这是定时任务「${schedule.title}」的又一次运行。上一次（${last.run.stamp.replace('T', ' ')}）的结果如下；这次在它的基础上接着做，不要重复上一次已经做过的内容：\n${last.task!.evidence!.fields.body!.slice(0, 1500)}`
+    : '';
   const posted = room.post({
     roomId: room.roster(SYSTEM, roomId).some((item) => item.id === employee.id) ? roomId : SCHEDULE_ROOM_ID, tenantId: schedule.tenantId, authorUserId: SYSTEM.userId, authorRoles: SYSTEM.roles, systemWork: true,
     body: now
@@ -52,6 +72,8 @@ async function startInTenant(schedule: Schedule, occurrence: Occurrence) {
     understood: {
       employeeId: employee.id,
       work: `${now ? `立即运行业务流程「${schedule.title}」` : `按日历执行业务流程「${schedule.title}」（${occurrence.stamp.replace('T', ' ')}）`}：\n${schedule.work}`.slice(0, 4000),
+      ...(brief ? { brief } : {}),
+      ...(schedule.doneWhen ? { doneWhen: schedule.doneWhen } : {}),
     },
   });
   const task = posted.task;
@@ -65,6 +87,119 @@ async function startInTenant(schedule: Schedule, occurrence: Occurrence) {
   }
   return { taskId: task?.id ?? null, note: task ? '' : (posted.reply?.body ?? '').slice(0, 300) };
 }
+
+const zoneNote = (rule: ScheduleRule) => `${describeRule(rule)}（${rule.timezone} 时间）`;
+function nextText(rule: ScheduleRule): string {
+  const next = nextOccurrences(rule, Date.now(), 1)[0];
+  if (!next) return '';
+  const at = formatInTimeZone(next.at, rule.timezone);
+  return `下一次：${at.month} 月 ${at.day} 日 ${pad(at.hour)}:${pad(at.minute)}。`;
+}
+
+/** The schedules that run in one group (the company room has those that name no group). */
+async function roomRows(tenantId: string, roomId: string): Promise<Schedule[]> {
+  return (await schedulesState.current.listFor(tenantId))
+    .filter((row) => row.status !== 'dismissed' && row.status !== 'suggested' && (row.roomId ?? DEFAULT_ROOM_ID) === roomId);
+}
+
+/**
+ * Scheduled work asked for in conversation (see room/scheduling.ts). Tenant owners and admins, whoever started the
+ * group or the one-to-one chat, and the person who answers for the employee may schedule its work; an employee that
+ * asks does so for the person who spoke to it, and only for itself. The answer is said in the conversation as it is.
+ */
+export async function handleRoomSchedule(context: ScheduleAskContext): Promise<{ ok: boolean; text: string }> {
+  const room = roomState.current;
+  const service = schedulesState.current;
+  const { ask, person, tenantId } = context;
+  const roomId = context.roomId || DEFAULT_ROOM_ID;
+  if (!room.isOpenRoom(roomId)) return { ok: false, text: '这个群已经不在了，不能在这里建定时任务。' };
+  const employees: EmployeeInfo[] = room.roster(SYSTEM, roomId)
+    .map((employee) => ({ id: employee.id, name: employee.name, ownerUserId: employee.ownerUserId ?? null, status: employee.status }));
+  const nameOf = (id: string | null) => employees.find((item) => item.id === id)?.name ?? '数字员工';
+  const manages = isManager({ tenantId, userId: person.userId, roles: person.roles })
+    || (roomId !== DEFAULT_ROOM_ID && room.roomInfo(roomId)?.createdByUserId === person.userId);
+  const mayFor = (employeeId: string | null) => manages || employees.some((item) => item.id === employeeId && item.ownerUserId === person.userId);
+  const refused = (employeeId: string | null) => ({ ok: false, text: `只有管理员、这个群的创建者，或 @${nameOf(employeeId)} 的负责人，才能安排它的定时任务。` });
+  // The checks above are the permission; the calendar then acts for that person.
+  const actor = { tenantId, userId: person.userId, roles: ['owner'] as const };
+  const all = await roomRows(tenantId, roomId);
+  const rows = context.selfEmployeeId ? all.filter((row) => row.employeeId === context.selfEmployeeId) : all;
+  const line = (row: Schedule) => `「${row.title}」${zoneNote(row.rule)}，@${nameOf(row.employeeId)}${row.status === 'paused' ? '（已暂停）' : ''}`;
+  const listed = rows.length ? rows.map((row) => `- ${line(row)}`).join('\n') : '';
+
+  try {
+    if (ask.op === 'list') return { ok: true, text: listed ? `这里的定时任务：\n${listed}` : '这里还没有定时任务。' };
+
+    if (ask.op === 'create') {
+      const employeeId = context.selfEmployeeId ?? ask.employeeId ?? (employees.length === 1 ? employees[0]!.id : undefined);
+      if (!employeeId || !employees.some((item) => item.id === employeeId)) return { ok: false, text: '要交给哪位数字员工来做？请 @ 它再说一次。' };
+      const rule = parseRule(ask.rule);
+      if (!rule) return { ok: false, text: '我没看懂时间。请说清楚，例如「每天 14:00」「每周一、三 9:00」「每月 1 日 10:00」。' };
+      const work = ask.work ?? ask.title ?? '';
+      const title = (ask.title ?? work).replace(/\s+/g, ' ').slice(0, 60);
+      if (!title) return { ok: false, text: '每次要做什么？请说一句具体的事。' };
+      if (!mayFor(employeeId)) return refused(employeeId);
+      // Asked twice (or said again with a new time): the same schedule is changed, not doubled.
+      const same = all.find((row) => row.employeeId === employeeId && row.title === title);
+      if (same) {
+        await service.act(actor, employees, same.id, 'update', { rule, work, ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}) });
+        const updated = await service.act(actor, employees, same.id, 'resume', {});
+        return { ok: true, text: `「${updated.title}」已经有了，已按这次说的更新：${zoneNote(updated.rule)}，交给 @${nameOf(employeeId)}。${nextText(updated.rule)}` };
+      }
+      const row = await service.create(actor, employees, { title, work, rule, employeeId, ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}) },
+        { roomId: roomId === DEFAULT_ROOM_ID ? '' : roomId, manages: true });
+      return { ok: true, text: `定时任务建好了：「${row.title}」${zoneNote(row.rule)}，交给 @${nameOf(employeeId)}。${nextText(row.rule)}到点我会在这里开任务并交给它。要改时间、暂停、删除或现在先跑一次，直接说就行。` };
+    }
+
+    const key = (ask.target ?? ask.title ?? '').trim();
+    let found = key ? rows.filter((row) => row.id === key || row.title === key) : rows;
+    if (key && !found.length) found = rows.filter((row) => row.title.includes(key) || key.includes(row.title));
+    if (!found.length) return { ok: false, text: listed ? `没有找到「${key}」这个定时任务。这里有：\n${listed}` : '这里还没有定时任务。' };
+    if (found.length > 1) return { ok: false, text: `这里有几个定时任务，请说是哪一个：\n${found.map((row) => `- ${line(row)}`).join('\n')}` };
+    const row = found[0]!;
+    if (!mayFor(row.employeeId)) return refused(row.employeeId);
+
+    if (ask.op === 'pause') {
+      await service.act(actor, employees, row.id, 'pause', {});
+      return { ok: true, text: `已暂停「${row.title}」，到点不会再运行。说“恢复「${row.title}」”就接着跑。` };
+    }
+    if (ask.op === 'resume') {
+      const next = await service.act(actor, employees, row.id, 'resume', {});
+      return { ok: true, text: `已恢复「${next.title}」：${zoneNote(next.rule)}。${nextText(next.rule)}` };
+    }
+    if (ask.op === 'remove') {
+      await service.act(actor, employees, row.id, 'dismiss', {});
+      return { ok: true, text: `已删除定时任务「${row.title}」。` };
+    }
+    if (ask.op === 'run') {
+      if (!row.employeeId) return { ok: false, text: `「${row.title}」还没有指定数字员工。` };
+      const at = new Date();
+      const started = await startScheduledRun(row, { stamp: `now-${at.toISOString().slice(0, 16)}`, at: at.getTime() });
+      return started.taskId ? { ok: true, text: `已让 @${nameOf(row.employeeId)} 现在跑一次「${row.title}」。` } : { ok: false, text: started.note || `「${row.title}」这次没能启动。` };
+    }
+    // update: a new time, new wording of the work, another employee, a new name.
+    const employeeId = context.selfEmployeeId ? undefined : ask.employeeId;
+    if (employeeId && !mayFor(employeeId)) return refused(employeeId);
+    const rule = ask.rule === undefined ? undefined : parseRule(ask.rule, row.rule.timezone);
+    if (ask.rule !== undefined && !rule) return { ok: false, text: '我没看懂新的时间。请说清楚，例如「改到每天 15:30」。' };
+    const next = await service.act(actor, employees, row.id, 'update', {
+      ...(rule ? { rule } : {}), ...(ask.work ? { work: ask.work } : {}), ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}),
+      ...(employeeId ? { employeeId } : {}), ...(ask.target && ask.title && ask.title !== row.title ? { title: ask.title } : {}),
+    });
+    return { ok: true, text: `已更新「${next.title}」：${zoneNote(next.rule)}，交给 @${nameOf(next.employeeId)}${next.status === 'paused' ? '（现在是暂停的）' : ''}。${next.status === 'active' ? nextText(next.rule) : ''}` };
+  } catch (error) {
+    if (error instanceof ScheduleError) return { ok: false, text: error.message };
+    throw error;
+  }
+}
+
+roomScheduling.handle = handleRoomSchedule;
+roomScheduling.list = async (tenantId, roomId) => {
+  const employees = roomState.current.roster(SYSTEM, roomId || DEFAULT_ROOM_ID);
+  return (await roomRows(tenantId, roomId || DEFAULT_ROOM_ID)).map((row) => ({
+    title: row.title, when: zoneNote(row.rule), status: row.status, employee: employees.find((item) => item.id === row.employeeId)?.name ?? '',
+  }));
+};
 
 /** Super Agent checks the calendar every minute (unref: never keeps the process alive). */
 export function startScheduleTimer(everyMs = 60_000): () => void {

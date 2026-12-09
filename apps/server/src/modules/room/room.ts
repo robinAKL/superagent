@@ -392,6 +392,8 @@ const WORK_ON_ASSUMPTIONS = '先用上面已有的信息直接做。信息不全
 const CHAT_TURN = '（这是对话，不是任务：对方在和你说话。像同事一样直接、简短地回答；问候、闲聊、提问、讨论方案都只需要回答，不要去改文件或运行东西，也不要把它登记成任务。'
   + '只有当对方明确要你动手做事（做出、修改、查询、运行、发送某样东西）时，先调用 room_task_open 登记任务（title 用一句话写清要做什么，done_when 写怎样算完成），再去做，做完回报结果。没有这个工具时直接做并回报。'
   + '对方是在补充或催之前的事时，接着那件事做，不要另起一件。）';
+/** Said with everything sent to an employee: repeating work goes on the platform calendar, not a timer of its own. */
+const SCHEDULE_HINT = '（对方要你定时或每天、每周重复做某件事时，用 room_schedule 把它放进平台日历：到点平台会自动把这件事作为新任务发给你，并附上一次的结果。不要在这台电脑上另设定时器，也不要说无法定时。没有这个工具时，请对方在群的「时间线」里点「新建定时任务」。）';
 /** The employee's whole answer when words it heard in a group are not for it. */
 export const NOT_MINE = 'NOT_MINE';
 /**
@@ -2006,6 +2008,8 @@ export class CommandRoom {
       parts.push(`群里这件事之前的对话（最早的在前，帮你理解上下文，不是额外的任务）：\n${conversation.join('\n')}`);
     }
     if (!isTurn(task)) parts.push(WORK_ON_ASSUMPTIONS);
+    // Only where a person is asking: work the calendar started is not a request to schedule more.
+    if (task.createdByUserId && task.createdByUserId !== 'super-agent') parts.push(SCHEDULE_HINT);
     const prompt = parts.join('\n\n');
     if (isTurn(task)) return board ? `${prompt}\n\n---\n群里看板上未完成的任务，仅供了解，不要去做：\n${board}` : prompt;
     return board
