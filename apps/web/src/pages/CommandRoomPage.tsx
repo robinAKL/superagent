@@ -125,7 +125,7 @@ export interface ApiTask {
   contract?: { criteria: string; version: number; revisedByUserId: string; at: string } | null;
   runId?: string | null;
   /** Super Agent's notes on the open task; `rejected` is the computer's update it turned down (Link reports it). */
-  watch?: { rejected?: { runId: string; call: 'progress' | 'report'; status: number; code: string; at: string } | null } | null;
+  watch?: { replyDueAt?: string; replyOverdue?: boolean; rejected?: { runId: string; call: 'progress' | 'report'; status: number; code: string; at: string } | null } | null;
   /** What Super Agent told the employee with the task: the requirement explained, and company knowledge for it. */
   brief?: { explanation: string | null; knowledge: Array<{ title: string; quote: string; locator: string }> } | null;
   /** 'chat': something said to the employee for it to answer, not a task: never on the board, no number. */
@@ -676,6 +676,8 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   const [tasks, setTasks] = useState<ApiTask[]>([]);
   const [draft, setDraft] = useState('');
   const [followupId, setFollowupId] = useState<string | null>(null);
+  const [replyTo, setReplyTo] = useState<string | null>(null);
+  const [routingMessage, setRoutingMessage] = useState<string | null>(null);
   const [mentionOpen, setMentionOpen] = useState(false);
   /** The highlighted row of the @ list, moved with the arrow keys. */
   const [mentionActive, setMentionActive] = useState(0);
@@ -753,7 +755,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   const cursor = useRef(0);
   const pulling = useRef(false);
   const pullAgain = useRef(false);
-  const pending = useRef<{ id: string; body: string; followupTo: string | null; files?: string } | null>(null);
+  const pending = useRef<{ id: string; body: string; followupTo: string | null; replyTo?: string | null; files?: string } | null>(null);
   const actionId = useRef<{ key: string; id: string } | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
@@ -969,9 +971,9 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     const sentFiles = pendingFiles.filter((file) => file.state === 'ready' && file.file).map((file) => file.file!);
     if ((!body && sentFiles.length === 0) || sending || !viewerId) return;
     const fileKey = sentFiles.map((file) => file.id).join(',');
-    const same = pending.current && pending.current.body === body && pending.current.followupTo === followupId && pending.current.files === fileKey;
+    const same = pending.current && pending.current.body === body && pending.current.followupTo === followupId && pending.current.replyTo === replyTo && pending.current.files === fileKey;
     const id = same ? pending.current!.id : newId('web');
-    pending.current = { id, body, followupTo: followupId, files: fileKey };
+    pending.current = { id, body, followupTo: followupId, replyTo, files: fileKey };
     setSending(true);
     setNotice('');
     // Show it straight away and clear the box; the reply arrives under it.
@@ -984,7 +986,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     const restore = () => { setDraft(body); setPendingFiles(held); setOutbox(null); };
     try {
       // A try that gets no answer is given up and made again; the same id means it lands once (room-send.ts).
-      const payload = JSON.stringify({ roomId, body, clientMessageId: id, followupTo: followupId, ...(sentFiles.length ? { attachments: sentFiles.map((file) => file.id) } : {}) });
+      const payload = JSON.stringify({ roomId, body, clientMessageId: id, followupTo: followupId, replyTo, ...(sentFiles.length ? { attachments: sentFiles.map((file) => file.id) } : {}) });
       const response = await sendWithRetry(async (signal) => fetch('/api/v1/room/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(await authHeaders()) },
@@ -1004,6 +1006,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
       setOutbox(null);
       writeDraft(viewerId, roomId, '');
       setFollowupId(null);
+      setReplyTo(null);
       setMentionOpen(false);
       void pull();
     } catch {
@@ -1148,6 +1151,25 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
       setNotice('验收契约没有保存，可以再试一次。');
     } finally {
       setActing(false);
+    }
+  }
+
+  async function correctRoute(messageId: string, employeeId: string) {
+    if (!employeeId) return;
+    try {
+      const response = await fetch('/api/v1/room/messages/' + encodeURIComponent(messageId) + '/route', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(await authHeaders()) },
+        body: JSON.stringify({ roomId, employeeId }),
+      });
+      if (!response.ok) {
+        setNotice(lang === 'zh' ? '无法改派。若已有进行中的任务，请先核对进度并取消原任务。' : 'Could not redirect. Check and cancel any active task first.');
+        return;
+      }
+      setRoutingMessage(null);
+      void pull();
+    } catch {
+      setNotice(lang === 'zh' ? '改派未确认，请刷新后查看。' : 'Redirect was not confirmed. Refresh to check.');
     }
   }
 
@@ -1383,6 +1405,9 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
               const linked = messageTask(message, mine, board, messages);
               // Said to an employee who is away: the person sees it is waiting, without a task card.
               const awaited = mine && tasks.some((task) => isTurn(task) && task.messageId === message.id && task.status === 'waiting');
+              const routes = mine ? tasks.filter((task) => task.messageId === message.id && task.status !== 'cancelled') : [];
+              const routeReply = mine && messages.find((item) => item.clientMessageId === 'reply:' + message.id);
+              const needsRouting = routes.length === 0 && routeReply && routeReply.body.startsWith('待确认分派');
               const sentAt = messageTime(message.at, lang);
               // A one-to-one chat is the person and the employee only: what the platform has to say there (a task was
               // cancelled, something could not be passed on) is a plain system line, not Super Agent speaking.
@@ -1418,6 +1443,38 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                   {secrets.filter((secret) => secret.messageId === message.id).map((secret) => (
                     <SecretCard key={secret.id} secret={secret} employee={employeeName(employees, secret.employeeId, lang)} onChanged={() => void pull()} />
                   ))}
+                  {mine && !direct && message.kind === 'message' ? <div className="helper" data-message-receipt>
+                    <span>{lang === 'zh' ? '已接收' : 'Received'}</span>
+                    {needsRouting ? <span> · {lang === 'zh' ? '待确认分派，请补充说明或点名' : 'Routing needs clarification or a named employee'}</span> : null}
+                    {routes.map((task) => {
+                      const due = task.watch?.replyDueAt ? messageTime(task.watch.replyDueAt, lang)?.short : null;
+                      const state = task.waitingReason === '等待派发'
+                        ? (lang === 'zh' ? '待派' : 'Pending dispatch')
+                        : task.waitingReason === '等待连接'
+                          ? (lang === 'zh' ? '等待上线' : 'Waiting for connection')
+                          : task.status === 'running' && task.watch?.replyOverdue
+                            ? (lang === 'zh' ? '答复逾时' : 'Reply overdue')
+                            : task.status === 'assigned' ? (lang === 'zh' ? '已派发' : 'Assigned') : taskStatusLabel(task, lang);
+                      return <div key={task.id} data-message-recipient={task.employeeId}>
+                        {employeeName(employees, task.employeeId, lang)} · {state}
+                        {due && task.status === 'running' ? ' · ' + (lang === 'zh' ? '预计答复 ' : 'Reply expected ') + due : null}
+                        {isTurn(task) && taskActions(task, viewer).cancel ? <button type="button" className="exec-link" disabled={acting}
+                          onClick={() => { if (window.confirm(lang === 'zh' ? '取消这次派发？如已开工，请先核对进度。' : 'Cancel this dispatch? Check any work already started.')) void act(task, 'cancel'); }}>
+                          {lang === 'zh' ? '取消派发' : 'Cancel dispatch'}
+                        </button> : null}
+                      </div>;
+                    })}
+                    {employees.length > 0 && message.body ? (routingMessage === message.id
+                      ? <select aria-label={lang === 'zh' ? '选择改派员工' : 'Select recipient'} value="" onChange={(event) => void correctRoute(message.id, event.target.value)}>
+                        <option value="">{lang === 'zh' ? '选择改派员工' : 'Select recipient'}</option>
+                        {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
+                      </select>
+                      : <button type="button" className="exec-link" onClick={() => setRoutingMessage(message.id)}>{lang === 'zh' ? '指定或改派' : 'Route or redirect'}</button>) : null}
+                  </div> : null}
+                  {!mine && !direct && (message.kind === 'report' || fromComputer(message)) ? <button type="button" className="exec-link"
+                    onClick={() => { setFollowupId(null); setReplyTo(message.id); input.current?.focus(); }}>
+                    {lang === 'zh' ? '回复此消息' : 'Reply to message'}
+                  </button> : null}
                   {awaited ? <p className="room-turn-wait" data-turn-waiting>{t('对方现在不在线，上线后会回复。')}</p> : null}
                   {mine && sentAt ? <time className="room-msg-time room-msg-time-mine" dateTime={message.at} title={sentAt.full}>{sentAt.short}</time> : null}
                   {linked ? (
@@ -1443,6 +1500,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
             ) : null}
             <div className="room-composer-box">
               <PendingFiles files={pendingFiles} onRemove={removePendingFile} />
+              {replyTo ? <div className="helper">{lang === 'zh' ? '正在回复员工消息' : 'Replying to an employee message'} <button type="button" onClick={() => setReplyTo(null)}>{lang === 'zh' ? '取消回复' : 'Cancel reply'}</button></div> : null}
               <textarea
                 id="room-draft"
                 rows={1}

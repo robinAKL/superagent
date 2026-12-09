@@ -449,6 +449,24 @@ function memoryRoomDb() {
   };
 }
 
+it('does not confirm a failed save and lets the same client message be retried', async () => {
+  const store = memoryRoomDb();
+  let available = false;
+  bindRoomStore({ query: (sql, params) => available ? store.query(sql, params) : Promise.reject(new Error('save unavailable')) });
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const send = () => app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: {
+    roomId: 'room-1', body: '@销售运营 核对询价', clientMessageId: 'save-retry',
+  } });
+  expect((await send()).statusCode).toBe(500);
+  available = true;
+  const retried = await send();
+  expect(retried.statusCode).toBe(200);
+  expect(retried.json()).toMatchObject({ received: true, duplicate: true });
+  expect(roomState.current.eventsAfter('room-1', 0, { userId: 'owner', roles: ['owner'], projectScopes: [] })
+    .filter((m) => m.clientMessageId === 'save-retry')).toHaveLength(1);
+});
+
 it('a message is confirmed at once while Super Agent is still thinking; its answer and task follow', async () => {
   let decide!: (value: { employeeId: string; work: string }) => void;
   bindRoomBrain({ understand: () => new Promise((resolve) => { decide = resolve; }) });
@@ -473,6 +491,24 @@ it('a message is confirmed at once while Super Agent is still thinking; its answ
   expect(again.json().duplicate).toBe(true);
   expect(roomState.current.answerDeferred(sent.json().message.id, null)).toBeNull();
 });
+
+it('confirms receipt, makes one bounded model call, and leaves the message visibly awaiting clarification', async () => {
+  let calls = 0;
+  bindRoomBrain({ understand: () => { calls++; return new Promise(() => {}); } });
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const send = () => app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: {
+    roomId: 'room-1', body: '看一下刚才那件事', clientMessageId: 'timed-route',
+  } });
+  const sent = await send();
+  expect(sent.json()).toMatchObject({ received: true, awaiting: true, task: null });
+  expect((await send()).json()).toMatchObject({ duplicate: true, received: true });
+  await expect.poll(async () => {
+    const messages = (await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages;
+    return messages.find((m: { clientMessageId: string }) => m.clientMessageId === 'reply:' + sent.json().message.id)?.body;
+  }, { timeout: 6500 }).toContain('待确认分派');
+  expect(calls).toBe(1);
+}, 8000);
 
 it('a message Super Agent was still reading when the server restarted (a deploy) is read again and answered', async () => {
   const db = memoryRoomDb();
@@ -524,16 +560,16 @@ it('asked to divide the work among the employees, Super Agent never stays silent
   const said = async () => (await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages
     .filter((m: { authorUserId: string }) => m.authorUserId === 'super-agent').map((m: { body: string }) => m.body);
 
-  // The model stays out at first; asked again, plainly, it divides the work.
+  // The first model request explicitly asks for a split.
   const asked: string[] = [];
   bindRoomBrain({ understand: async (input) => {
     asked.push(input.body);
-    return asked.length === 1 ? { pass: true } : { team: [{ employeeId: 'emp-sales', work: '做方案第一部分' }, { employeeId: 'emp-ops', work: '做方案第二部分' }] };
+    expect(input.divide).toBe(true);
+    return { team: [{ employeeId: 'emp-sales', work: '做方案第一部分' }, { employeeId: 'emp-ops', work: '做方案第二部分' }] };
   } });
   await send('可以就按这个方案把，你拆分下任务 把任务平均分配给数字员工让他们干活', 'split-1');
   await expect.poll(async () => (await said()).length).toBe(1);
-  expect(asked).toHaveLength(2);
-  expect(asked[1]).toContain('分给这个群里的数字员工');
+  expect(asked).toHaveLength(1);
   expect((await said())[0]).toContain('已分给 2 位数字员工');
   expect((await app.inject({ method: 'GET', url: '/api/v1/room/tasks?roomId=room-1' })).json().tasks).toHaveLength(2);
 

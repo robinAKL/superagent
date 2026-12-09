@@ -64,6 +64,8 @@ export interface RoomContext {
 export interface RoomBrainInput {
   tenantId: string;
   body: string;
+  routingOnly?: boolean;
+  divide?: boolean;
   /** The group the message was posted in. */
   room?: RoomContext;
   /** The group's employees this person may assign, as the room sees them now. */
@@ -459,7 +461,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
         // Deciding what a message wants is a small judgement: a reasoning model need not think long.
         effort: 'low',
         messages: [
-          { role: 'system', content: SYSTEM },
+          { role: 'system', content: SYSTEM + (input.routingOnly ? '\nFor this group owner, route professional questions to an employee (consult/hand). Only answer coordination questions.' : '') + (input.divide ? '\nThe person explicitly asks to divide the work now. Use assignments for several employees, or state what must be clarified.' : '') },
           { role: 'user', content: brainPayload({
             message: input.body,
             named: input.named ?? [],
