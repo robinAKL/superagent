@@ -527,21 +527,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     // In a one-to-one chat every message is for its employee, as if it @mentioned it.
     && !room.isDirect(body.roomId);
 
-  /** Send a task Super Agent created to the employee's computer, as an @mention would. */
-  const dispatch = async (task: import('./room.js').RoomTask | null) => {
-    // The computer is the employee's administrator-granted binding, not the author's choice: a member's project scopes
-    // do not pick it. (A message that names a project outside them was already refused: outsideProject.) Scoping it
-    // here found no computer for any member's message, which then waited for Link's next heartbeat: 30 to 90 seconds
-    // before the employee even started.
-    const target = req.user && task && task.tenantId === req.user.tenantId && task.createdByUserId === viewer.userId
-      && roomState.current.roster(viewer, task.roomId).some((employee) => employee.id === task.employeeId && employee.status !== 'paused')
-      ? await resolveRoomDispatch(task, null)
-      : undefined;
-    if (task && target) task.projectId = target.projectId;
-    if (task && req.user && task.createdByUserId === viewer.userId) await briefWithKnowledge(task);
-    await flushRoom();
-    if (task && target) await queueRoomDispatch(task, target);
-  };
+  const dispatch = (task: import('./room.js').RoomTask | null) => dispatchCreated(task, viewer, req.user);
 
   const posted = room.post({
     roomId: body.roomId,
@@ -571,30 +557,45 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     };
   }
   await flushRoom();
+  void answerWithBrain({ viewer, user: req.user, tenantId, roomId, posted: posted.message, text: body.body })
+    .catch((error: unknown) => console.error(`room deferred answer failed: ${error instanceof Error ? error.message : String(error)}`));
+  return { ...posted, awaiting: true };
+}
 
+/**
+ * Super Agent reads a message that names no one (or may be shared) and answers it: with the model, then through
+ * answerDeferred(), with the same checks as an immediate answer. Also used after a restart for the messages it was
+ * still reading when the process stopped (answerAwaiting).
+ */
+async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }: {
+  viewer: Viewer; user: import('@superagent/shared').UserContext | undefined; tenantId: string; roomId: string;
+  posted: import('./room.js').RoomMessage; text: string;
+}): Promise<void> {
+  const room = roomState.current;
+  const req = { user };
+  const dispatch = (task: import('./room.js').RoomTask | null) => dispatchCreated(task, viewer, user);
   // Reports and progress from a computer are posted under the employee's owner; they are the employee speaking.
   // Which employee spoke is read from the task its message is on: Super Agent needs it to tell whose work a
   // message goes on with ("这个视频" after one employee's report is that employee's).
   const speaker = (message: { taskIds: string[] }): string | undefined => {
-    const task = message.taskIds.length ? room.listTasks(viewer, body.roomId).find((item) => item.id === message.taskIds.at(-1)) : undefined;
+    const task = message.taskIds.length ? room.listTasks(viewer, roomId).find((item) => item.id === message.taskIds.at(-1)) : undefined;
     return task ? room.roster(viewer, roomId).find((employee) => employee.id === task.employeeId)?.name : undefined;
   };
-  const history: RoomBrainInput['history'] = room.eventsAfter(body.roomId, 0, viewer).filter((message) => message.id !== posted.message.id).slice(-12).map((message) => {
+  const history: RoomBrainInput['history'] = room.eventsAfter(roomId, 0, viewer).filter((message) => message.seq < posted.seq).slice(-12).map((message) => {
     const from = message.authorUserId === 'super-agent' ? 'super-agent' as const
       : message.kind === 'report' || message.clientMessageId.startsWith('worker-') || message.authorUserId !== viewer.userId ? 'employee' as const : 'user' as const;
     const name = from === 'employee' ? speaker(message) : undefined;
     return { from, ...(name ? { name } : {}), text: message.body.slice(0, 1500) };
   });
-  const text = body.body;
   const named = room.namedIn(text, roomId);
-  void (async () => {
+  await (async () => {
     let understood: import('./brain.js').Understood | null = null;
     try {
       const sources = req.user && roomLookups ? await lookupSources(req.user, roomId) : [];
       // This group's Super Agent: it reads and assigns within the group's own employees.
       const roster = room.roster(viewer, roomId);
       const now = Date.now();
-      const tasks = room.boardTasks(viewer, body.roomId).map((task) => ({
+      const tasks = room.boardTasks(viewer, roomId).map((task) => ({
         code: taskCode(task),
         title: task.title.slice(0, 200),
         status: stateText(task),
@@ -666,11 +667,55 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
       console.warn(`room brain failed; using fixed rules: ${error instanceof Error ? error.message : String(error)}`);
     }
     // The room in effect now (it may have been reloaded meanwhile) gives the answer, with the same checks as ever.
-    const answered = roomState.current.answerDeferred(posted.message.id, understood);
+    const answered = roomState.current.answerDeferred(posted.id, understood);
     // Work for several employees is several tasks: each goes to its own employee's computer.
     if (answered) for (const task of answered.tasks ?? [answered.task]) await dispatch(task);
-  })().catch((error: unknown) => console.error(`room deferred answer failed: ${error instanceof Error ? error.message : String(error)}`));
-  return { ...posted, awaiting: true };
+  })();
+}
+
+/** Send a task Super Agent created to the employee's computer, as an @mention would. */
+async function dispatchCreated(task: import('./room.js').RoomTask | null, viewer: Viewer, user: import('@superagent/shared').UserContext | undefined): Promise<void> {
+  // The computer is the employee's administrator-granted binding, not the author's choice: a member's project scopes
+  // do not pick it. (A message that names a project outside them was already refused: outsideProject.) Scoping it
+  // here found no computer for any member's message, which then waited for Link's next heartbeat: 30 to 90 seconds
+  // before the employee even started.
+  const target = user && task && task.tenantId === user.tenantId && task.createdByUserId === viewer.userId
+    && roomState.current.roster(viewer, task.roomId).some((employee) => employee.id === task.employeeId && employee.status !== 'paused')
+    ? await resolveRoomDispatch(task, null)
+    : undefined;
+  if (task && target) task.projectId = target.projectId;
+  if (task && user && task.createdByUserId === viewer.userId) await briefWithKnowledge(task);
+  await flushRoom();
+  if (task && target) await queueRoomDispatch(task, target);
+}
+
+/** Messages older than this when the server comes back are not answered any more: the moment has passed. */
+const AWAITING_MAX_MS = 60 * 60_000;
+
+/**
+ * After a restart (a deploy, a crash): the messages Super Agent was still reading are read again and answered, so a
+ * person who spoke just before is not left without any answer.
+ */
+export async function answerAwaiting(now = Date.now()): Promise<number> {
+  let answered = 0;
+  await forEachTenant(roomState.tenants(), async (tenantId) => {
+    const room = roomState.current;
+    for (const { message, input } of room.awaitingAnswers()) {
+      const said = message.at ? Date.parse(message.at) : NaN;
+      if (Number.isFinite(said) && now - said > AWAITING_MAX_MS) { room.dropAwaiting(message.id); continue; }
+      const viewer: Viewer = { userId: input.authorUserId, roles: input.authorRoles ?? [], projectScopes: input.authorProjectScopes ?? [] };
+      const user = { tenantId, userId: input.authorUserId, roles: [...(input.authorRoles ?? [])], projectScopes: [...(input.authorProjectScopes ?? [])] };
+      answered += 1;
+      if (!roomBrain) {
+        const result = room.answerDeferred(message.id, null);
+        for (const task of result?.tasks ?? [result?.task ?? null]) await dispatchCreated(task, viewer, user);
+        continue;
+      }
+      await answerWithBrain({ viewer, user, tenantId, roomId: message.roomId, posted: message, text: message.body });
+    }
+    await flushRoom();
+  }, (tenantId, error) => console.warn(`room awaiting answers failed for ${tenantId}: ${error instanceof Error ? error.message : String(error)}`));
+  return answered;
 }
 
 export const roomModule: FastifyPluginAsync = async (app) => {
