@@ -48,6 +48,16 @@ export function asksBoard(body: string): boolean {
   return text.length <= 80 && BOARD.test(text) && askedTaskNumber(text) === null;
 }
 
+const DISTRIBUTE = /(拆分|拆解|分配|分派|派给|分给|分下去|安排给|分工)[\s\S]{0,30}(任务|工作|活|员工|大家|他们|各位)|(任务|工作|活)[\s\S]{0,12}(拆分|拆解|分配|分派|分给|安排)/;
+
+/**
+ * "你拆分下任务 把任务平均分配给数字员工让他们干活", "按这个方案分工": the person asks Super Agent itself to divide work
+ * among the employees. Such a message is never met with silence.
+ */
+export function asksToDistribute(body: string): boolean {
+  return DISTRIBUTE.test(body.trim());
+}
+
 /** "重试 T-5 T-12" → [5, 12]; "全部重试" / "都重新派一下" → 'all'; anything else → null. */
 export function asksRetry(body: string): number[] | 'all' | null {
   const text = body.trim();

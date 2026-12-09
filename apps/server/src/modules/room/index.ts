@@ -8,7 +8,7 @@ import { linkIdleSince, linkMayBeOnline, linkOnline } from '../workers/presence.
 import { knowledgeHooks } from '../knowledge/domain.js';
 import type { PlatformSource, RoomBrain, RoomBrainInput } from './brain.js';
 import { roomScheduling } from './scheduling.js';
-import { isGreeting, smallTalkReply, asksBoard, asksRetry, asksRetryLast, askedTaskNumber, complainsNotDone } from './intent.js';
+import { isGreeting, smallTalkReply, asksBoard, asksRetry, asksRetryLast, askedTaskNumber, asksToDistribute, complainsNotDone } from './intent.js';
 import {
   bindDocumentStore, attachmentHeader, documentBytes, documentStore, DocumentError, findDocument, readPage, saveDocument, MAX_DOCUMENT_BYTES,
   type RoomDocument,
@@ -623,10 +623,20 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
       }));
       const background = req.user ? await backgroundFor(req.user, roomId, roster, text) : [];
       const schedules = roomScheduling.list ? await roomScheduling.list(tenantId, roomId).catch(() => []) : [];
-      const decision = await roomBrain!.understand({
-        tenantId, body: text, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
+      const ask = (body: string) => roomBrain!.understand({
+        tenantId, body, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
         named, schedules,
       });
+      let decision = await ask(text);
+      // "你拆分下任务，分配给员工": the person asks Super Agent itself to divide the work. Staying out ("pass" with no one
+      // named, "silent") would leave them with no answer and no one working: it is asked once more, plainly.
+      const stayedOut = (value: typeof decision) => Boolean(value && ('pass' in value || 'silent' in value));
+      if (!named.length && stayedOut(decision) && asksToDistribute(text)) {
+        decision = await ask(`${text}\n\n（这条是对 Super Agent 说的：请你把工作拆开，分给这个群里的数字员工。用 "assign" 和 "assignments" 回答，每位员工一份，内容取自上面对话里的方案；拆不出来就用 "reply" 说明还缺什么。）`);
+        if (stayedOut(decision)) decision = { answer: '我看到你要把方案拆分给员工，但这次没能拆出来。可以直接 @ 员工说明各自做哪一部分，或者稍后再发一次。' };
+      }
+      // "pass" means "for the employees this message names": with no one named it would reach no one.
+      if (!named.length && decision && 'pass' in decision) decision = null;
       if (named.length > 1) {
         // Explicit recipients own the message. The model can only propose how to divide it.
         understood = decision && 'team' in decision ? decision : null;
