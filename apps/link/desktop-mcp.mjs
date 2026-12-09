@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { PERSON_SAID_NOTE, roomHeard, screenshotPath } from './browser-mcp.mjs';
+import { PERSON_SAID_NOTE, roomClaim, roomHeard, screenshotPath } from './browser-mcp.mjs';
 import { desktopState } from './desktop.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -302,7 +302,7 @@ export class Desktop {
 }
 
 /** Answers one MCP request; `desktop` does the work. */
-export async function handle(message, desktop) {
+export async function handle(message, desktop, claim = roomClaim) {
   const { id, method, params } = message;
   if (method === 'initialize') {
     return { id, result: { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'superagent-desktop', version: '1.0.0' } } };
@@ -312,6 +312,8 @@ export async function handle(message, desktop) {
   if (method === 'tools/call') {
     if (!TOOLS.some((tool) => tool.name === params?.name)) return { id, error: { code: -32602, message: 'Unknown tool' } };
     try {
+      // One task at a time drives the screen; another employee's waits for it. Listing windows touches nothing.
+      if (params.name !== 'desktop_windows') await claim('screen');
       let [value, png] = await desktop.run(params.name, params?.arguments ?? {});
       // What the person said while the employee was working reaches it with the next thing it does.
       const personSaid = await desktop.heard();

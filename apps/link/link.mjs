@@ -102,6 +102,8 @@ const REPORT_RETRY_MS = [5_000, 15_000, 30_000, 60_000, 120_000];
 export const LIVE_IDLE_MS = Number(process.env.SUPERAGENT_LIVE_IDLE_MS) > 0 ? Number(process.env.SUPERAGENT_LIVE_IDLE_MS) : 15 * 60_000;
 /** Conversations whose session Link remembers; the oldest are forgotten past this. */
 const CHATS_KEPT = 300;
+/** What only one task at a time may drive on this computer (see WorkerLink#claim). */
+const SHARED = ['browser', 'screen'];
 /** A 20 MB document as base64 plus the JSON around it. */
 const ROOM_DOC_BODY_LIMIT = 28 * 1024 * 1024;
 const STATE_TEMP_SUFFIX = '.tmp';
@@ -126,7 +128,16 @@ export function defaultWorkspaceRoot() {
 }
 
 export class WorkerLink {
-  #active = null;
+  /**
+   * The task each employee is working on now, by employee (project): {job, process}. Employees work at the same time,
+   * each on one task at a time, so one on a long job does not keep another from answering in its own conversation.
+   */
+  #running = new Map();
+  /**
+   * What employees on this computer share and only one task can drive at a time: 'browser' (the employees' browser)
+   * and 'screen' (Windows programs, the mouse and keyboard). Held by a task id from its first use until it ends.
+   */
+  #claims = new Map();
   /** Under this folder Link makes groups\<group> for each group its employees work in (their tasks run there). */
   #workspaceRoot;
   #state;
@@ -137,10 +148,10 @@ export class WorkerLink {
   #launchWithApprovals;
   #launchLive;
   /**
-   * The client kept running for the conversation spoken in last (one group, or one one-to-one chat), with the
-   * loopback endpoints its tools call. One at a time: employees on this computer share one browser.
+   * For each employee, the client kept running for the conversation it was spoken to in last (one group, or one
+   * one-to-one chat), with the loopback endpoints its tools call.
    */
-  #live = null;
+  #lives = new Map();
   /** Clients whose live mode did not start on this computer (an older Codex): started once per message from then on. */
   #noLive = new Set();
   #sleep;
@@ -478,7 +489,7 @@ export class WorkerLink {
     const expected = Buffer.from('Bearer ' + secret);
     const server = createServer(async (req, res) => {
       const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open|person-said)$/.exec(req.url ?? '')?.[1];
+      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open|person-said|claim)$/.exec(req.url ?? '')?.[1];
       const given = Buffer.from(String(req.headers.authorization ?? ''));
       if (req.method !== 'POST' || !op) return reply(404, {});
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, {});
@@ -493,6 +504,8 @@ export class WorkerLink {
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return reply(400, {}); }
       // Answered here, not by Super Agent: what is queued on this computer from the same person in the same conversation.
       if (op === 'person-said') return reply(200, { messages: await this.#heardWhileWaiting(job).catch(() => []) });
+      // The browser or the screen, for this task: given unless another employee's task is driving it now.
+      if (op === 'claim') return reply(200, this.#claim(job.id, body?.resource));
       const forwarded = {
         ...(typeof body?.documentId === 'string' ? { documentId: body.documentId } : {}),
         ...(typeof body?.offset === 'number' ? { offset: body.offset } : {}),
@@ -520,6 +533,25 @@ export class WorkerLink {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     const { port } = server.address();
     return { url: `http://127.0.0.1:${port}/room-docs`, secret, close: () => { server.close(); server.closeAllConnections(); } };
+  }
+
+  /**
+   * Gives `resource` ('browser' or 'screen') to the task `taskId`, or says which task has it. A holder that is no
+   * longer running here has let go.
+   */
+  #claim(taskId, resource) {
+    if (!SHARED.includes(resource)) return { granted: true };
+    const holder = this.#claims.get(resource);
+    const running = [...this.#running.values()].map((entry) => entry.job);
+    const holding = holder && holder !== taskId ? running.find((job) => job.id === holder) : null;
+    if (holding) return { granted: false, busyWith: String(holding.prompt ?? '').split('\n')[0].slice(0, 80) };
+    this.#claims.set(resource, taskId);
+    return { granted: true };
+  }
+
+  /** A task that ended gives back what it held. */
+  #release(taskId) {
+    for (const [resource, holder] of this.#claims) if (holder === taskId) this.#claims.delete(resource);
   }
 
   /** The group a wake names, checked: its id, and a folder name safe for this computer (the id when none is left). */
@@ -566,7 +598,7 @@ export class WorkerLink {
     }
     // Super Agent sends the same task again (resumed or retried) with a higher attempt: run it once more. A copy of
     // a wake already taken, or one for a task still queued or running here, changes nothing.
-    if (attempt <= (known.attempt ?? 0) || known.status === 'queued' || known.status === 'reporting' || this.#active?.job === known) return;
+    if (attempt <= (known.attempt ?? 0) || known.status === 'queued' || known.status === 'reporting' || this.#running.get(known.projectId)?.job === known) return;
     Object.assign(known, { projectId, prompt, status: 'queued', attempt });
     if (room) known.room = room; else delete known.room;
     if (said) known.said = said; else delete known.said;
@@ -614,10 +646,10 @@ export class WorkerLink {
     // Claude Code (asks through Link's permission tool) and Codex under the employee's own authorisation.
     const claude = project.agent === 'claude-code' && Boolean(policy);
     const codex = project.agent === 'codex' && project.approvals !== 'room' && Boolean(mode);
-    if (!this.#launchLive || !key || !(claude || codex) || this.#noLive.has(project.agent)) { this.#closeLive(); return null; }
-    let live = this.#live;
+    if (!this.#launchLive || !key || !(claude || codex) || this.#noLive.has(project.agent)) { this.#closeLive(job.projectId); return null; }
+    let live = this.#lives.get(job.projectId);
     if (live && (live.key !== key || live.mode !== (mode ?? null) || !live.process.alive || live.visible !== visible || live.directory !== project.directory || live.executable !== project.executable)) {
-      this.#closeLive();
+      this.#closeLive(job.projectId);
       live = null;
     }
     if (!live) {
@@ -638,7 +670,8 @@ export class WorkerLink {
         roomDocs?.close();
         return null;
       }
-      live = this.#live = { key, mode: mode ?? null, holder, policy: kept, approvals, approver, roomDocs, process: started, visible, directory: project.directory, executable: project.executable, idle: null };
+      live = { key, mode: mode ?? null, holder, policy: kept, approvals, approver, roomDocs, process: started, visible, directory: project.directory, executable: project.executable, idle: null };
+      this.#lives.set(job.projectId, live);
     }
     clearTimeout(live.idle);
     live.idle = null;
@@ -649,10 +682,11 @@ export class WorkerLink {
     return live;
   }
 
-  #closeLive() {
-    const live = this.#live;
+  /** Lets go of one employee's kept client. */
+  #closeLive(projectId) {
+    const live = this.#lives.get(projectId);
     if (!live) return;
-    this.#live = null;
+    this.#lives.delete(projectId);
     clearTimeout(live.idle);
     live.process.close();
     live.approvals.abort();
@@ -660,12 +694,22 @@ export class WorkerLink {
     live.roomDocs?.close();
   }
 
+  /** Lets go of the kept clients of employees not working now (they hold the employees' browser open); `all`: every one. */
+  #closeIdleLives(all = false) {
+    for (const projectId of [...this.#lives.keys()]) if (all || !this.#running.has(projectId)) this.#closeLive(projectId);
+  }
+
   /** After a turn: the client stays for the next message, for a while. One that failed or was stopped is let go. */
-  #restLive(live, outcome) {
-    if (this.#live !== live) return;
-    if (!outcome?.result || !live.process.alive) { this.#closeLive(); return; }
-    live.idle = setTimeout(() => { if (this.#live === live && !this.#active) this.#closeLive(); }, LIVE_IDLE_MS);
+  #restLive(projectId, live, outcome) {
+    if (this.#lives.get(projectId) !== live) return;
+    if (!outcome?.result || !live.process.alive) { this.#closeLive(projectId); return; }
+    live.idle = setTimeout(() => { if (this.#lives.get(projectId) === live && !this.#running.has(projectId)) this.#closeLive(projectId); }, LIVE_IDLE_MS);
     live.idle.unref?.();
+  }
+
+  /** Whether any employee is working now, `besides` a task that is ending; told to Super Agent. */
+  #busy(besides = null) {
+    return [...this.#running.values()].some((entry) => entry.job !== besides);
   }
 
   /** Who said a task, in which conversation, in what words (the wake's `said`), checked; null from an older server. */
@@ -728,7 +772,7 @@ export class WorkerLink {
    */
   #browserSignIn(event) {
     const url = typeof event.payload?.url === 'string' ? event.payload.url : undefined;
-    if (!this.#active) this.#closeLive(); // it holds the employees' browser, which the window opens
+    if (!this.#busy()) this.#closeIdleLives(true); // they hold the employees' browser, which the window opens
     void Promise.resolve()
       .then(() => this.#openBrowser({ ...(url ? { url } : {}) }))
       .catch(() => 'missing')
@@ -747,7 +791,8 @@ export class WorkerLink {
     job.status = 'cancelled';
     delete job.prompt;
     delete job.outcome;
-    if (this.#active?.job === job) this.#active.process.cancel();
+    const running = this.#running.get(job.projectId);
+    if (running?.job === job) running.process.cancel();
   }
 
   async poll(signal, waitMs = POLL_WAIT_MS) {
@@ -771,7 +816,7 @@ export class WorkerLink {
   async #withSignInWindow(report) {
     const asked = signInWindowAsked(report);
     if (!asked) return report;
-    this.#closeLive();
+    this.#closeIdleLives();
     const result = await Promise.resolve().then(() => this.#openBrowser({ ...asked, again: false })).catch(() => 'missing');
     this.#onBrowserSignIn(result);
     return result === 'opened' ? `${report}\n\n${SIGN_IN_OPENED}` : report;
@@ -785,7 +830,7 @@ export class WorkerLink {
     let url = null;
     try { url = this.#signInRequest(); } catch { /* nothing asked */ }
     if (!url || !wanted) return false;
-    this.#closeLive();
+    this.#closeIdleLives();
     const result = await Promise.resolve().then(() => this.#openBrowser({ url })).catch(() => 'missing');
     this.#onBrowserSignIn(result);
     return result === 'opened';
@@ -816,7 +861,7 @@ export class WorkerLink {
       // Tell the tray first: it opens the CLI's own sign-in and restarts Link, which re-queues this task.
       const agent = this.#projects.get(job.projectId)?.agent;
       if (agent) this.#onAuth(agent);
-      await this.#api('/heartbeat', { busy: false, waitingAuthReason: outcome.authentication }, AbortSignal.timeout(10_000));
+      await this.#api('/heartbeat', { busy: this.#busy(job), waitingAuthReason: outcome.authentication }, AbortSignal.timeout(10_000));
       await this.#update(job, 'progress', outcome.authentication);
     } else await this.#update(job, 'progress', outcome.failure);
     if (job.status !== 'cancelled') {
@@ -830,10 +875,26 @@ export class WorkerLink {
     }
   }
 
-  async runNext(signal) {
-    if (this.#active || signal?.aborted) return;
-    const job = this.#state.jobs.find((item) => item.status === 'queued' || item.status === 'reporting');
-    if (!job) return;
+  /** The next task waiting for an employee who is free now, or null. */
+  #nextJob() {
+    return this.#state.jobs.find((item) => (item.status === 'queued' || item.status === 'reporting') && !this.#running.has(item.projectId)) ?? null;
+  }
+
+  /** Runs the next task of an employee who is free now (see #nextJob); resolves when it has been reported. */
+  async runNext(signal, job = this.#nextJob()) {
+    if (signal?.aborted || !job || this.#running.has(job.projectId)) return;
+    // Held for the whole run, reporting included, so the employee's next task waits for this one.
+    const slot = { job, process: { cancel() {} } };
+    this.#running.set(job.projectId, slot);
+    try {
+      await this.#runJob(job, slot, signal);
+    } finally {
+      if (this.#running.get(job.projectId) === slot) this.#running.delete(job.projectId);
+      this.#release(job.id);
+    }
+  }
+
+  async #runJob(job, slot, signal) {
     if (job.status === 'queued') {
       job.run = { startedAt: Date.now() };
       try {
@@ -868,7 +929,7 @@ export class WorkerLink {
           if (event.session) {
             this.#keepSession(job, project, event.session);
             sessionWrite = this.#save();
-            void sessionWrite.catch(() => this.#active?.process.cancel());
+            void sessionWrite.catch(() => slot.process.cancel());
           }
           if (event.tools) {
             // The latest run's tool list is what this computer offers its employees now.
@@ -913,7 +974,8 @@ export class WorkerLink {
             ? this.#launchWithApprovals(project, prompt, session, notify, (request, signal) => this.#approve(job, request, signal))
             : mode ? this.#launch(project, prompt, session, notify, null, { mode, visible, ...room })
               : this.#launch(project, prompt, session, notify, approver, { visible, ...room });
-        this.#active = { job, process };
+        slot.process = process;
+        if (job.status === 'cancelled') process.cancel(); // stopped while it was starting
         this.#onTask(true);
         void this.#api('/heartbeat', { busy: true, waitingAuthReason: null }, AbortSignal.timeout(10_000)).catch(() => {});
         say('Agent started.');
@@ -926,9 +988,11 @@ export class WorkerLink {
         approvals?.abort();
         approver?.close();
         roomDocs?.close();
-        if (this.#active) this.#onTask(false);
-        this.#active = null;
-        if (live) this.#restLive(live, job.status === 'cancelled' ? null : job.outcome);
+        slot.process = { cancel() {} };
+        this.#release(job.id);
+        // The tray shows work while any employee is working.
+        this.#onTask([...this.#running.values()].some((other) => other !== slot));
+        if (live) this.#restLive(job.projectId, live, job.status === 'cancelled' ? null : job.outcome);
       }
       // The conversation's session is not on this computer any more (its folder changed, its history was cleared):
       // the same task starts once more in a new session instead of failing.
@@ -952,7 +1016,7 @@ export class WorkerLink {
         delete job.outcome;
         await this.#save().catch(() => {});
         void this.flushRunEvents();
-        await this.#api('/heartbeat', { busy: false }, AbortSignal.timeout(10_000));
+        await this.#api('/heartbeat', { busy: this.#busy(job) }, AbortSignal.timeout(10_000));
         return;
       }
       await updates();
@@ -975,7 +1039,7 @@ export class WorkerLink {
       void this.flushRunEvents();
     }
     if (job.status === 'done') {
-      await this.#api('/heartbeat', { busy: false }, AbortSignal.timeout(10_000));
+      await this.#api('/heartbeat', { busy: this.#busy(job) }, AbortSignal.timeout(10_000));
     }
   }
 
@@ -996,12 +1060,29 @@ export class WorkerLink {
       this.#onStatus(status);
     };
     let work;
+    let kick = null;
+    // Each employee works through its own tasks; different employees at the same time. A task that arrives for an
+    // employee who is free starts at once, even while another employee is in the middle of a long one.
     const drain = async () => {
-      while (!signal.aborted && this.#state.jobs.some((job) => job.status === 'queued' || job.status === 'reporting')) {
-        await this.runNext(signal);
+      const runners = new Map();
+      let failure = null;
+      while (!signal.aborted && !failure) {
+        for (let job = this.#nextJob(); job && !signal.aborted; job = this.#nextJob()) {
+          const projectId = job.projectId;
+          const runner = this.runNext(signal, job)
+            .catch((error) => { failure ??= error; })
+            .finally(() => { runners.delete(projectId); });
+          runners.set(projectId, runner);
+        }
+        if (!runners.size) break;
+        await Promise.race([...runners.values(), new Promise((resolve) => { kick = resolve; })]);
+        kick = null;
       }
+      await Promise.allSettled([...runners.values()]);
+      if (failure) throw failure;
     };
     const schedule = () => {
+      kick?.();
       work ??= drain().catch((error) => {
         if (this.#storageFailure) shutdown.abort();
         if (!signal.aborted) {
@@ -1046,8 +1127,8 @@ export class WorkerLink {
       }
     } finally {
       shutdown.abort();
-      this.#active?.process.cancel();
-      this.#closeLive();
+      for (const entry of this.#running.values()) entry.process.cancel();
+      this.#closeIdleLives(true);
       await work;
     }
     if (this.#storageFailure) throw this.#storageFailure;

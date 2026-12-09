@@ -146,6 +146,75 @@ describe('the employees\' window stays', () => {
 const executable = findBrowser();
 
 describe('background browser: a real headless browser', { skip: executable ? false : 'no Chrome or Edge on this machine' }, () => {
+  // YouTube Studio with unsaved edits: leaving shows "Leave site?", and until it is answered the page takes nothing.
+  // The employee hung on every call; now each one says what the dialog is, and the employee answers it.
+  it('says when a "Leave site?" dialog holds the page, and the employee answers it: stay and save, or leave', { timeout: 60_000 }, async (t) => {
+    const server = createServer((req, res) => {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      if (req.url === '/other') return res.end('<title>别处</title><h1>到了别处</h1>');
+      res.end(`<title>频道设置</title><input name="name" placeholder="频道名称"><button id="save">Publish</button><p id="state"></p>
+<script>let dirty = false;
+document.querySelector('input').addEventListener('input', () => { dirty = true; });
+document.getElementById('save').onclick = () => { dirty = false; document.getElementById('state').innerText = '已保存'; };
+addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });</script>`);
+    });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const folder = await mkdtemp(join(tmpdir(), 'superagent-dialog-'));
+    const profile = join(folder, 'profile');
+    let browser = new BackgroundBrowser({ executable, profile });
+    t.after(async () => { await browser.quit().catch(() => {}); server.close(); await rm(folder, { recursive: true, force: true }).catch(() => {}); });
+
+    await browser.open(base + '/');
+    await browser.click({ selector: 'input[name=name]' }); // a person's click: the page may now ask before it is left
+    await browser.type({ selector: 'input[name=name]', value: 'Agent Room' });
+    // Leaving with unsaved changes: told at once, not left hanging.
+    const started = Date.now();
+    await assert.rejects(browser.open(base + '/other'), /Leave site\?[\s\S]*"Leave" or "Cancel"/);
+    assert.ok(Date.now() - started < 15_000);
+    await assert.rejects(browser.type({ selector: 'input[name=name]', value: 'x' }), /Leave site\?/);
+    const held = await browser.read();
+    assert.equal(held.dialog.type, 'beforeunload');
+    assert.deepEqual(held.dialog.buttons, ['Leave', 'Cancel']);
+    await assert.rejects(browser.click({ text: 'Publish' }), /Leave site\?/);
+    // Stay, save, then leave freely.
+    const stayed = await browser.click({ text: 'Cancel' });
+    assert.equal(stayed.title, '频道设置');
+    assert.equal(stayed.answeredDialog.pressed, 'Cancel');
+    const saved = await browser.click({ text: 'Publish' });
+    assert.match(saved.text, /已保存/);
+    assert.equal((await browser.open(base + '/other')).title, '别处');
+    // Or leave without saving, when that is right.
+    await browser.open(base + '/');
+    await browser.click({ selector: 'input[name=name]' });
+    await browser.type({ selector: 'input[name=name]', value: 'draft' });
+    await assert.rejects(browser.open(base + '/other'), /Leave site\?/);
+    const left = await browser.click({ text: 'Leave' });
+    assert.equal(left.title, '别处');
+
+    // A task that ends with the dialog up answers it "Cancel": the next task finds the page as it was, not frozen.
+    await browser.open(base + '/');
+    await browser.click({ selector: 'input[name=name]' });
+    await browser.type({ selector: 'input[name=name]', value: 'kept' });
+    await assert.rejects(browser.open(base + '/other'), /Leave site\?/);
+    await browser.release();
+    browser = new BackgroundBrowser({ executable, profile });
+    const next = await browser.read();
+    assert.equal(next.title, '频道设置');
+    assert.ok(!next.dialog);
+
+    // One left open anyway (Link stopped mid-task): seen as such at once, and "Leave" goes on in a new tab.
+    await assert.rejects(browser.open(base + '/other'), /Leave site\?/);
+    browser.close();
+    browser = new BackgroundBrowser({ executable, profile });
+    const orphan = await browser.read();
+    assert.equal(orphan.dialog.type, 'unknown');
+    await assert.rejects(browser.click({ text: 'Cancel' }), /desktop tools/);
+    const fresh = await browser.click({ text: 'Leave' });
+    assert.equal(fresh.answeredDialog.pressed, 'Leave');
+    assert.equal((await browser.open(base + '/other')).title, '别处');
+  });
+
   it('opens a page, types and submits a form, clicks a link and saves a screenshot without any screen', { timeout: 60_000 }, async (t) => {
     const server = createServer((req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1');

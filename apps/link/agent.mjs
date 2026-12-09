@@ -124,6 +124,8 @@ const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写�
   + '做在网页组件内部、页面文字里看不到的按钮（例如小红书编辑页底部红色的「发布」）列在 widgetControls 里，同样按它的完整文字点（「发布」不会点到「发布笔记」）。'
   + '网页要上传本机文件时（发帖的视频、封面图片、表单附件）用 browser_upload，files 填项目文件夹里的路径（指挥室的文件先用 room_document_download 下载，例如 room-documents/video.mp4）：'
   + '不要去点开系统的文件选择窗口，也不要用 browser_type 往文件框里填路径，那样做不成。上传后读页面，等它显示上传完成再继续。'
+  + '网页弹出浏览器对话框时（例如「Leave site? Changes you made may not be saved」「确定要离开此页吗」、提示框、确定/取消），工具会返回 dialog 并说明内容，这时页面上别的操作都做不了：先自己判断——还有没保存的修改就点「Cancel」留下，先保存（例如点页面的「Publish」「保存」）再继续；确实该离开就点「Leave」。用 browser_click 按按钮文字点。'
+  + '每做完关键一步（保存、发布、上传）用 browser_read 或 browser_screenshot 确认页面显示成功了，再做下一步；拿不准时先截图看清楚。'
   + '做完后不要关闭浏览器：它会停在最后的页面，方便人查看，下一个任务也从这里接着做。只有交办人明确让你关闭时，才调用 browser_close。';
 
 /**
