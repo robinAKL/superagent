@@ -126,6 +126,7 @@ const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写�
   + '不要去点开系统的文件选择窗口，也不要用 browser_type 往文件框里填路径，那样做不成。上传后读页面，等它显示上传完成再继续。'
   + '网页弹出浏览器对话框时（例如「Leave site? Changes you made may not be saved」「确定要离开此页吗」、提示框、确定/取消），工具会返回 dialog 并说明内容，这时页面上别的操作都做不了：先自己判断——还有没保存的修改就点「Cancel」留下，先保存（例如点页面的「Publish」「保存」）再继续；确实该离开就点「Leave」。用 browser_click 按按钮文字点。'
   + '每做完关键一步（保存、发布、上传）用 browser_read 或 browser_screenshot 确认页面显示成功了，再做下一步；拿不准时先截图看清楚。'
+  + '浏览器工具超时、没有返回、或说页面没有响应时，不要干等，也不要让交办人去点：有 superagent_desktop 桌面工具时，员工浏览器就开在这台电脑的屏幕上，用 desktop_windows 找到它（标题里有 Chrome 或 Edge），desktop_screenshot 看清楚卡在什么上（例如「Leave site?」弹窗），自己判断后用 desktop_click 点掉（还有没保存的修改就点 Cancel），再接着用浏览器工具做。'
   + '做完后不要关闭浏览器：它会停在最后的页面，方便人查看，下一个任务也从这里接着做。只有交办人明确让你关闭时，才调用 browser_close。';
 
 /**

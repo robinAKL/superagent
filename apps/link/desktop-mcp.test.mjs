@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { DESKTOP_HINT, codexMcpArgs, desktopServer } from './agent.mjs';
+import { BROWSER_HINT, DESKTOP_HINT, codexMcpArgs, desktopServer } from './agent.mjs';
 import { PERSON_SAID_NOTE } from './browser-mcp.mjs';
 import { Desktop, DesktopHelper, TOOLS, handle, helperLibrary } from './desktop-mcp.mjs';
 
@@ -38,6 +38,8 @@ describe('desktop control: rules', () => {
     assert.match(DESKTOP_HINT, /superagent_desktop/);
     assert.match(DESKTOP_HINT, /Computer Use/);
     assert.match(DESKTOP_HINT, /付款/);
+    // A browser that stops answering is looked at and clicked on the screen by the employee, not left to the person.
+    assert.match(BROWSER_HINT, /浏览器工具超时[\s\S]*desktop_screenshot[\s\S]*desktop_click/);
   });
 
   it('keeps one compiled helper per version of its source', () => {
