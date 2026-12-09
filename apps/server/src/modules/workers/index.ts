@@ -999,6 +999,13 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
       assignment.employeeId === task.employeeId && assignment.projectId === task.projectId,
     );
     const current = roomState.current.listTasks({ userId: 'system', roles: ['owner'], projectScopes: [] }).find((item) => item.id === id);
+    // A task saved before its computer was chosen kept no project (the row was written once and that column never
+    // again), so after a restart the employee's own computer was no longer recognised and its result was refused as
+    // "task_not_found". The project is the one this computer runs that employee in.
+    if (current && current.projectId === null && current.tenantId === worker.tenantId) {
+      const own = (worker.capabilities.roomAssignments ?? []).filter((assignment) => assignment.employeeId === current.employeeId);
+      if (own.length === 1 && own[0]!.projectId) current.projectId = own[0]!.projectId;
+    }
     const currentRun = current !== undefined && runId === roomRunId(id, sendNumber(current));
     // Normally only the computer the task was sent to may answer for it. A re-send clears that record first; when the
     // re-send then reached no computer, the run still working on the employee's own bound computer would have its

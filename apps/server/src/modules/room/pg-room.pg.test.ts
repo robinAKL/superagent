@@ -120,6 +120,23 @@ live('a message Super Agent was still reading survives a restart with who said i
   });
 });
 
+live('a task saved before its computer was chosen keeps the project it is then given', async () => {
+  await withDatabase(async (pool) => {
+    const db = bound(pool);
+    const service = new CommandRoom(employees);
+    // The second task of a split is saved (with the first one's dispatch) before its own computer is chosen.
+    const posted = service.post({ roomId: 'room-1', tenantId: 't', authorUserId: 'user-owner', body: '@销售员工 整理询价草稿', clientMessageId: 'late-1' });
+    expect(posted.task!.projectId).toBeNull();
+    await saveRoomRows(db, service.snapshot(), 't');
+    posted.task!.projectId = 'project-of-its-computer';
+    posted.task!.title = '整理询价草稿（改）';
+    await saveRoomRows(db, service.snapshot(), 't');
+    const owner = { userId: 'user-owner', roles: ['owner' as const], projectScopes: [] };
+    const restored = CommandRoom.restore(employees, await loadRoomRows(db, 't')).listTasks(owner)[0]!;
+    expect(restored).toMatchObject({ projectId: 'project-of-its-computer', title: '整理询价草稿（改）' });
+  });
+});
+
 live('a restarted room reloads the conversation from Postgres and keeps the client-id dedup', async () => {
   await withDatabase(async (pool) => {
     const db = bound(pool);
