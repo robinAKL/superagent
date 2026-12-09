@@ -250,7 +250,12 @@ async function supervisePass(): Promise<number> {
 async function sendAgain(retry: import('./room.js').RetryRequest[]): Promise<number> {
   let said = 0;
   for (const request of retry) {
-    if (roomState.current.retried(request, await dispatchAgain(request))) said++;
+    const task = request.task;
+    if (task.waitingReason === '等待派发') {
+      // Replay the first dispatch key, since the worker event may have committed before its response was lost.
+      const viewer: Viewer = { userId: task.createdByUserId, roles: ['owner'], projectScopes: [] };
+      await dispatchCreated(task, viewer, { ...viewer, tenantId: task.tenantId }, true);
+    } else if (roomState.current.retried(request, await dispatchAgain(request))) said++;
   }
   if (retry.length) await flushRoom();
   return said;
@@ -420,6 +425,7 @@ interface MessageBody {
   body?: string;
   clientMessageId?: string;
   followupTo?: string | null;
+  replyTo?: string;
   /** Ids of room documents this person uploaded and sends with the message (POST /documents first). */
   attachments?: unknown;
 }
@@ -526,6 +532,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   // answer questions about tasks, greetings or the board there. ("重试 T-5" still works: the person asked for it.)
   const oneToOne = room.isDirect(roomId);
   const names = (text: string) => oneToOne || room.namesEmployee(text, roomId);
+  if (room.namedIn(body.body, roomId).length > 1) body.followupTo = null;
   let aboutTask = !body.followupTo && !names(body.body) ? room.answerAboutTask(body.body, viewer, body.roomId) : null;
   // "任务t296啊 你没有完成啊", or "怎么还没好" as a follow-up on a task: a nudge about work already given, never new work.
   // Super Agent answers with the task's state and, when the task is open but not being worked, sends it again.
@@ -592,7 +599,9 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   // It also reads a message that names an employee but may not be all theirs (see namesButMayBeShared): it tells
   // whether to stay out, or to give each employee its own part.
   const shared = !oneToOne && room.namesButMayBeShared(viewer, roomId, body.body);
-  const think = aboutTask === null && !smallTalk && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId) && (!names(body.body) || shared)
+  const routed = !aboutTask && !smallTalk && !body.followupTo && !names(body.body)
+    ? room.routingByContext(body.body, roomId, viewer, typeof body.replyTo === 'string' ? body.replyTo : undefined) : null;
+  const think = !routed && aboutTask === null && !smallTalk && header(req.headers, 'x-model-available') !== 'false' && roomBrain !== null && !body.followupTo && !room.hasClientMessage(body.roomId, body.clientMessageId) && (!names(body.body) || shared)
     // In a one-to-one chat every message is for its employee, as if it @mentioned it.
     && !room.isDirect(body.roomId);
 
@@ -606,29 +615,42 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
     authorUserId: viewer.userId,
     authorRoles: viewer.roles,
     authorProjectScopes: viewer.projectScopes,
-    modelAvailable: header(req.headers, 'x-model-available') === 'false' ? false : undefined,
+    modelAvailable: !routed && header(req.headers, 'x-model-available') === 'false' ? false : undefined,
     body: body.body,
     clientMessageId: body.clientMessageId,
     followupTo: typeof body.followupTo === 'string' && body.followupTo ? body.followupTo : null,
     attachments,
     // Super Agent may take a while (a model call, perhaps a lookup): the message is stored and confirmed now.
     defer: think && continued === undefined,
-    ...(aboutTask ? { understood: { answer: aboutTask } } : {}),
+    ...(aboutTask ? { understood: { answer: aboutTask } } : routed ? { understood: routed } : {}),
     ...(continued !== undefined ? { continued } : {}),
   });
   if (!posted.duplicate && attachments.length) await documentStore().attach(tenantId, attachments.map((file) => file.id), posted.message.id);
-  if (!think || posted.duplicate || continued !== undefined) {
-    for (const task of posted.tasks ?? [posted.task]) await dispatch(task);
-    return {
-      ...posted,
-      task: posted.task && taskForViewer(posted.task, viewer.userId),
-      ...(posted.tasks ? { tasks: posted.tasks.map((task) => taskForViewer(task, viewer.userId)) } : {}),
-    };
-  }
   await flushRoom();
-  void answerWithBrain({ viewer, user: req.user, tenantId, roomId, posted: posted.message, text: body.body })
-    .catch((error: unknown) => console.error(`room deferred answer failed: ${error instanceof Error ? error.message : String(error)}`));
-  return { ...posted, awaiting: true };
+  if (room.isAwaitingAnswer(posted.message.id) && posted.message.authorUserId === viewer.userId) {
+    startMessageAnswer({ viewer, user: req.user, tenantId, roomId, posted: posted.message, text: posted.message.body });
+    return { ...posted, received: true, awaiting: true };
+  }
+  for (const task of posted.tasks ?? [posted.task]) await dispatch(task);
+  return {
+    ...posted,
+    received: true,
+    task: posted.task && taskForViewer(posted.task, viewer.userId),
+    ...(posted.tasks ? { tasks: posted.tasks.map((task) => taskForViewer(task, viewer.userId)) } : {}),
+  };
+}
+
+const answersByRoom = new WeakMap<CommandRoom, Set<string>>();
+function startMessageAnswer(input: Parameters<typeof answerWithBrain>[0]): void {
+  const room = roomState.current;
+  const activeAnswers = answersByRoom.get(room) ?? new Set<string>();
+  answersByRoom.set(room, activeAnswers);
+  const key = input.posted.id;
+  if (activeAnswers.has(key)) return;
+  activeAnswers.add(key);
+  void answerWithBrain(input)
+    .catch((error: unknown) => console.error('room deferred answer failed:', error instanceof Error ? error.message : String(error)))
+    .finally(() => activeAnswers.delete(key));
 }
 
 /**
@@ -657,10 +679,11 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
     return { from, ...(name ? { name } : {}), text: message.body.slice(0, 1500) };
   });
   const named = room.namedIn(text, roomId);
+  const routingOnly = named.length === 0 && room.canManageRoom(roomId, viewer);
+  const divide = named.length === 0 && asksToDistribute(text);
   await (async () => {
     let understood: import('./brain.js').Understood | null = null;
     try {
-      const sources = req.user && roomLookups ? await lookupSources(req.user, roomId) : [];
       // This group's Super Agent: it reads and assigns within the group's own employees.
       const roster = room.roster(viewer, roomId);
       const now = Date.now();
@@ -671,22 +694,29 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
         employee: roster.find((employee) => employee.id === task.employeeId)?.name ?? '',
         ...(task.watch ? { minutesInState: Math.max(0, Math.round((now - new Date(task.watch.since).getTime()) / 60_000)), retries: task.watch.attempts } : {}),
       }));
-      const background = req.user ? await backgroundFor(req.user, roomId, roster, text) : [];
-      const schedules = roomScheduling.list ? await roomScheduling.list(tenantId, roomId).catch(() => []) : [];
+      const [sources, background, schedules] = await Promise.all([
+        !routingOnly && req.user && roomLookups ? routingDeadline(lookupSources(req.user, roomId)).then((value) => value ?? []) : [],
+        req.user ? routingDeadline(backgroundFor(req.user, roomId, roster, text)).then((value) => value ?? []) : [],
+        roomScheduling.list ? routingDeadline(roomScheduling.list(tenantId, roomId).catch(() => [])).then((value) => value ?? []) : [],
+      ]);
       const ask = (body: string) => roomBrain!.understand({
         tenantId, body, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
-        named, schedules,
+        named, schedules, routingOnly, divide,
       });
-      let decision = await ask(text);
+      let decision = await routingDeadline(ask(text));
       // "你拆分下任务，分配给员工": the person asks Super Agent itself to divide the work. Staying out ("pass" with no one
-      // named, "silent") would leave them with no answer and no one working: it is asked once more, plainly.
+      // named, "silent") needs a visible clarification, without spending a second model call.
       const stayedOut = (value: typeof decision) => Boolean(value && ('pass' in value || 'silent' in value));
-      if (!named.length && stayedOut(decision) && asksToDistribute(text)) {
-        decision = await ask(`${text}\n\n（这条是对 Super Agent 说的：请你把工作拆开，分给这个群里的数字员工。用 "assign" 和 "assignments" 回答，每位员工一份，内容取自上面对话里的方案；拆不出来就用 "reply" 说明还缺什么。）`);
-        if (stayedOut(decision)) decision = { answer: '我看到你要把方案拆分给员工，但这次没能拆出来。可以直接 @ 员工说明各自做哪一部分，或者稍后再发一次。' };
+      if (divide && (!decision || stayedOut(decision))) {
+        decision = { answer: '待确认分派：这次没能拆出来。请补充各部分的范围，或直接 @ 员工。' };
+      } else if (routingOnly && decision && 'silent' in decision) {
+        decision = { answer: '已接收。' };
+      } else if (routingOnly && decision && ('ask' in decision || ('answer' in decision && !divide))) {
+        decision = null;
       }
       // "pass" means "for the employees this message names": with no one named it would reach no one.
       if (!named.length && decision && 'pass' in decision) decision = null;
+      if (roomState.current !== room || !room.isAwaitingAnswer(posted.id)) return;
       if (named.length > 1) {
         // Explicit recipients own the message. The model can only propose how to divide it.
         understood = decision && 'team' in decision ? decision : null;
@@ -746,26 +776,51 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
       console.warn(`room brain failed; using fixed rules: ${error instanceof Error ? error.message : String(error)}`);
     }
     // The room in effect now (it may have been reloaded meanwhile) gives the answer, with the same checks as ever.
-    const answered = roomState.current.answerDeferred(posted.id, understood);
+    if (roomState.current !== room) return;
+    const answered = room.answerDeferred(posted.id, understood);
     // Work for several employees is several tasks: each goes to its own employee's computer.
     if (answered) for (const task of answered.tasks ?? [answered.task]) await dispatch(task);
   })();
 }
 
+async function routingDeadline<T>(promise: Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 5_000); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Send a task Super Agent created to the employee's computer, as an @mention would. */
-async function dispatchCreated(task: import('./room.js').RoomTask | null, viewer: Viewer, user: import('@superagent/shared').UserContext | undefined): Promise<void> {
+async function dispatchCreated(task: import('./room.js').RoomTask | null, viewer: Viewer, user: import('@superagent/shared').UserContext | undefined, recover = false): Promise<void> {
   // The computer is the employee's administrator-granted binding, not the author's choice: a member's project scopes
   // do not pick it. (A message that names a project outside them was already refused: outsideProject.) Scoping it
   // here found no computer for any member's message, which then waited for Link's next heartbeat: 30 to 90 seconds
   // before the employee even started.
-  const target = user && task && task.tenantId === user.tenantId && task.createdByUserId === viewer.userId
-    && roomState.current.roster(viewer, task.roomId).some((employee) => employee.id === task.employeeId && employee.status !== 'paused')
-    ? await resolveRoomDispatch(task, null)
-    : undefined;
-  if (task && target) task.projectId = target.projectId;
-  if (task && user && task.createdByUserId === viewer.userId) await briefWithKnowledge(task);
-  await flushRoom();
-  if (task && target) await queueRoomDispatch(task, target);
+  try {
+    const target = user && task && task.tenantId === user.tenantId && task.createdByUserId === viewer.userId
+      && roomState.current.roster(viewer, task.roomId).some((employee) => employee.id === task.employeeId && employee.status !== 'paused')
+      ? await resolveRoomDispatch(task, null)
+      : undefined;
+    if (task && target) task.projectId = target.projectId;
+    if (task && user && !recover && task.createdByUserId === viewer.userId) await briefWithKnowledge(task);
+    await flushRoom();
+    if (task && target) {
+      await queueRoomDispatch(task, target);
+      if (task.waitingReason === '等待派发') {
+        task.status = 'assigned';
+        task.waitingReason = null;
+        await flushRoom();
+      }
+    }
+  } catch (error) {
+    if (!task || (task.status !== 'assigned' && task.status !== 'waiting') || task.approval !== 'none') throw error;
+    task.status = 'waiting';
+    task.waitingReason = '等待派发';
+    await flushRoom();
+    console.warn('Room dispatch postponed:', error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** Messages older than this when the server comes back are not answered any more: the moment has passed. */
@@ -781,7 +836,7 @@ export async function answerAwaiting(now = Date.now()): Promise<number> {
     const room = roomState.current;
     for (const { message, input } of room.awaitingAnswers()) {
       const said = message.at ? Date.parse(message.at) : NaN;
-      if (Number.isFinite(said) && now - said > AWAITING_MAX_MS) { room.dropAwaiting(message.id); continue; }
+      if (Number.isFinite(said) && now - said > AWAITING_MAX_MS) { room.answerDeferred(message.id, null); continue; }
       const viewer: Viewer = { userId: input.authorUserId, roles: input.authorRoles ?? [], projectScopes: input.authorProjectScopes ?? [] };
       const user = { tenantId, userId: input.authorUserId, roles: [...(input.authorRoles ?? [])], projectScopes: [...(input.authorProjectScopes ?? [])] };
       answered += 1;
@@ -806,6 +861,21 @@ export const roomModule: FastifyPluginAsync = async (app) => {
   });
 
   app.post('/messages', async (req, reply) => receiveRoomMessage(req, reply));
+  app.post<{ Params: { id: string }; Body: { roomId?: string; employeeId?: string } }>('/messages/:id/route', async (req, reply) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    const { roomId, employeeId } = req.body ?? {};
+    if (typeof roomId !== 'string' || typeof employeeId !== 'string') return reply.code(400).send({ error: 'missing_fields' });
+    let task;
+    try {
+      task = roomState.current.correctMessageRouting(roomId, req.params.id, employeeId, viewer);
+    } catch (error) {
+      const code = error instanceof Error ? error.message : 'forbidden';
+      return reply.code(code === 'forbidden' ? 403 : 409).send({ error: code });
+    }
+    await flushRoom();
+    await dispatchCreated(task, viewer, req.user);
+    return { task: taskForViewer(task, viewer.userId) };
+  });
 
   registerRoomRoutes(app);
   registerDocumentRoutes(app);

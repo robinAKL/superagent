@@ -1,15 +1,15 @@
 import Fastify from 'fastify';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { setFallbackTenant } from '../../tenancy.js';
 import { readDecision, type RoomBrainInput, type Understood } from '../room/brain.js';
-import { bindRoomBrain, bindRoomStore, createCommandRoom, roomModule, roomState } from '../room/index.js';
-import type { EmployeeRef } from '../room/room.js';
+import { bindRoomBrain, bindRoomStore, createCommandRoom, roomModule, roomState, superviseRoom } from '../room/index.js';
+import { CommandRoom, type EmployeeRef } from '../room/room.js';
 import { registerWorker, resetWorkers, workerLinkModule, workersState } from './index.js';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 setFallbackTenant(tenantId);
 const owner = { userId: 'owner', roles: ['owner' as const], projectScopes: [] };
-const browser: EmployeeRef = { id: 'emp-browser', name: 'developer', ownerUserId: 'user-a', status: 'active' };
+const browser: EmployeeRef = { id: 'emp-browser', name: 'developer', ownerUserId: 'user-a', status: 'active', duty: '网页运营' };
 const maker: EmployeeRef = { id: 'emp-maker', name: '开发编程ClaudeCode', ownerUserId: 'user-b', status: 'active' };
 const SAID = '你看这个最火的这个视频，你把这个视频点开，把文案什么的发下，还有这个视频的风格你也总结下 发群里然后 @开发编程ClaudeCode 你来在继续创作一个 视频 还有封面图';
 
@@ -40,9 +40,9 @@ async function setup(decide: ((input: RoomBrainInput) => Understood | null) | nu
   const read: RoomBrainInput[] = [];
   bindRoomBrain(decide ? { understand: async (input) => { read.push(input); return decide(input); } } : null);
   let n = 0;
-  const say = async (body: string) => {
+  const say = async (body: string, replyTo?: string) => {
     const before = read.length;
-    const sent = (await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body, clientMessageId: `c${++n}` } })).json();
+    const sent = (await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body, replyTo, clientMessageId: `c${++n}` } })).json();
     // Super Agent answers after the message is stored: wait until it has.
     if (sent.awaiting) for (let i = 0; i < 100 && (read.length === before || roomState.current.listTasks(owner).every((task) => task.messageId !== sent.message.id) && !roomState.current.eventsAfter('room-1', 0, owner).some((m) => m.clientMessageId === `reply:${sent.message.id}`)); i += 1) await new Promise((r) => setTimeout(r, 10));
     await new Promise((r) => setTimeout(r, 30));
@@ -139,6 +139,71 @@ it('waits for an offline recipient without delaying the other explicitly mention
   expect(await s.poll(browser)).toHaveLength(1);
 });
 
+it('routes an explicit duty and a reply to its employee without calling the model', async () => {
+  const s = await setup(() => null);
+  const sent = await s.say('请网页运营：核对视频说明');
+  expect(sent.awaiting).toBeUndefined();
+  expect(sent.task.employeeId).toBe(browser.id);
+  const [wake] = await s.poll(browser);
+  const report = await s.update(browser, wake!.payload.roomTaskId, 'report', '已核对视频说明。');
+  expect(report.statusCode).toBe(200);
+  const original = roomState.current.eventsAfter('room-1', 0, owner).at(-1)!;
+  const response = await s.say('目前还有什么问题？', original.id);
+  expect(response.task.employeeId).toBe(browser.id);
+  expect(await s.poll(browser)).toHaveLength(1);
+  expect(await s.poll(maker)).toHaveLength(0);
+  expect(s.read).toHaveLength(0);
+});
+
+it('keeps unknown routing visible and allows correction from the original message', async () => {
+  const s = await setup(() => null);
+  const sent = await s.say('帮我处理一下这项工作');
+  const original = roomState.current.eventsAfter('room-1', 0, owner).find((m) => m.clientMessageId === 'reply:' + sent.message.id);
+  expect(original?.body).toContain('待确认分派');
+  const correct = (employeeId: string) => s.app.inject({
+    method: 'POST', url: '/room/messages/' + sent.message.id + '/route', payload: { roomId: 'room-1', employeeId },
+  });
+  const result = await correct(maker.id);
+  expect(result.statusCode).toBe(200);
+  expect(result.json().task).toMatchObject({ employeeId: maker.id, messageId: sent.message.id });
+  expect((await correct(maker.id)).json().task.id).toBe(result.json().task.id);
+  expect((await correct(browser.id)).statusCode).toBe(409);
+  expect(await s.poll(maker)).toHaveLength(1);
+});
+
+it('tracks an employee reply estimate and reminds once when it expires', async () => {
+  const s = await setup(() => null);
+  let now = Date.now();
+  roomState.current = new CommandRoom([browser, maker], () => new Date(now));
+  const sent = await s.say('@developer 现在怎么样？');
+  const [wake] = await s.poll(browser);
+  await s.update(browser, wake!.payload.roomTaskId, 'progress', '预计 2 分钟内回复');
+  const task = roomState.current.listTasks(owner).find((item) => item.id === sent.task.id)!;
+  expect(task.watch?.replyDueAt).toBe(new Date(now + 120_000).toISOString());
+  now += 121_000;
+  await superviseRoom();
+  await superviseRoom();
+  expect(task.watch?.replyOverdue).toBe(true);
+  expect(roomState.current.eventsAfter('room-1', 0, owner).filter((m) => m.clientMessageId.startsWith('reply-overdue:'))).toHaveLength(1);
+});
+
+it('keeps the original task pending when dispatch fails and replays it once when restored', async () => {
+  const s = await setup(() => null);
+  const append = vi.spyOn(workersState.registry, 'appendEvent').mockRejectedValueOnce(new Error('dispatch unavailable'));
+  try {
+    const sent = await s.say('请网页运营：核对视频说明');
+    expect(sent.task).toMatchObject({ status: 'waiting', waitingReason: '等待派发' });
+    expect(await s.poll(browser)).toHaveLength(0);
+    await superviseRoom();
+    const [wake] = await s.poll(browser);
+    expect(wake?.payload.roomTaskId).toBe(sent.task.id);
+    await superviseRoom();
+    expect(await s.poll(browser)).toHaveLength(0);
+  } finally {
+    append.mockRestore();
+  }
+});
+
 it('one message with work for two employees is split: the second starts by itself when the first is done, with its result', async () => {
   const s = await setup(() => ({ team: [
     { employeeId: 'emp-browser', work: '打开最火的那个视频，把文案和风格总结发到群里', doneWhen: '文案和风格总结发到群里' },
@@ -190,8 +255,8 @@ it('a step that is cancelled blocks what waited for its result, for whoever aske
 
   const before = roomState.current.eventsAfter('room-1', 0, owner).length;
   await s.say('老王，中午午饭一起吃吗');
-  // Stored, and that is all: no reply, no task.
-  expect(roomState.current.eventsAfter('room-1', 0, owner).length).toBe(before + 1);
+  expect(roomState.current.eventsAfter('room-1', 0, owner).length).toBe(before + 2);
+  expect(roomState.current.eventsAfter('room-1', 0, owner).at(-1)?.body).toBe('已接收。');
   expect(roomState.current.listTasks(owner)).toHaveLength(2);
 });
 
