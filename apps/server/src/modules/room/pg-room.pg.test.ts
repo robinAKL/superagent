@@ -47,6 +47,8 @@ CREATE TABLE "${SCHEMA}".room_members (
 );
 ALTER TABLE "${SCHEMA}".room_messages ADD COLUMN attachments jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE "${SCHEMA}".room_messages ADD COLUMN sent_at timestamptz;
+-- migration 0037 (messages Super Agent is still reading, answered after a restart)
+ALTER TABLE "${SCHEMA}".room_messages ADD COLUMN awaiting jsonb;
 CREATE TABLE "${SCHEMA}".rooms (
   tenant_id text NOT NULL,
   id text NOT NULL,
@@ -99,6 +101,24 @@ function bound(pool: pg.Pool) {
     },
   };
 }
+
+live('a message Super Agent was still reading survives a restart with who said it, and is let go once answered', async () => {
+  await withDatabase(async (pool) => {
+    const db = bound(pool);
+    const service = new CommandRoom(employees);
+    const posted = service.post({
+      roomId: 'room-1', tenantId: 't', projectId: 'p1', authorUserId: 'user-owner', authorRoles: ['owner'], authorProjectScopes: ['p1'],
+      body: '帮我整理询价草稿', clientMessageId: 'read-1', defer: true,
+    });
+    await saveRoomRows(db, service.snapshot(), 't');
+    const restored = CommandRoom.restore(employees, await loadRoomRows(db, 't'));
+    expect(restored.awaitingAnswers().map(({ message, input }) => [message.id, input.authorRoles, input.authorProjectScopes, input.projectId]))
+      .toEqual([[posted.message.id, ['owner'], ['p1'], 'p1']]);
+    restored.answerDeferred(posted.message.id, { employeeId: 'emp-sales', work: '整理询价草稿' });
+    await saveRoomRows(db, restored.snapshot(), 't');
+    expect(CommandRoom.restore(employees, await loadRoomRows(db, 't')).awaitingAnswers()).toEqual([]);
+  });
+});
 
 live('a restarted room reloads the conversation from Postgres and keeps the client-id dedup', async () => {
   await withDatabase(async (pool) => {
