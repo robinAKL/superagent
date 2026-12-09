@@ -152,3 +152,33 @@ it('a member\'s message reaches the employee\'s computer at once, not at its nex
     await app.close();
   }
 });
+
+it('a task whose saved row lost its project is still the employee\'s own computer\'s to report after a restart', async () => {
+  resetWorkers();
+  bindRoomStore(null);
+  roomState.current = createCommandRoom([{ id: employeeId, name: 'Analyst', ownerUserId: 'member', status: 'active' }]);
+  const target = await registerWorker(workersState.registry, {
+    tenantId, name: 'Link', kind: 'link', createdBy: 'owner', capabilities: { roomAssignments: [{ projectId, employeeId }] },
+  }, Date.now());
+  const app = Fastify();
+  const member = { userId: 'member', roles: ['employee' as const], projectScopes: [] };
+  app.addHook('preHandler', async (request) => { request.user = { tenantId, ...member }; });
+  await app.register(roomModule, { prefix: '/room' });
+  await app.register(workerLinkModule, { prefix: '/link' });
+  try {
+    const posted = await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body: '@Analyst Review the repository', clientMessageId: 'lost-1' } });
+    const taskId = posted.json().task.id as string;
+    const polled = await app.inject({ method: 'POST', url: '/link/poll', headers: { authorization: 'Bearer ' + target.token }, payload: { waitMs: 0 } });
+    const runId = polled.json().events[0].payload.roomTaskId as string;
+    // The server restarts; the task's row had been written before its computer was chosen, so it comes back without one.
+    const saved = roomState.current.snapshot();
+    saved.tasks.find((task) => task.id === taskId)!.projectId = null;
+    reloadRoom(saved);
+    const report = await app.inject({ method: 'POST', url: `/link/room-tasks/${runId}/report`, headers: { authorization: 'Bearer ' + target.token }, payload: { body: 'Reviewed: two fixes pushed.' } });
+    expect(report.statusCode).toBe(200);
+    const task = roomState.current.listTasks({ userId: 'system', roles: ['owner'], projectScopes: [] }).find((item) => item.id === taskId)!;
+    expect(task).toMatchObject({ projectId, status: 'completed' });
+  } finally {
+    await app.close();
+  }
+});

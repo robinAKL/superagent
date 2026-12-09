@@ -14,7 +14,11 @@ INSERT INTO room_tasks (
   id, tenant_id, room_id, project_id, message_id, assignee_user_id, employee_id, title, status, waiting_reason, context
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
 ON CONFLICT (tenant_id, id) DO UPDATE
-  SET status = EXCLUDED.status,
+  SET project_id = EXCLUDED.project_id,
+      assignee_user_id = EXCLUDED.assignee_user_id,
+      employee_id = EXCLUDED.employee_id,
+      title = EXCLUDED.title,
+      status = EXCLUDED.status,
       waiting_reason = EXCLUDED.waiting_reason,
       context = EXCLUDED.context
 `.trim();
