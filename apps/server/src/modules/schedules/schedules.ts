@@ -18,6 +18,8 @@ export interface Schedule {
   description: string;
   /** What the employee is asked to do each time (the workflow's steps). */
   work: string;
+  /** What must be true for one run to count as done, in one line; said to the employee with every run. */
+  doneWhen?: string;
   rule: ScheduleRule;
   status: ScheduleStatus;
   origin: 'analysis' | 'manual';
@@ -186,7 +188,8 @@ export class ScheduleService {
     if (!manager && !['skip', 'unskip'].includes(action)) throw new ScheduleError('forbidden', '只有管理员可以修改日程。', 403);
     const next: Schedule = { ...row, updatedAt: new Date(this.now()).toISOString(), updatedBy: viewer.userId };
     switch (action) {
-      case 'enable': {
+      case 'enable':
+      case 'resume': {
         const employeeId = input.employeeId === undefined ? row.employeeId : input.employeeId;
         if (typeof employeeId !== 'string' || !employees.some((item) => item.id === employeeId)) throw new ScheduleError('needs_employee', '请先选择由哪位数字员工来做。');
         next.employeeId = employeeId;
@@ -204,6 +207,12 @@ export class ScheduleService {
           if (!rule) throw new ScheduleError('invalid_rule', '时间规则无效。');
           next.rule = rule;
           next.skips = [];
+        }
+        if (typeof input.title === 'string' && input.title.trim()) next.title = input.title.trim().slice(0, 120);
+        if (typeof input.work === 'string' && input.work.trim()) next.work = input.work.trim().slice(0, 4000);
+        if (typeof input.doneWhen === 'string') {
+          const doneWhen = input.doneWhen.trim().slice(0, 300);
+          if (doneWhen) next.doneWhen = doneWhen; else delete next.doneWhen;
         }
         if (input.employeeId !== undefined) {
           if (input.employeeId === null && row.status === 'active') throw new ScheduleError('needs_employee', '启用中的日程必须有数字员工。');
@@ -233,13 +242,15 @@ export class ScheduleService {
     const rule = parseRule(input.rule);
     if (!title || !rule) throw new ScheduleError('invalid_input', '请填写流程名称和时间。');
     if (typeof input.employeeId !== 'string' || !employees.some((item) => item.id === input.employeeId)) throw new ScheduleError('needs_employee', '请选择由哪位数字员工来做。');
+    const doneWhen = typeof input.doneWhen === 'string' ? input.doneWhen.trim().slice(0, 300) : '';
     const at = new Date(this.now()).toISOString();
     const id = randomUUID();
     const row: Schedule = {
       id, tenantId: viewer.tenantId, workflowKey: typeof input.workflowKey === 'string' && input.workflowKey ? input.workflowKey.slice(0, 160) : 'manual:' + id,
       title, description: '', work: work || title, rule, status: 'active', origin: 'manual', employeeId: input.employeeId,
       participants: [], evidence: null, skips: [], createdAt: at, updatedAt: at, updatedBy: viewer.userId,
-      ...(room ? { roomId: room.roomId } : {}),
+      ...(room?.roomId ? { roomId: room.roomId } : {}),
+      ...(doneWhen ? { doneWhen } : {}),
     };
     await this.store.save(row);
     return row;
@@ -271,6 +282,14 @@ export class ScheduleService {
       }
     }
     return done;
+  }
+
+  /** The schedule's most recent runs that became a task, newest first. */
+  async recentRuns(schedule: Schedule, days = 45): Promise<ScheduleRun[]> {
+    const now = this.now();
+    return (await this.store.runs(schedule.tenantId, new Date(now - days * 86_400_000).toISOString(), new Date(now + 60_000).toISOString()))
+      .filter((run) => run.scheduleId === schedule.id && run.taskId)
+      .sort((a, b) => b.at.localeCompare(a.at));
   }
 
   private visible(viewer: Viewer, employees: EmployeeInfo[], row: Schedule) {

@@ -144,3 +144,26 @@ test('room_task_open puts what was asked in conversation on the board, with a ti
   await assert.rejects(runTool('room_task_open', { title: 'x' }, { env, fetcher }), /already finished or cancelled/);
   await assert.rejects(runTool('room_task_open', {}, { env, fetcher }), /title is required/);
 });
+
+test('room_schedule puts repeating work on the platform calendar and says what the platform answered', async () => {
+  const { env } = setup();
+  const calls = [];
+  const fetcher = async (url, init) => {
+    calls.push({ op: url.split('/').pop(), body: JSON.parse(init.body) });
+    const json = (code, data) => ({ ok: code < 300, status: code, json: async () => data });
+    return calls.length === 1 ? json(200, { ok: true, message: '定时任务建好了：「每日 Shorts」每天 14:00' })
+      : calls.length === 2 ? json(200, { ok: false, message: '只有管理员才能安排它的定时任务。' })
+        : json(409, { error: 'no_person' });
+  };
+  assert.ok(TOOLS.some((tool) => tool.name === 'room_schedule'));
+  const made = await runTool('room_schedule', { op: 'create', title: ' 每日 Shorts ', work: '制作并排期一支 Shorts', done_when: '已排期', when: { freq: 'daily', time: '14:00' } }, { env, fetcher });
+  assert.equal(made.ok, true);
+  assert.match(made.message, /定时任务建好了/);
+  assert.deepEqual(calls[0], { op: 'schedule', body: { op: 'create', title: '每日 Shorts', work: '制作并排期一支 Shorts', doneWhen: '已排期', rule: { freq: 'daily', time: '14:00' } } });
+  const refused = await runTool('room_schedule', { op: 'pause', target: '每日 Shorts' }, { env, fetcher });
+  assert.equal(refused.ok, false);
+  assert.match(refused.note, /not done/);
+  assert.deepEqual(calls[1].body, { op: 'pause', target: '每日 Shorts' });
+  await assert.rejects(runTool('room_schedule', { op: 'list' }, { env, fetcher }), /started by the calendar/);
+  await assert.rejects(runTool('room_schedule', { op: 'create', title: 'x' }, { env, fetcher }), /create needs title, work and when/);
+});

@@ -7,6 +7,7 @@ import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, stopRoomRun,
 import { linkIdleSince, linkMayBeOnline, linkOnline } from '../workers/presence.js';
 import { knowledgeHooks } from '../knowledge/domain.js';
 import type { PlatformSource, RoomBrain, RoomBrainInput } from './brain.js';
+import { roomScheduling } from './scheduling.js';
 import { isGreeting, smallTalkReply, asksBoard, asksRetry, asksRetryLast, askedTaskNumber, complainsNotDone } from './intent.js';
 import {
   bindDocumentStore, attachmentHeader, documentBytes, documentStore, DocumentError, findDocument, readPage, saveDocument, MAX_DOCUMENT_BYTES,
@@ -601,9 +602,10 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
         ...(task.watch ? { minutesInState: Math.max(0, Math.round((now - new Date(task.watch.since).getTime()) / 60_000)), retries: task.watch.attempts } : {}),
       }));
       const background = req.user ? await backgroundFor(req.user, roomId, roster, text) : [];
+      const schedules = roomScheduling.list ? await roomScheduling.list(tenantId, roomId).catch(() => []) : [];
       const decision = await roomBrain!.understand({
         tenantId, body: text, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
-        named,
+        named, schedules,
       });
       if (named.length > 1) {
         // Explicit recipients own the message. The model can only propose how to divide it.
@@ -627,6 +629,11 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
           console.warn(`room lookup failed (${typeof code === 'string' ? code : 'error'}): ${reason}`);
           understood = { answer: `我去 ${source?.name ?? 'MCP'} 查了，但这次没有拿到结果（${reason.slice(0, 120)}）。可以再问一次，或到「企业知识 → 知识来源」检查连接。` };
         }
+      } else if (decision && 'schedule' in decision) {
+        // Repeating work goes on the calendar, which starts it at each time. In a one-to-one chat Super Agent does
+        // not speak: the words go to the employee as they are, and it sets the schedule up with its own tool.
+        understood = room.isDirect(roomId) || !roomScheduling.handle ? null
+          : { answer: (await roomScheduling.handle({ tenantId, roomId, person: { userId: viewer.userId, roles: viewer.roles }, ask: decision.schedule })).text };
       } else if (decision && 'follow' in decision) {
         // The message adds to a task on the board: that task takes the note and is sent again; no new task.
         const open = roomState.current.taskByNumber(viewer, roomId, decision.follow.task);

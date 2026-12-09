@@ -489,7 +489,7 @@ export class WorkerLink {
     const expected = Buffer.from('Bearer ' + secret);
     const server = createServer(async (req, res) => {
       const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open|person-said|claim)$/.exec(req.url ?? '')?.[1];
+      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open|schedule|person-said|claim)$/.exec(req.url ?? '')?.[1];
       const given = Buffer.from(String(req.headers.authorization ?? ''));
       if (req.method !== 'POST' || !op) return reply(404, {});
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, {});
@@ -522,6 +522,11 @@ export class WorkerLink {
         // task-open: the employee puts what it was asked in conversation on the board as a task.
         ...(typeof body?.title === 'string' ? { title: body.title.slice(0, 200) } : {}),
         ...(typeof body?.doneWhen === 'string' ? { doneWhen: body.doneWhen.slice(0, 300) } : {}),
+        // schedule: repeating work the person asked for goes on the platform calendar.
+        ...(typeof body?.op === 'string' ? { op: body.op.slice(0, 20) } : {}),
+        ...(typeof body?.work === 'string' ? { work: body.work.slice(0, 4000) } : {}),
+        ...(typeof body?.target === 'string' ? { target: body.target.slice(0, 200) } : {}),
+        ...(body?.rule && typeof body.rule === 'object' && !Array.isArray(body.rule) ? { rule: body.rule } : {}),
         roomTaskId: job.id,
       };
       try {

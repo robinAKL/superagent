@@ -7,6 +7,7 @@
  */
 import type { LlmGateway } from '../setup/llm-gateway.js';
 import type { EmployeeRef } from './room.js';
+import { readScheduleAsk, type RoomScheduleLine, type ScheduleAsk } from './scheduling.js';
 
 /**
  * Work for one employee. `doneWhen` is the one line that says when it is finished. `chat` marks a question passed
@@ -29,7 +30,9 @@ export type Understood = Assignment | { team: Assignment[] } | { answer: string 
  * Super Agent wants live data from one of the platform's own sources before it answers (`ask`), or the message adds
  * to a task already on the board, which is then sent again with the note instead of a new task being made (`follow`).
  */
-export type Decision = Understood | { ask: { sourceId: string; question: string } } | { follow: { task: number; note: string } };
+export type Decision = Understood | { ask: { sourceId: string; question: string } } | { follow: { task: number; note: string } }
+  /** Work that repeats on the calendar: made, changed, paused, removed or run once by the calendar, not by a task. */
+  | { schedule: ScheduleAsk };
 
 /** A source the platform itself is connected to for this person (not a tool on an employee's computer). */
 export interface PlatformSource { id: string; name: string; endpoint: string }
@@ -69,6 +72,8 @@ export interface RoomBrainInput {
   sources?: PlatformSource[];
   /** The room's tasks this person can see, by number: what Super Agent answers "T-5是什么任务" from. */
   tasks?: { code: string; title: string; status: string; employee: string; minutesInState?: number; retries?: number }[];
+  /** The scheduled (repeating) work that runs in this group. */
+  schedules?: RoomScheduleLine[];
   /** Recent conversation, oldest first. `name` is the employee that spoke, when one did. */
   history: { from: 'user' | 'super-agent' | 'employee'; name?: string; text: string }[];
   /** The employees the message @names, by name: the person addressed (part of) it to them. */
@@ -133,7 +138,24 @@ const SYSTEM = [
   '  Also when the task is finished but the person says it is not done to their liking or wants the rest of it done',
   '  ("还有封面和文案呢，也填好", "没发出去啊，继续"): its employee then goes on from where it stopped. Never answer',
   '  such a message by reading the old report back.',
+  '{"action":"schedule","op":"create","title":"...","employeeId":"...","work":"...","doneWhen":"...",',
+  '  "rule":{"freq":"daily","time":"14:00"}} when the person asks for work that REPEATS at set times ("每天下午 2 点…",',
+  '  "每周一早上 9 点…", "每月 1 号…", "以后每天自动…", "定时…"), or says yes to your offer to set that up. The platform',
+  '  calendar then starts it at each time by itself as a new task for that employee; nobody has to be at a computer to',
+  '  trigger it. "title" is a short name; "work" is what the employee does EACH time, written so it can be read alone,',
+  '  with every detail from the conversation; "doneWhen" says what one run must produce. "rule": "freq" is daily, weekly',
+  '  (with "weekdays":[1-7], 1 = Monday), monthly (with "monthDay", -1 = last day) or yearly (with "month" and',
+  '  "monthDay"); "time" is 24-hour HH:MM; weekdays-only is {"freq":"daily","weekdays":[1,2,3,4,5]}. Add "timezone" (an',
+  '  IANA name) only when the person names another place; otherwise leave it out.',
+  '  For a schedule listed in "schedules" use "op": "update" (a new "rule", "work" or "employeeId"), "pause", "resume",',
+  '  "remove", or "run" (start one run now), with "target" set to the title of that schedule. "op":"list" says what is',
+  '  scheduled. Never make a second schedule for work that is already in "schedules": update it.',
   'Choosing between them:',
+  '- Repeating work is "schedule", never "assign": a task is done once. When the person wants it both now and from now',
+  '  on ("现在做一次，以后每天 2 点自动做"), "schedule" it; they can say "现在先跑一次" afterwards. When the time or the',
+  '  cadence is missing ("以后自动发"), reply and ask for it in one short question. Never say that work cannot be',
+  '  scheduled or started automatically, and never tell the person to set a timer on a computer.',
+  '- In a one-to-one chat (group.kind says so) never use "schedule": the employee sets it up itself.',
   '- "assign" needs an explicit request for work: an instruction ("做/写/改/查/发/整理/部署…", "帮我…", "让 X 去…", "安排',
   '  一下"), or a yes to your own "要我交给 @X 吗". A wish, an idea, a problem described, a "我们是不是应该…", a "我在想…",',
   '  a question, or a remark about a result is NOT a request for work: reply and discuss.',
@@ -279,6 +301,13 @@ function readValue(value: Record<string, unknown>, roster: EmployeeRef[], source
     if (!code) return null;
     return { follow: { task: Number(code[1]), note: typeof value.note === 'string' ? value.note.trim().slice(0, 1000) : '' } };
   }
+  if (value.action === 'schedule') {
+    const ask = readScheduleAsk({ ...value, op: value.op ?? 'create' });
+    if (!ask) return null;
+    const who = findEmployee(ask.employeeId, roster);
+    const { employeeId: _named, ...rest } = ask;
+    return { schedule: { ...rest, ...(who ? { employeeId: who.id } : {}) } };
+  }
   if (value.action === 'pass') return { pass: true };
   if (value.action === 'silent' || value.action === 'ignore' || value.action === 'none') return { silent: true };
   if (value.action === 'hand' || value.action === 'forward') {
@@ -390,6 +419,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
             employees,
             platformSources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })),
             tasks: (input.tasks ?? []).slice(-40),
+            schedules: (input.schedules ?? []).slice(0, 30),
             background: (input.background ?? []).slice(0, 6),
             conversation: input.history.slice(-12),
             named: input.named ?? [],

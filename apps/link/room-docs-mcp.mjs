@@ -100,6 +100,32 @@ export const TOOLS = [
     },
   },
   {
+    name: 'room_schedule',
+    description: 'Put repeating work on the platform calendar, for yourself, in the room of the current task. Use it whenever the person asks you to do something regularly or automatically at set times ("每天下午 2 点发一条", "每周一汇总", "以后自动做"). At each time the platform starts the work by itself as a new task sent to you, with the result of the previous run; you do not need a timer, a cron job or an automation on this computer, and you must not say that you cannot schedule work. op "create" needs title, work and when; "update", "pause", "resume", "remove" and "run" (one run now) act on a schedule of yours named by target; "list" shows your schedules here. The returned message says what happened: tell the person exactly that.',
+    inputSchema: {
+      type: 'object', required: ['op'],
+      properties: {
+        op: { type: 'string', enum: ['create', 'list', 'update', 'pause', 'resume', 'remove', 'run'] },
+        title: { type: 'string', description: 'A short name for the schedule, in the language the person used (create), or its new name (update).' },
+        work: { type: 'string', description: 'What you are to do EACH time, written so it can be read alone later: every detail the person gave (accounts, channels, formats, limits).' },
+        done_when: { type: 'string', description: 'One line: what one run must produce to count as done.' },
+        when: {
+          type: 'object', required: ['freq', 'time'],
+          description: 'When it runs. Examples: {"freq":"daily","time":"14:00"}; weekdays only {"freq":"daily","time":"09:00","weekdays":[1,2,3,4,5]}; {"freq":"weekly","time":"09:00","weekdays":[1]}; {"freq":"monthly","time":"10:00","monthDay":1}.',
+          properties: {
+            freq: { type: 'string', enum: ['daily', 'weekly', 'monthly', 'yearly'] },
+            time: { type: 'string', description: '24-hour HH:MM, in the time zone below.' },
+            weekdays: { type: 'array', items: { type: 'number' }, description: '1 = Monday … 7 = Sunday. Required for weekly.' },
+            monthDay: { type: 'number', description: 'Day of the month, -1 for the last day. Required for monthly and yearly.' },
+            month: { type: 'number', description: '1-12. Required for yearly.' },
+            timezone: { type: 'string', description: 'IANA time zone, for example Pacific/Auckland (the default). Give it only when the person named another place.' },
+          },
+        },
+        target: { type: 'string', description: 'The title of the existing schedule that update, pause, resume, remove or run is about.' },
+      },
+    },
+  },
+  {
     name: 'room_document_upload',
     description: 'Upload a file from the project folder to the command room: it appears in the room conversation as your message, where the people and other employees can open and download it (for example the deliverable of this task). At most 20 MB.',
     inputSchema: {
@@ -173,7 +199,7 @@ async function call(op, body, env, fetcher) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.', secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.', too_many_requests: 'You already have many open credential requests. Wait for them first.', bad_label: 'label is required (at most 80 characters).', missing_title: 'title is required.', task_closed: 'This work is already finished or cancelled: nothing to open.' }[data?.error];
+    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.', secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.', too_many_requests: 'You already have many open credential requests. Wait for them first.', bad_label: 'label is required (at most 80 characters).', missing_title: 'title is required.', bad_schedule: 'The schedule request could not be read: give op, and for create also title, work and when.', no_person: 'This work was started by the calendar or by Super Agent, not asked by a person: a schedule can only be set up when a person asks for it.', task_closed: 'This work is already finished or cancelled: nothing to open.' }[data?.error];
     throw new Error(reason ?? `Room documents request failed (HTTP ${response.status}).`);
   }
   return data;
@@ -248,6 +274,16 @@ export async function runTool(name, args = {}, { env = process.env, fetcher = fe
     const doneWhen = [args.done_when, args.doneWhen].find((item) => typeof item === 'string' && item.trim());
     const { task } = await call('task-open', { title: args.title.trim().slice(0, 200), ...(doneWhen ? { doneWhen: doneWhen.trim().slice(0, 300) } : {}) }, env, fetcher);
     return { ...task, note: 'It is on the task board now. Do the work, then report the result against the done-when.' };
+  }
+  if (name === 'room_schedule') {
+    if (typeof args.op !== 'string') throw new Error('op is required.');
+    const text = (item, max) => (typeof item === 'string' && item.trim() ? item.trim().slice(0, max) : undefined);
+    const when = args.when && typeof args.when === 'object' && !Array.isArray(args.when) ? args.when : undefined;
+    if (args.op === 'create' && (!text(args.title, 120) || !text(args.work, 4000) || !when)) throw new Error('create needs title, work and when.');
+    const body = { op: args.op, title: text(args.title, 120), work: text(args.work, 4000), doneWhen: text(args.done_when ?? args.doneWhen, 300), rule: when, target: text(args.target, 200) };
+    for (const key of Object.keys(body)) if (body[key] === undefined) delete body[key];
+    const { ok, message } = await call('schedule', body, env, fetcher);
+    return { ok: Boolean(ok), message, note: ok ? 'Tell the person this, in their language. Do not set up any timer on this computer as well.' : 'It was not done. Tell the person why, as the message says.' };
   }
   if (name === 'room_document_upload') {
     const path = insideFolder(folder, args.path, { mustExist: true });
