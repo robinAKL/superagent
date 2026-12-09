@@ -197,6 +197,25 @@ function roomContext(roomId: string): import('./brain.js').RoomContext | undefin
 }
 
 /**
+ * Scheduled work for a whole group, when its time comes: Super Agent divides this run among the group's employees,
+ * as it does with a person's request that splits into pieces. Null when it could not (no model, or no assignment).
+ */
+export async function planGroupWork(tenantId: string, roomId: string, job: { title: string; work: string; doneWhen?: string; last?: string }): Promise<import('./brain.js').Assignment | { team: import('./brain.js').Assignment[] } | null> {
+  if (!roomBrain) return null;
+  const roster = roomState.current.roster({ userId: 'super-agent', roles: ['owner'], projectScopes: [] }, roomId).filter((employee) => employee.status !== 'paused');
+  const body = [
+    `日历到点了：定时工作「${job.title}」现在要做一次。把这一次分给群里合适的数字员工（"assign"）：每人只拿自己的那部分，写清楚各自要做什么；有先后的用 "after" 接力；一位就能做完时只交给那一位。不要回复、提问，也不要再建定时任务。`,
+    `要做的事：\n${job.work}`,
+    job.doneWhen ? `完成标准：${job.doneWhen}` : '',
+    job.last ? `上一次的结果（这次接着做，不要重复）：\n${job.last}` : '',
+  ].filter(Boolean).join('\n\n');
+  const decision = await roomBrain.understand({ tenantId, body, room: roomContext(roomId), roster, tasks: [], history: [], named: [] }).catch(() => null);
+  if (!decision) return null;
+  if ('team' in decision) return decision;
+  return 'work' in decision && !decision.chat && decision.work.trim() ? decision : null;
+}
+
+/**
  * The platform sources Super Agent may look things up in for this person in this group: their own, and the ones
  * other people in the group shared with it. A shared source is read through its owner's connection, read-only; its
  * id is kept apart from the person's own so the answer goes back through the right connection.

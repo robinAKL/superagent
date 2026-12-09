@@ -178,3 +178,68 @@ it('an employee asked in conversation for repeating work schedules it for itself
   // And it does not see or change the first employee's schedule.
   expect((await link(dev, 'room-documents/schedule', { roomTaskId: other.payload.roomTaskId, op: 'list' })).json().message).toBe('这里还没有定时任务。');
 });
+
+it('a schedule for the whole group: at its time Super Agent divides the run, the later piece follows the earlier, and the next run carries what each did', async () => {
+  const WHOLE = { ...DAILY, employeeId: 'group', work: 'operations 找选题并写脚本，developer 按脚本做视频并排期' };
+  const pieces = { action: 'assign', assignments: [
+    { employeeId: 'emp-ops', task: '找选题并写脚本', doneWhen: '脚本发到群里' },
+    { employeeId: 'emp-dev', task: '按脚本做视频并排期', after: 'emp-ops' },
+  ] };
+  expect(readDecision(JSON.stringify(WHOLE), [ops, dev])).toEqual({ schedule: { op: 'create', title: '每日 Shorts', work: WHOLE.work, doneWhen: DAILY.doneWhen, rule: { freq: 'daily', time: '14:00' }, group: true } });
+  let planned: Decision | null = readDecision(JSON.stringify(pieces), [ops, dev]);
+  const plans: string[] = [];
+  const { say, poll, link, messages } = await setup((input) => {
+    if (!input.body.startsWith('日历到点了')) return readDecision(JSON.stringify(WHOLE), [ops, dev]);
+    plans.push(input.body);
+    return planned;
+  });
+
+  // Whoever only answers for one employee cannot set the whole group to work.
+  user = { userId: 'user-a', roles: ['employee'], projectScopes: [] };
+  expect(await say('以后每天下午 2 点，群里一起做一支 Shorts')).toContain('只有管理员或这个群的创建者');
+  user = owner;
+  expect(await say('以后每天下午 2 点，群里一起做一支 Shorts')).toContain('交给 整个群（到点由我分工）');
+  expect(await schedulesState.current.listFor(tenantId)).toMatchObject([{ group: true, employeeId: null, status: 'active' }]);
+
+  now = Date.parse('2026-12-09T14:00:30+13:00');
+  expect(await schedulesState.current.due(startScheduledRun)).toMatchObject([{ status: 'started' }]);
+  expect(plans).toHaveLength(1);
+  expect(plans[0]).toContain('operations 找选题并写脚本');
+  expect(messages().some((m) => m.body === '按日历启动「每日 Shorts」（每天 14:00），由群里的数字员工分工完成。')).toBe(true);
+  expect(roomState.current.listTasks(owner)).toHaveLength(2);
+  const first = (await poll(ops))[0]!;
+  expect(first.payload.prompt).toContain('找选题并写脚本');
+  // The second piece waits for the first.
+  expect(await poll(dev)).toHaveLength(0);
+
+  // While any piece of the run is open, the next time does not start another.
+  now = Date.parse('2026-12-10T14:00:30+13:00');
+  expect(await schedulesState.current.due(startScheduledRun)).toMatchObject([{ status: 'skipped' }]);
+  expect(plans).toHaveLength(1);
+
+  await link(ops, `room-tasks/${encodeURIComponent(first.payload.roomTaskId)}/report`, { body: '脚本：三步讲清 Agent Room 的分工。' });
+  const second = (await poll(dev))[0]!;
+  expect(second.payload.prompt).toContain('按脚本做视频并排期');
+  expect(second.payload.prompt).toContain('三步讲清 Agent Room 的分工');
+  await link(dev, `room-tasks/${encodeURIComponent(second.payload.roomTaskId)}/report`, { body: '视频已排期到 12 月 11 日 14:00。' });
+
+  now = Date.parse('2026-12-11T14:00:30+13:00');
+  expect(await schedulesState.current.due(startScheduledRun)).toMatchObject([{ status: 'started' }]);
+  expect(plans).toHaveLength(2);
+  expect(plans[1]).toContain('上一次的结果');
+  expect(plans[1]).toContain('@operations：脚本：三步讲清 Agent Room 的分工。');
+  expect(plans[1]).toContain('@developer：视频已排期到 12 月 11 日 14:00。');
+  expect(roomState.current.listTasks(owner)).toHaveLength(4);
+  const again = (await poll(ops)).at(-1)!;
+  expect(again.payload.prompt).toContain('上一次（2026-12-09 14:00）的结果如下');
+  await link(ops, `room-tasks/${encodeURIComponent(again.payload.roomTaskId)}/report`, { body: '脚本二。' });
+  const last = (await poll(dev)).at(-1)!;
+  await link(dev, `room-tasks/${encodeURIComponent(last.payload.roomTaskId)}/report`, { body: '视频二已排期。' });
+
+  // Super Agent could not divide it this time: no task, and the group is told.
+  planned = { answer: '我不确定怎么分。' };
+  now = Date.parse('2026-12-12T14:00:30+13:00');
+  expect(await schedulesState.current.due(startScheduledRun)).toMatchObject([{ status: 'no_employee', taskId: null }]);
+  expect(roomState.current.listTasks(owner)).toHaveLength(4);
+  expect(messages().at(-1)!.body).toContain('「每日 Shorts」到点了，但这次没能把它分给群里的数字员工。');
+});

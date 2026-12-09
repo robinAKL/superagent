@@ -17,6 +17,8 @@ export interface ScheduleAsk {
   /** { freq, time, weekdays, monthDay, month, timezone }, as schedules/rule.ts reads it. */
   rule?: unknown;
   employeeId?: string;
+  /** The work is for the whole group: Super Agent divides it among the group's employees at each time. */
+  group?: boolean;
   /** Which existing schedule is meant: its name (or id). */
   target?: string;
 }
@@ -38,6 +40,8 @@ export const roomScheduling: {
   list: ((tenantId: string, roomId: string) => Promise<RoomScheduleLine[]>) | null;
 } = { handle: null, list: null };
 
+const WHOLE_GROUP_WORDS = new Set(['group', 'all', 'everyone', 'team', '整个群', '全群', '所有人', '大家', '全员']);
+
 /** A schedule request from untrusted input (the model, an employee's tool call), or null when it names no operation. */
 export function readScheduleAsk(value: Record<string, unknown>): ScheduleAsk | null {
   const op = typeof value.op === 'string' && (SCHEDULE_OPS as readonly string[]).includes(value.op) ? value.op as ScheduleOp : null;
@@ -50,11 +54,13 @@ export function readScheduleAsk(value: Record<string, unknown>): ScheduleAsk | n
   const title = text(value.title, 120);
   const work = text(value.work ?? value.task, 4000);
   const doneWhen = text(value.doneWhen ?? value.done_when, 300);
-  const employeeId = text(value.employeeId ?? value.employee, 200);
+  const named = text(value.employeeId ?? value.employee, 200);
+  const group = value.group === true || (named !== undefined && WHOLE_GROUP_WORDS.has(named.toLowerCase().replace(/^@/, '')));
+  const employeeId = group ? undefined : named;
   const target = text(value.target ?? value.schedule, 200);
   return {
     op,
     ...(title ? { title } : {}), ...(work ? { work } : {}), ...(doneWhen ? { doneWhen } : {}),
-    ...(rule && typeof rule === 'object' ? { rule } : {}), ...(employeeId ? { employeeId } : {}), ...(target ? { target } : {}),
+    ...(rule && typeof rule === 'object' ? { rule } : {}), ...(employeeId ? { employeeId } : {}), ...(group ? { group: true } : {}), ...(target ? { target } : {}),
   };
 }

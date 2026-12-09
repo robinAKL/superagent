@@ -23,8 +23,13 @@ export interface Schedule {
   rule: ScheduleRule;
   status: ScheduleStatus;
   origin: 'analysis' | 'manual';
-  /** The digital employee who carries it out; null until someone is assigned. */
+  /** The digital employee who carries it out; null until someone is assigned, and for a schedule of the whole group. */
   employeeId: string | null;
+  /**
+   * The whole group carries it out: at each time Super Agent divides the work among the group's digital employees,
+   * as it does with what a person asks. No one employee is named.
+   */
+  group?: boolean;
   /** Other employees with a step in the workflow. */
   participants: string[];
   evidence: ScheduleEvidence | null;
@@ -102,6 +107,9 @@ export class ScheduleError extends Error {
 /** A run is started late only within this window (a restart, a slow tick); older ones are not run at all. */
 export const CATCH_UP_MS = 30 * 60_000;
 
+/** What "employeeId" says when the work is for the whole group. */
+export const WHOLE_GROUP = 'group';
+
 export const isManager = (viewer: Viewer) => viewer.roles.includes('owner') || viewer.roles.includes('admin');
 
 export class ScheduleService {
@@ -163,7 +171,7 @@ export class ScheduleService {
       ruleText: describeRule(row.rule, 'zh'), ruleTextEn: describeRule(row.rule, 'en'), status: row.status, origin: row.origin,
       employeeId: row.employeeId, employeeName: name(row.employeeId),
       participants: row.participants.map((id) => ({ id, name: name(id) })).filter((item) => item.name),
-      evidence: row.evidence, skips: row.skips, roomId: row.roomId ?? null,
+      evidence: row.evidence, skips: row.skips, roomId: row.roomId ?? null, group: row.group === true,
     };
   }
 
@@ -190,9 +198,11 @@ export class ScheduleService {
     switch (action) {
       case 'enable':
       case 'resume': {
-        const employeeId = input.employeeId === undefined ? row.employeeId : input.employeeId;
+        const employeeId = input.employeeId === undefined ? (row.group ? WHOLE_GROUP : row.employeeId) : input.employeeId;
+        if (employeeId === WHOLE_GROUP) { next.employeeId = null; next.group = true; next.status = 'active'; break; }
         if (typeof employeeId !== 'string' || !employees.some((item) => item.id === employeeId)) throw new ScheduleError('needs_employee', '请先选择由哪位数字员工来做。');
         next.employeeId = employeeId;
+        delete next.group;
         next.status = 'active';
         break;
       }
@@ -214,7 +224,11 @@ export class ScheduleService {
           const doneWhen = input.doneWhen.trim().slice(0, 300);
           if (doneWhen) next.doneWhen = doneWhen; else delete next.doneWhen;
         }
-        if (input.employeeId !== undefined) {
+        if (input.employeeId === WHOLE_GROUP) {
+          next.employeeId = null;
+          next.group = true;
+        } else if (input.employeeId !== undefined) {
+          delete next.group;
           if (input.employeeId === null && row.status === 'active') throw new ScheduleError('needs_employee', '启用中的日程必须有数字员工。');
           if (input.employeeId !== null && (typeof input.employeeId !== 'string' || !employees.some((item) => item.id === input.employeeId))) throw new ScheduleError('needs_employee', '请选择一位数字员工。');
           next.employeeId = input.employeeId as string | null;
@@ -241,16 +255,18 @@ export class ScheduleService {
     const work = typeof input.work === 'string' ? input.work.trim().slice(0, 4000) : '';
     const rule = parseRule(input.rule);
     if (!title || !rule) throw new ScheduleError('invalid_input', '请填写流程名称和时间。');
-    if (typeof input.employeeId !== 'string' || !employees.some((item) => item.id === input.employeeId)) throw new ScheduleError('needs_employee', '请选择由哪位数字员工来做。');
+    const group = input.employeeId === WHOLE_GROUP;
+    if (!group && (typeof input.employeeId !== 'string' || !employees.some((item) => item.id === input.employeeId))) throw new ScheduleError('needs_employee', '请选择由哪位数字员工来做。');
     const doneWhen = typeof input.doneWhen === 'string' ? input.doneWhen.trim().slice(0, 300) : '';
     const at = new Date(this.now()).toISOString();
     const id = randomUUID();
     const row: Schedule = {
       id, tenantId: viewer.tenantId, workflowKey: typeof input.workflowKey === 'string' && input.workflowKey ? input.workflowKey.slice(0, 160) : 'manual:' + id,
-      title, description: '', work: work || title, rule, status: 'active', origin: 'manual', employeeId: input.employeeId,
+      title, description: '', work: work || title, rule, status: 'active', origin: 'manual', employeeId: group ? null : input.employeeId as string,
       participants: [], evidence: null, skips: [], createdAt: at, updatedAt: at, updatedBy: viewer.userId,
       ...(room?.roomId ? { roomId: room.roomId } : {}),
       ...(doneWhen ? { doneWhen } : {}),
+      ...(group ? { group: true } : {}),
     };
     await this.store.save(row);
     return row;
