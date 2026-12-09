@@ -145,6 +145,34 @@ test('room_task_open puts what was asked in conversation on the board, with a ti
   await assert.rejects(runTool('room_task_open', {}, { env, fetcher }), /title is required/);
 });
 
+test('the shared board: read it, claim a thing, update progress, register an outside action, start a discussion', async () => {
+  const { env } = setup();
+  const calls = [];
+  const fetcher = async (url, init) => {
+    const op = url.split('/').pop();
+    const body = JSON.parse(init.body);
+    calls.push({ op, body });
+    if (op === 'board') return body.task === 'T-9' ? Response.json({ error: 'task_not_found' }, { status: 404 }) : Response.json({ tasks: [{ code: 'T-1' }] });
+    if (op === 'board-claim') return Response.json(body.object === 'a.ts' ? { granted: true, object: 'a.ts' } : { granted: false, object: body.object, heldBy: { code: 'T-1' } });
+    if (op === 'external') return body.text === '已发过' ? Response.json({ error: 'already_done' }, { status: 409 }) : Response.json({ external: { what: body.text, state: body.state } });
+    return Response.json({ topic: { id: 'topic_1' } });
+  };
+  const run = (name, args) => runTool(name, args, { env, fetcher });
+  for (const name of ['room_board', 'room_claim', 'room_progress', 'room_external', 'room_topic_start', 'room_topics']) assert.ok(TOOLS.some((tool) => tool.name === name));
+  assert.deepEqual((await run('room_board', {})).tasks, [{ code: 'T-1' }]);
+  await assert.rejects(run('room_board', { task: 'T-9' }), /No such task on the board/);
+  assert.equal((await run('room_claim', { object: ' a.ts ' })).granted, true);
+  const refused = await run('room_claim', { object: 'b.ts' });
+  assert.equal(refused.heldBy.code, 'T-1');
+  assert.match(refused.note, /Do not change it/);
+  await run('room_progress', { text: '初稿完成', next: '配图' });
+  assert.deepEqual(calls.at(-1), { op: 'progress', body: { text: '初稿完成', next: '配图' } });
+  assert.match((await run('room_external', { what: '发布笔记', state: 'started' })).note, /confirmed/);
+  await assert.rejects(run('room_external', { what: '已发过', state: 'started' }), /Do not do it again/);
+  await run('room_topic_start', { question: '先做哪个', participants: ['甲', '乙'], minutes: 5 });
+  assert.deepEqual(calls.at(-1), { op: 'topic-start', body: { question: '先做哪个', participants: ['甲', '乙'], minutes: 5 } });
+});
+
 test('room_schedule puts repeating work on the platform calendar and says what the platform answered', async () => {
   const { env } = setup();
   const calls = [];

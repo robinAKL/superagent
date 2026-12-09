@@ -3,7 +3,8 @@ import type { FastifyPluginAsync } from 'fastify';
 import { loadRoomRows, loadRoomTenants, markWritten, saveRoomRows, type Queryable, type WrittenRows } from './pg-room.js';
 import { currentTenant, forEachTenant, tenantScoped } from '../../tenancy.js';
 import { employeesState } from '../employees/index.js';
-import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, stopRoomRun, workersState } from '../workers/index.js';
+import { bindClaimStore, claimStore } from './claims.js';
+import { queueRoomDispatch, resolveRoomDispatch, retryRoomDispatch, sendStarted, stopRoomRun, withdrawRoomDispatch, workersState } from '../workers/index.js';
 import { linkIdleSince, linkMayBeOnline, linkOnline } from '../workers/presence.js';
 import { knowledgeHooks } from '../knowledge/domain.js';
 import type { PlatformSource, RoomBrain, RoomBrainInput } from './brain.js';
@@ -238,10 +239,11 @@ const supervising = new Map<string, Promise<number>>();
 async function supervisePass(): Promise<number> {
   const room = roomState.current;
   room.holdDisconnected();
-  const { messages, retry } = room.supervise();
-  const said = messages.length + await sendAgain(retry);
-  if (messages.length) await flushRoom();
-  return said;
+  const { messages, retry, start } = room.supervise();
+  // Saved every time: why each task waits and when it is looked at next is kept too. Only changed rows are written.
+  await flushRoom();
+  await sendStarted(currentTenant(), start);
+  return messages.length + await sendAgain(retry);
 }
 
 /** Sends each task to its computer again; the room is told only what actually happened. Returns messages posted. */
@@ -315,6 +317,7 @@ export function bindRoomStore(db: Queryable | null): void {
   writtenRows.clear();
   bindDocumentStore(db);
   bindSecretStore(db);
+  bindClaimStore(db);
 }
 
 export function reloadRoom(saved: RoomSnapshot): void {
@@ -451,6 +454,13 @@ const STATUS: Record<string, number> = {
   too_many_shares: 409,
   employee_not_found: 400,
   default_room: 409,
+  dependency_cycle: 409,
+  task_running: 409,
+  task_waiting: 409,
+  topic_not_found: 404,
+  topic_closed: 409,
+  invalid_topic: 400,
+  too_many_topics: 409,
 };
 
 function refusal(error: unknown): { code: number; body: { error: string } } {
@@ -856,7 +866,9 @@ export const roomModule: FastifyPluginAsync = async (app) => {
     if (!body.body || !body.clientMessageId) return reply.code(400).send({ error: 'missing_fields' });
     try {
       const message = roomState.current.report(params.id, viewerFrom(req.headers, req.user).userId, body.body, body.clientMessageId);
+      const next = roomState.current.startAfter(params.id);
       await flushRoom();
+      await sendStarted(message.tenantId, next);
       return message;
     } catch (error) {
       const refused = refusal(error);
@@ -929,9 +941,10 @@ export const roomModule: FastifyPluginAsync = async (app) => {
         // A cancelled task stops on the employee's computer too: otherwise it runs on and what is sent next waits.
         const stopping = action === 'cancel' ? roomState.current.listTasks(viewer).find((task) => task.id === params.id) : undefined;
         const message = roomState.current[action](params.id, viewer, body.clientMessageId);
-        // A cancelled step takes with it what was waiting for its result.
-        if (action === 'cancel') roomState.current.startAfter(params.id);
+        // What was waiting for a cancelled step is blocked, and whoever asked decides; a discussion goes on without it.
+        const next = action === 'cancel' ? roomState.current.startAfter(params.id) : [];
         await flushRoom();
+        await sendStarted(message.tenantId, next);
         if (stopping && stopping.status === 'cancelled') {
           await stopRoomRun(stopping).catch((error: unknown) => console.warn(`room cancel could not stop the run: ${error instanceof Error ? error.message : String(error)}`));
         }
@@ -942,6 +955,61 @@ export const roomModule: FastifyPluginAsync = async (app) => {
       }
     });
   }
+
+  /** The group's board as this person may see it: who has what, how far it is, what blocks it, what is next, the result. */
+  app.get('/board', async (req, reply) => {
+    const { roomId = DEFAULT_ROOM_ID } = req.query as { roomId?: string };
+    const viewer = viewerFrom(req.headers, req.user);
+    if (!roomState.current.canSee(roomId, viewer)) return reply.code(404).send({ error: 'room_not_found' });
+    const objects = await claimStore().objects(req.user?.tenantId ?? currentTenant(), roomId);
+    return { now: new Date().toISOString(), tasks: roomState.current.board(viewer, roomId, objects) };
+  });
+
+  /** Puts a task behind another one of its group ({ after: taskId }), or lets it start without waiting ({ after: null }). */
+  app.post<{ Params: { id: string } }>('/tasks/:id/after', async (req, reply) => {
+    const { after } = (req.body ?? {}) as { after?: unknown };
+    if (after !== null && (typeof after !== 'string' || !after)) return reply.code(400).send({ error: 'missing_fields' });
+    try {
+      const viewer = viewerFrom(req.headers, req.user);
+      const { task, start } = roomState.current.setAfter(req.params.id, viewer, after);
+      // It may be with a computer already, not started: it is taken back there.
+      if (roomState.current.waitsFor(task)) await withdrawRoomDispatch(task);
+      await flushRoom();
+      await sendStarted(task.tenantId, start);
+      return { task: taskForViewer(task, viewer.userId) };
+    } catch (error) {
+      const refused = refusal(error);
+      return reply.code(refused.code).send(refused.body);
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { clientMessageId?: string } }>('/tasks/:id/start-anyway', async (req, reply) => {
+    if (!req.body?.clientMessageId) return reply.code(400).send({ error: 'missing_fields' });
+    try {
+      const { message, start } = roomState.current.startAnyway(req.params.id, viewerFrom(req.headers, req.user), req.body.clientMessageId);
+      await flushRoom();
+      await sendStarted(message.tenantId, start);
+      return message;
+    } catch (error) {
+      const refused = refusal(error);
+      return reply.code(refused.code).send(refused.body);
+    }
+  });
+
+  /** A person checked an outside action nobody was sure of: it did take effect, the task is done. */
+  app.post<{ Params: { id: string }; Body: { clientMessageId?: string } }>('/tasks/:id/took-effect', async (req, reply) => {
+    if (!req.body?.clientMessageId) return reply.code(400).send({ error: 'missing_fields' });
+    try {
+      const message = roomState.current.tookEffect(req.params.id, viewerFrom(req.headers, req.user), req.body.clientMessageId);
+      const next = roomState.current.startAfter(req.params.id);
+      await flushRoom();
+      await sendStarted(message.tenantId, next);
+      return message;
+    } catch (error) {
+      const refused = refusal(error);
+      return reply.code(refused.code).send(refused.body);
+    }
+  });
 
   app.post<{ Params: { id: string } }>('/tasks/:id/verify', async (req, reply) => {
     try {
@@ -1142,6 +1210,44 @@ function registerRoomRoutes(app: import('fastify').FastifyInstance): void {
     if (!roomState.current.canSee(roomId, viewerFrom(req.headers, req.user))) return reply.code(404).send({ error: 'room_not_found' });
     const { publishedWorkflows } = await import('../sop/index.js');
     return { workflows: await publishedWorkflows(tenantOf(req), roomId) };
+  });
+
+  /** The group's discussions ("一起讨论"): start one, read them, and decide one that ended with options. */
+  app.get('/rooms/:id/topics', async (req, reply) => {
+    const viewer = viewerFrom(req.headers, req.user);
+    const roomId = (req.params as { id: string }).id;
+    if (!roomState.current.canSee(roomId, viewer)) return reply.code(404).send({ error: 'room_not_found' });
+    return { topics: roomState.current.listTopics(viewer, roomId) };
+  });
+
+  app.post('/rooms/:id/topics', async (req, reply) => {
+    const body = (req.body ?? {}) as { question?: unknown; participants?: unknown; summarizer?: unknown; minutes?: unknown; rounds?: unknown; clientMessageId?: unknown };
+    if (typeof body.clientMessageId !== 'string' || !body.clientMessageId || typeof body.question !== 'string' || !Array.isArray(body.participants)) return reply.code(400).send({ error: 'missing_fields' });
+    try {
+      const { topic, start } = roomState.current.startTopic({
+        roomId: (req.params as { id: string }).id, tenantId: tenantOf(req), viewer: viewerFrom(req.headers, req.user), question: body.question,
+        participants: body.participants.filter((id): id is string => typeof id === 'string'), clientMessageId: body.clientMessageId,
+        ...(typeof body.summarizer === 'string' ? { summarizer: body.summarizer } : {}),
+        ...(typeof body.minutes === 'number' ? { minutes: body.minutes } : {}), ...(typeof body.rounds === 'number' ? { rounds: body.rounds } : {}),
+      });
+      await flushRoom();
+      await sendStarted(tenantOf(req), start);
+      return reply.code(201).send({ topic });
+    } catch (error) {
+      return send(reply, error);
+    }
+  });
+
+  app.post('/rooms/:id/topics/:topicId/decide', async (req, reply) => {
+    const { id, topicId } = req.params as { id: string; topicId: string };
+    const { text } = (req.body ?? {}) as { text?: unknown };
+    try {
+      const topic = roomState.current.decideTopic(viewerFrom(req.headers, req.user), id, topicId, typeof text === 'string' ? text : '');
+      await flushRoom();
+      return { topic };
+    } catch (error) {
+      return send(reply, error);
+    }
   });
 
   /** The group's timeline: milestones by date and the tasks this person can see, with when each started and finished. */

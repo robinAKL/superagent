@@ -1,4 +1,13 @@
 import { isLinkAgent, type TaskStatus } from '@superagent/shared';
+import {
+  COOPERATE_HINT, findCycle, linksIn, objectsIn, RESOLVER_TEXT, soundsLikeWriting, soundsOutward, WAITING_BLOCKED_STEP, WAITING_VERIFY,
+  type BoardEntry, type ExternalAction, type Resolver, type TaskBlock, type TaskProgress,
+} from './board.js';
+import { deliveryKey, objectKey } from './claims.js';
+import {
+  fallbackOptions, nothingToAdd, readConclusion, summingStarts, topicPrompt, TOPIC_KEEP, TOPIC_MAX_MINUTES, TOPIC_MAX_OPEN, TOPIC_MAX_PEOPLE,
+  TOPIC_MAX_ROUNDS, TOPIC_MINUTES, TOPIC_ROUNDS, type Topic, type TopicRef,
+} from './topics.js';
 import { asksAvailability, asksPresence, isExternalAction, isGreeting, isTalk, needsParameters, workText, askedTaskNumber, smallTalkReply } from './intent.js';
 import {
   acceptSupplement, applyAsyncReport, evidenceFromReport, permissionHold, reportReason, reportSaysNotDone, resultOverview, summaryLabel, verificationOf,
@@ -119,6 +128,18 @@ export interface RoomTask {
    * until that one is finished, and then goes with that one's result.
    */
   after?: string;
+  /** Why it is not moving, who can change that, and when it is looked at next (see supervise()). */
+  block?: TaskBlock | null;
+  /** What the employee last said about the work in hand, for the others in the group. */
+  progress?: TaskProgress | null;
+  /** Something it does outside the room that must not happen twice. */
+  external?: ExternalAction | null;
+  /** An open task this one may be changing the same thing as. */
+  relatedTo?: string | null;
+  /** The same message had already become this task: this one was never sent to a computer. */
+  duplicateOf?: string | null;
+  /** The discussion this is a turn in (always a conversation turn, never a task on the board). */
+  topic?: TopicRef | null;
 }
 
 /** A conversation turn (see RoomTask.turn): never counted or shown as a task. */
@@ -259,6 +280,8 @@ export interface RoomInfo {
   milestones?: Milestone[];
   /** Platform MCP sources people in the group shared with it: the group's Super Agent looks things up through them. */
   mcpShares?: McpShare[];
+  /** The group's discussions, oldest first (see startTopic). */
+  topics?: Topic[];
   /**
    * The name of the group's folder on its employees' computers (Link makes groups\<folder> under its workspace root).
    * Chosen once from the name when the group is made, unique in the company; renaming the group does not move it.
@@ -324,6 +347,7 @@ function copyRoom(room: RoomInfo): RoomInfo {
     ...(room.direct ? { direct: { ...room.direct } } : {}),
     milestones: (room.milestones ?? []).map((item) => ({ ...item })),
     mcpShares: (room.mcpShares ?? []).map((item) => ({ ...item })),
+    topics: structuredClone(room.topics ?? []),
   };
 }
 
@@ -420,6 +444,13 @@ const WAITING_SIGN_IN = '等待本地登录';
 const WAITING_NOT_DONE = '没有做成';
 /** Waiting for the step before it in the same request (RoomTask.after). */
 const WAITING_STEP = '等待上一步';
+/** The task waits for the one before it, or is blocked because that one failed or was cancelled. */
+const WAITS_FOR_STEP = (task: Pick<RoomTask, 'status' | 'waitingReason'>) => task.status === 'waiting'
+  && (task.waitingReason === WAITING_STEP || task.waitingReason === WAITING_BLOCKED_STEP);
+/** What Link says when the employee's client never ran: nothing can have happened outside the room. */
+const NEVER_STARTED: ReadonlySet<string> = new Set([
+  'Agent CLI could not be started.', 'Project directory or local agent is unavailable.', 'Codex App Server could not be started.',
+]);
 const ACTIVE = (employee: EmployeeRef | undefined) => employee?.status === 'active';
 
 /** Set by the running app: a bound Link computer may still be working for this employee (see workers/presence). */
@@ -619,6 +650,7 @@ export class CommandRoom {
         archivedAt: info.id === DEFAULT_ROOM_ID ? null : info.archivedAt ?? null,
         milestones: (info.milestones ?? []).map((item) => ({ ...item })),
         mcpShares: (info.mcpShares ?? []).map((item) => ({ ...item })),
+        topics: structuredClone(info.topics ?? []),
         ...(info.folder ? { folder: info.folder } : {}),
         ...(info.direct?.employeeId ? { direct: { employeeId: info.direct.employeeId } } : {}),
       });
@@ -1089,7 +1121,9 @@ export class CommandRoom {
   /** Tasks for this employee that a computer could still pick up: not started, not held, no approval pending. */
   dispatchableTasks(tenantId: string, employeeId: string): RoomTask[] {
     return this.tasks.filter(task => task.tenantId === tenantId && task.employeeId === employeeId
-      && (task.status === 'assigned' || task.status === 'waiting') && task.approval === 'none' && !task.hold && !this.waitsFor(task));
+      && (task.status === 'assigned' || task.status === 'waiting') && task.approval === 'none' && !task.hold && !this.waitsFor(task)
+      // What may already have happened is only sent again when a person says so.
+      && task.waitingReason !== WAITING_VERIFY);
   }
 
   post(input: PostInput): RespondResult {
@@ -1296,6 +1330,15 @@ export class CommandRoom {
     if (this.outsideProject(input, null)) return noTask('这超出了你的项目范围，我不会创建这个任务。');
     const doable = picks.filter((item) => input.systemWork || !needsParameters(item.work));
     if (!doable.length) return noTask('这是付款类动作。请先补充具体对象（收款方或单号）、金额和依据，我再交给数字员工。');
+    // Pieces that wait for each other in a circle would never start, any of them: nothing is sent, and the person is asked.
+    const circle = findCycle(doable.map((item) => item.employee.id), (id) => {
+      const after = doable.find((item) => item.employee.id === id)?.after;
+      return doable.some((item) => item.employee.id === after) ? after : null;
+    });
+    if (circle) {
+      const names = [...circle, circle[0]!].map((id) => `@${doable.find((item) => item.employee.id === id)!.employee.name}`);
+      return noTask(`这次分工里有循环等待（${names.join(' 等 ')}），谁都开始不了，所以一个都没有派出。请说明哪一步先做。`);
+    }
     const tasks = doable.map((item, index) =>
       this.makeTask(message, input, item.employee, item.work, cleanBrief({ explanation: item.brief ?? null, knowledge: [] }), null, index, { chat: item.chat, doneWhen: item.doneWhen }));
     message.taskIds = tasks.map((task) => task.id);
@@ -1368,26 +1411,485 @@ export class CommandRoom {
   }
 
   /**
-   * The tasks that were waiting for this one and may start now that it is finished: marked for their employees, for
-   * the caller to send. Those whose step was cancelled are cancelled with it (they have nothing to work from).
+   * A task ended (finished, failed, cancelled): what may start because of it, for the caller to send. Steps that waited
+   * for it start when it is finished, and are blocked when it failed or was cancelled. A discussion it was a turn in
+   * goes on to its next round.
    */
   startAfter(taskId: string): RoomTask[] {
-    const done = this.tasks.find((item) => item.id === taskId);
-    if (!done) return [];
-    const next = this.tasks.filter((task) => task.after === taskId && task.status === 'waiting' && task.waitingReason === WAITING_STEP);
-    if (done.status === 'cancelled') {
-      for (const task of next) { task.status = 'cancelled'; task.waitingReason = null; }
+    if (!this.tasks.some((item) => item.id === taskId)) return [];
+    return [...this.settleSteps().start, ...this.advanceTopics()];
+  }
+
+  /**
+   * Brings every step that waits for another up to date with that other one. Finished: it starts. Failed or cancelled
+   * (or itself blocked): it is blocked, said once in the group, and whoever asked decides. Being worked again: it waits.
+   */
+  settleSteps(): { start: RoomTask[]; messages: RoomMessage[] } {
+    const start: RoomTask[] = [];
+    const blocked: RoomTask[] = [];
+    const ended = (task: RoomTask) => task.status === 'cancelled' || task.waitingReason === WAITING_BLOCKED_STEP || task.waitingReason === WAITING_NOT_DONE
+      || (task.waitingReason === WAITING_FAILED && (task.watch?.attempts ?? 0) >= MAX_ATTEMPTS);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const task of this.tasks) {
+        if (!task.after || task.status !== 'waiting' || !WAITS_FOR_STEP(task)) continue;
+        const before = this.waitsFor(task);
+        if (!before) {
+          this.release(task);
+          start.push(task);
+          changed = true;
+          continue;
+        }
+        const reason = ended(before) ? WAITING_BLOCKED_STEP : WAITING_STEP;
+        if (task.waitingReason === reason) continue;
+        task.waitingReason = reason;
+        if (reason === WAITING_BLOCKED_STEP) blocked.push(task);
+        changed = true;
+      }
+    }
+    const messages: RoomMessage[] = [];
+    // Said for the step that ended, with everything behind it, not once for every step of a long chain.
+    const roots = new Set(blocked.map((task) => this.tasks.find((item) => item.id === task.after)!).filter((task) => !blocked.includes(task)));
+    for (const before of roots) {
+      if (this.isDirect(before.roomId)) continue;
+      const behind: RoomTask[] = [];
+      for (let ids = new Set([before.id]); ids.size;) {
+        const next = blocked.filter((task) => ids.has(task.after!) && !behind.includes(task));
+        behind.push(...next);
+        ids = new Set(next.map((task) => task.id));
+      }
+      const named = behind.map((task) => `${taskCode(task)}「${shortTitle(task.title)}」（@${this.nameOf(task.employeeId)}）`).join('、');
+      const again = before.status === 'cancelled' ? '' : `重试 ${taskCode(before)}，或`;
+      messages.push(this.push({
+        roomId: before.roomId, tenantId: before.tenantId, authorUserId: 'super-agent',
+        body: `${taskCode(before)}「${shortTitle(before.title)}」${before.status === 'cancelled' ? '已取消' : '没有做成'}，排在它后面的 ${named} 标为阻塞，没有自动开始。请发起人决定：${again}在后面的任务上点「不等了，直接开始」，或取消。`,
+        clientMessageId: `blocked:${before.id}:${this.seq + 1}`, mentions: [], taskIds: [before.id, ...behind.map((task) => task.id)], kind: 'nudge',
+      }));
+    }
+    return { start, messages };
+  }
+
+  private nameOf(employeeId: string): string {
+    return this.employeeName(employeeId) ?? '数字员工';
+  }
+
+  /** A task that waited may be sent now. How often it was sent is kept: Link tells one run from the next by it. */
+  private release(task: RoomTask): void {
+    const employee = this.employees().find((item) => item.id === task.employeeId);
+    const away = !employee || employee.status === 'paused' || employee.status === 'offline' || employee.status === 'unconnected';
+    const sends = task.watch?.sends;
+    task.status = away ? 'waiting' : 'assigned';
+    task.waitingReason = away ? WAITING_CONNECTION : null;
+    task.block = null;
+    if (sends === undefined) delete (task as { watch?: unknown }).watch;
+    else task.watch = { state: '', since: this.now().toISOString(), attempts: 0, sends, nudges: 0, lastNudgeAt: null };
+  }
+
+  /**
+   * Whoever asked puts a task that is not being worked behind another one of the same group, or (null) lets it start
+   * without waiting. A circle is refused. Returns what may start now.
+   */
+  setAfter(taskId: string, viewer: Viewer, afterId: string | null): { task: RoomTask; start: RoomTask[] } {
+    const task = this.visibleTask(taskId, viewer);
+    if (isTurn(task)) throw new Error('task_not_found');
+    // Work the calendar or Super Agent started has no person who asked: the employee's owner decides, as its block says.
+    const asker = task.createdByUserId && task.createdByUserId !== 'super-agent' ? task.createdByUserId : task.assigneeUserId;
+    if (!isOwner(viewer) && asker !== viewer.userId) throw new Error('forbidden');
+    if (!OPEN.has(task.status)) throw new Error('task_closed');
+    if (task.status === 'running') throw new Error('task_running');
+    if (afterId === null) {
+      delete task.after;
+      if (!WAITS_FOR_STEP(task)) return { task, start: [] };
+      this.release(task);
+      return { task, start: [task] };
+    }
+    const before = this.visibleTask(afterId, viewer);
+    if (before.roomId !== task.roomId || isTurn(before) || before.status === 'cancelled') throw new Error('task_not_found');
+    if (findCycle([task.id], (id) => (id === task.id ? before.id : this.tasks.find((item) => item.id === id)?.after))) throw new Error('dependency_cycle');
+    // Something that may already have happened, or waits for a person, is not settled by waiting for another task.
+    if (task.status === 'waiting' && task.waitingReason !== WAITING_CONNECTION && !WAITS_FOR_STEP(task)) throw new Error('task_waiting');
+    task.after = before.id;
+    task.status = 'waiting';
+    task.waitingReason = WAITING_STEP;
+    return { task, start: this.settleSteps().start };
+  }
+
+  /** "不等了，直接开始" on a task that waits for another: said in the group by whoever decided it. */
+  startAnyway(taskId: string, viewer: Viewer, clientMessageId: string): { message: RoomMessage; start: RoomTask[] } {
+    const asked = this.visibleTask(taskId, viewer);
+    const prior = this.byClientId.get(`${asked.roomId}:${clientMessageId}`);
+    if (prior) return { message: prior, start: [] };
+    if (!asked.after || !WAITS_FOR_STEP(asked)) throw new Error('not_waiting');
+    const { task, start } = this.setAfter(taskId, viewer, null);
+    const message = this.push({
+      roomId: task.roomId, tenantId: task.tenantId, authorUserId: viewer.userId, body: `${taskCode(task)}「${shortTitle(task.title)}」不等前一步，直接开始。`,
+      clientMessageId, mentions: [], taskIds: [task.id], kind: 'resume',
+    });
+    return { message, start };
+  }
+
+  /** The employee is about to do something outside the room, has seen that it took effect, or that it did not happen. */
+  noteExternal(task: RoomTask, what: string, state: 'started' | 'confirmed' | 'failed'): ExternalAction | null {
+    if (!OPEN.has(task.status)) throw new Error('task_closed');
+    const text = what.replace(/\s+/g, ' ').trim().slice(0, 200) || task.external?.what || shortTitle(task.title, 80);
+    // Seen to have taken effect before (by an earlier run of this task): it is not done a second time.
+    if (state === 'started' && task.external?.state === 'confirmed' && task.external.what === text) throw new Error('already_done');
+    task.external = state === 'failed' ? null : { what: text, state, at: this.now().toISOString() };
+    return task.external;
+  }
+
+  /** Whether sending this task again could do something outside the room a second time. */
+  private mayHaveActed(task: RoomTask): boolean {
+    if (task.external) return task.external.state !== 'confirmed';
+    return !isTurn(task) && soundsOutward(task.title);
+  }
+
+  private toVerify(task: RoomTask): void {
+    task.status = 'waiting';
+    task.waitingReason = WAITING_VERIFY;
+    task.external = { what: task.external?.what ?? shortTitle(task.title, 80), state: task.external?.state === 'started' ? 'started' : 'unknown', at: this.now().toISOString() };
+  }
+
+  private verifyText(task: RoomTask): string {
+    const code = taskCode(task);
+    return `${code}「${shortTitle(task.title)}」待核实：对外操作「${task.external?.what ?? shortTitle(task.title)}」有没有生效还不确定，我不会自动重试，以免做两次。请发起人核实：已经生效就在任务上点「已生效，算完成」；没有生效就说“重试 ${code}”。`;
+  }
+
+  /** A person checked: what the task did outside the room did take effect. The task is done. */
+  tookEffect(taskId: string, viewer: Viewer, clientMessageId: string): RoomMessage {
+    const task = this.visibleTask(taskId, viewer);
+    if (!isOwner(viewer) && task.createdByUserId !== viewer.userId && task.assigneeUserId !== viewer.userId) throw new Error('forbidden');
+    const prior = this.byClientId.get(`${task.roomId}:${clientMessageId}`);
+    if (prior) return prior;
+    if (task.status !== 'waiting' || task.waitingReason !== WAITING_VERIFY) throw new Error('not_waiting');
+    const at = this.now().toISOString();
+    const what = task.external?.what ?? shortTitle(task.title);
+    task.external = { what, state: 'confirmed', at };
+    if (!task.evidence?.fields.body) task.evidence = evidenceFromReport(`由人核实：「${what}」已经生效。`);
+    task.status = 'completed';
+    task.waitingReason = null;
+    task.completedAt = at;
+    task.block = null;
+    return this.push({
+      roomId: task.roomId, tenantId: task.tenantId, authorUserId: viewer.userId, body: `${taskCode(task)} 已核实：「${what}」已经生效，任务完成。`,
+      clientMessageId, mentions: [], taskIds: [task.id], kind: 'review',
+    });
+  }
+
+  /** What decides that this message is work for this employee once, however often it is delivered (claims.ts). */
+  deliveryKeyOf(task: RoomTask): string {
+    const origin = this.messages.find((item) => item.id === task.messageId);
+    return deliveryKey(origin?.clientMessageId ?? task.messageId, task.employeeId);
+  }
+
+  /** The same message already became `original`: this task is withdrawn before any computer has it. */
+  markDuplicate(task: RoomTask, original: string): void {
+    task.duplicateOf = original;
+    task.status = 'cancelled';
+    task.waitingReason = null;
+    // The steps behind it came from the same repeated message: the original's own steps do that work.
+    for (const next of this.tasks) if (next.after === task.id && next.messageId === task.messageId && OPEN.has(next.status)) this.markDuplicate(next, original);
+  }
+
+  /** Whether a task still holds what it claimed: it is open here, or only another process knows it yet. */
+  holdsClaims(taskId: string): boolean {
+    const task = this.tasks.find((item) => item.id === taskId);
+    return !task || OPEN.has(task.status) || task.status === 'outcome_unknown';
+  }
+
+  /** The two may be changing the same thing: the later one names the one that had it first. */
+  relate(task: RoomTask, original: string): void {
+    if (original && original !== task.id) task.relatedTo = original;
+  }
+
+  /** An open task of the group that names the same file, page or pull request, when this one is to change it. */
+  private overlapping(task: RoomTask): RoomTask | null {
+    if (isTurn(task) || task.followupTo || !soundsLikeWriting(task.title)) return null;
+    const mine = new Set(objectsIn(task.title).map(objectKey));
+    if (!mine.size) return null;
+    return this.tasks.find((item) => item !== task && item.roomId === task.roomId && item.messageId !== task.messageId && OPEN.has(item.status) && !isTurn(item)
+      && objectsIn(item.title).some((name) => mine.has(objectKey(name)))) ?? null;
+  }
+
+  /** What the employee says about the work in hand: shown on the board at once, not said in the conversation. */
+  noteProgress(task: RoomTask, text: string, next: string | null): TaskProgress {
+    if (!OPEN.has(task.status)) throw new Error('task_closed');
+    const clean = (value: string, max: number) => value.replace(/\s+/g, ' ').trim().slice(0, max);
+    const progress = clean(text, 400);
+    if (!progress) throw new Error('missing_progress');
+    const at = this.now().toISOString();
+    task.progress = { text: progress, next: next ? clean(next, 200) || null : null, at };
+    // It is being worked: Super Agent's clock for a quiet task starts over.
+    if (task.watch && task.status === 'running') { task.watch.since = at; task.watch.nudges = 0; }
+    return task.progress;
+  }
+
+  /** Why a task is not moving and who can change that; null for one that is moving. */
+  private blockedBy(task: RoomTask): { reason: string; who: Resolver; minutes: number } | null {
+    if (!OPEN.has(task.status)) return null;
+    if (task.hold) return { reason: `等待授权工具 ${task.hold.toolId}`, who: 'company_owner', minutes: 30 };
+    if (task.approval !== 'none') return { reason: '付款类动作，等待批准', who: 'company_owner', minutes: 30 };
+    if (task.status !== 'waiting') return null;
+    const tired = (task.watch?.attempts ?? 0) >= MAX_ATTEMPTS;
+    const before = this.waitsFor(task);
+    switch (task.waitingReason) {
+      case WAITING_CONNECTION: return { reason: '员工的电脑不在线', who: 'computer_owner', minutes: 30 };
+      case WAITING_SIGN_IN: return { reason: '员工的电脑需要登录本地客户端', who: 'computer_owner', minutes: 30 };
+      case WAITING_FAILED: return tired ? { reason: '自动重试后仍然失败', who: 'requester', minutes: 120 } : { reason: '执行失败，等待自动重试', who: 'system', minutes: 1 };
+      case WAITING_NOT_DONE: return { reason: '员工没有做成', who: 'requester', minutes: 120 };
+      case WAITING_STEP: return { reason: before ? `等 ${taskCode(before)} 完成` : '等上一步完成', who: 'system', minutes: 1 };
+      case WAITING_BLOCKED_STEP:
+        return { reason: before ? `前置任务 ${taskCode(before)} ${before.status === 'cancelled' ? '已取消' : '没有完成'}` : '前置任务没有完成', who: 'requester', minutes: 120 };
+      case WAITING_VERIFY: return { reason: `对外操作「${task.external?.what ?? shortTitle(task.title)}」的结果没有确认`, who: 'requester', minutes: 120 };
+      case '等待补充': return { reason: '等待补充信息', who: 'requester', minutes: 120 };
+      case '等待模型': return { reason: '模型不可用', who: 'company_owner', minutes: 30 };
+      default: return { reason: task.waitingReason || '等待', who: 'requester', minutes: 120 };
+    }
+  }
+
+  /** The block as it is now: the kept one while its reason stands and its next check is still ahead, else a new one. */
+  private blockNow(task: RoomTask, now: Date): TaskBlock | null {
+    const found = this.blockedBy(task);
+    if (!found) return null;
+    const kept = task.block?.reason === found.reason && task.block.who === found.who ? task.block : null;
+    if (kept && Date.parse(kept.nextCheckAt) > now.getTime()) return kept;
+    // Work the calendar or Super Agent started has no person who asked: the employee's owner decides.
+    const asked = task.createdByUserId && task.createdByUserId !== 'super-agent' ? task.createdByUserId : task.assigneeUserId;
+    return {
+      reason: found.reason, who: found.who, userId: found.who === 'requester' ? asked : found.who === 'computer_owner' ? task.assigneeUserId : null,
+      since: kept?.since ?? now.toISOString(), nextCheckAt: new Date(now.getTime() + found.minutes * MINUTE).toISOString(),
+    };
+  }
+
+  /**
+   * The group's board as this person (or an employee, as the person who answers for it) may see it, as it is now:
+   * everything open, the conversations employees are in, and what was finished in the last day.
+   */
+  board(viewer: Viewer, roomId: string, objects: ReadonlyMap<string, string[]> = new Map()): BoardEntry[] {
+    if (!this.canSeeRoom(roomId, viewer)) return [];
+    const now = this.now();
+    const visible = this.listTasks(viewer, roomId);
+    const open = visible.filter((task) => OPEN.has(task.status) && (!isTurn(task) || task.status === 'running'));
+    const recent = visible.filter((task) => !isTurn(task) && COMPLETED.has(task.status) && task.completedAt && now.getTime() - Date.parse(task.completedAt) < DAY_MS)
+      .sort((a, b) => a.completedAt!.localeCompare(b.completedAt!)).slice(-20);
+    return [...open, ...recent].map((task) => this.boardEntry(task, viewer, now, objects.get(task.id) ?? []));
+  }
+
+  /** One task of the board by its id, for whoever may see it. */
+  boardItem(viewer: Viewer, taskId: string, objects: string[] = []): BoardEntry | null {
+    const task = this.tasks.find((item) => item.id === taskId);
+    return task && this.canSeeTask(task, viewer) ? this.boardEntry(task, viewer, this.now(), objects) : null;
+  }
+
+  private boardEntry(task: RoomTask, viewer: Viewer, now: Date, objects: string[]): BoardEntry {
+    // Only tasks this viewer may see are named, also where this one points at another.
+    const code = (id: string | null | undefined) => {
+      const other = id ? this.tasks.find((item) => item.id === id) : undefined;
+      return other && this.canSeeTask(other, viewer) ? taskCode(other) : null;
+    };
+    const about = this.messages.filter((message) => message.taskIds.includes(task.id));
+    const spoken = about.filter((message) => message.clientMessageId.startsWith('worker-') || message.kind === 'report').at(-1);
+    const report = about.filter((message) => message.kind === 'report').at(-1);
+    const times = [spoken?.at, task.progress?.at, task.completedAt, task.watch?.since, task.promptSnapshot?.takenAt].filter((at): at is string => Boolean(at));
+    const block = this.blockNow(task, now);
+    const body = task.evidence?.fields.body?.trim() ?? '';
+    const said = task.progress && (!report?.at || task.progress.at >= report.at) ? task.progress.text : spoken?.body.replace(/\s+/g, ' ').trim().slice(0, 400);
+    const hasResult = COMPLETED.has(task.status) || task.waitingReason === WAITING_VERIFY || task.waitingReason === WAITING_NOT_DONE;
+    return {
+      id: task.id, code: isTurn(task) ? '' : taskCode(task), title: task.title.slice(0, 200), employeeId: task.employeeId, employee: this.nameOf(task.employeeId),
+      status: task.status, state: stateText(task), conversation: isTurn(task), progress: said ?? null, updatedAt: times.sort().at(-1) ?? null,
+      blocked: block ? { ...block, whoText: RESOLVER_TEXT[block.who] } : null,
+      next: task.status === 'running' && task.progress?.next ? task.progress.next : OPEN.has(task.status) ? this.nextStep(task) : '',
+      after: code(task.after), relatedTo: code(task.relatedTo), objects, external: task.external ?? null,
+      result: hasResult ? {
+        messageId: report?.id ?? null, excerpt: body.slice(0, 600), links: linksIn(body),
+        documents: about.filter((message) => message.id !== task.messageId).flatMap((message) => message.attachments ?? []).map(({ id, name }) => ({ id, name })),
+      } : null,
+    };
+  }
+
+  /** An employee reads the group as the person who answers for it. */
+  employeeViewer(task: RoomTask): Viewer {
+    return { userId: task.assigneeUserId, roles: ['employee'], projectScopes: [] };
+  }
+
+  // 一起讨论 (topics.ts)
+
+  private topicsOf(roomId: string): Topic[] {
+    const room = this.rooms.get(roomId);
+    return room ? room.topics ??= [] : [];
+  }
+
+  /** The discussions of a group this person may read: all in a group they are in; in the company room, their own. */
+  listTopics(viewer: Viewer, roomId: string): Topic[] {
+    if (!this.canSeeRoom(roomId, viewer)) return [];
+    return structuredClone(this.topicsOf(roomId).filter((topic) => isOwner(viewer) || this.sharesGroup(roomId, viewer) || topic.createdByUserId === viewer.userId
+      || topic.participants.some((id) => this.employeeOwnerId(id) === viewer.userId)));
+  }
+
+  /**
+   * Starts a discussion: a question, who takes part, who sums up, when it must end. Everyone's first turn is returned
+   * for the caller to send. The same question still being discussed is returned as it is, and so is a repeated request.
+   */
+  startTopic(input: {
+    roomId: string; tenantId: string; viewer: Viewer; question: string; participants: string[]; summarizer?: string | null;
+    minutes?: number; rounds?: number; clientMessageId: string;
+    /** The employee that starts it while working a task, on behalf of whoever asked for that task. */
+    startedBy?: { employeeId: string; forUserId: string };
+  }): { topic: Topic; start: RoomTask[] } {
+    const { roomId, viewer } = input;
+    const room = this.rooms.get(roomId);
+    if (!room || room.archivedAt || room.direct || !this.canSeeRoom(roomId, viewer)) throw new Error('room_not_found');
+    const question = input.question.replace(/\s+/g, ' ').trim();
+    const participants = [...new Set(input.participants)];
+    const summarizer = input.summarizer || participants[0];
+    const minutes = input.minutes ?? TOPIC_MINUTES;
+    const rounds = input.rounds ?? TOPIC_ROUNDS;
+    if (!question || question.length > 1000 || participants.length < 2 || participants.length > TOPIC_MAX_PEOPLE || !summarizer || !participants.includes(summarizer)
+      || !Number.isFinite(minutes) || minutes < 2 || minutes > TOPIC_MAX_MINUTES || !Number.isInteger(rounds) || rounds < 1 || rounds > TOPIC_MAX_ROUNDS) throw new Error('invalid_topic');
+    const roster = this.roster(viewer, roomId);
+    if (participants.some((id) => !roster.some((employee) => employee.id === id && employee.status !== 'paused'))) throw new Error('employee_not_found');
+    const topics = this.topicsOf(roomId);
+    const same = topics.find((topic) => topic.clientMessageId === input.clientMessageId || (topic.stage !== 'closed' && topic.question === question));
+    if (same) return { topic: structuredClone(same), start: [] };
+    if (topics.filter((topic) => topic.stage !== 'closed').length >= TOPIC_MAX_OPEN) throw new Error('too_many_topics');
+    const now = this.now();
+    const message = this.push({
+      roomId, tenantId: input.tenantId, authorUserId: input.startedBy ? 'super-agent' : viewer.userId,
+      body: `${input.startedBy ? `@${this.nameOf(input.startedBy.employeeId)} 发起讨论` : '一起讨论'}：${question}\n参加：${participants.map((id) => `@${this.nameOf(id)}`).join('、')}；汇总：@${this.nameOf(summarizer)}；最多 ${rounds} 轮，${minutes} 分钟内给出结论或待决选项。`,
+      clientMessageId: input.clientMessageId, mentions: participants, taskIds: [], kind: 'message',
+    });
+    const topic: Topic = {
+      id: `topic_${message.seq}`, question, participants, summarizer, rounds, round: 0, stage: 'discussing', tenantId: input.tenantId, createdByUserId: input.startedBy?.forUserId ?? viewer.userId,
+      createdAt: now.toISOString(), dueAt: new Date(now.getTime() + minutes * MINUTE).toISOString(), clientMessageId: input.clientMessageId,
+      turns: [], summaryTaskId: null, conclusion: null,
+    };
+    topics.push(topic);
+    const closed = topics.filter((item) => item.stage === 'closed');
+    if (closed.length > TOPIC_KEEP) topics.splice(topics.indexOf(closed[0]!), 1);
+    const start = this.nextRound(room, topic, message);
+    return { topic: structuredClone(topic), start };
+  }
+
+  /** Asks these employees for their turn: a round's, or (round 0) the summing up. */
+  private askTurns(topic: Topic, message: RoomMessage, round: number, employeeIds: string[]): RoomTask[] {
+    const tasks = employeeIds.flatMap((id, index) => {
+      const employee = this.employees().find((item) => item.id === id);
+      if (!employee) return [];
+      const task = this.makeTask(message, {
+        roomId: message.roomId, tenantId: message.tenantId, projectId: null, authorUserId: topic.createdByUserId, body: message.body,
+        clientMessageId: message.clientMessageId, systemWork: true,
+      }, employee, `讨论「${shortTitle(topic.question, 60)}」${round ? `第 ${round} 轮` : '汇总'}`, null, null, index, { chat: true });
+      task.topic = { id: topic.id, round };
+      return [task];
+    });
+    message.taskIds = tasks.map((task) => task.id);
+    return tasks;
+  }
+
+  private nextRound(room: RoomInfo, topic: Topic, first?: RoomMessage): RoomTask[] {
+    const round = topic.round += 1;
+    const message = first ?? this.push({
+      roomId: room.id, tenantId: topic.tenantId, authorUserId: 'super-agent', body: `讨论「${shortTitle(topic.question)}」第 ${round} 轮：互相挑错，只补充新的依据。`,
+      clientMessageId: `${topic.id}:r${round}`, mentions: topic.participants, taskIds: [], kind: 'reply',
+    });
+    const tasks = this.askTurns(topic, message, round, topic.participants);
+    for (const employeeId of topic.participants) {
+      const task = tasks.find((item) => item.employeeId === employeeId);
+      topic.turns.push({ round, employeeId, taskId: task?.id ?? '', text: null, ...(task ? {} : { absent: true }) });
+    }
+    return tasks;
+  }
+
+  /** Runs of turns nobody waits for any more (the time was up), for the caller to stop on their computers. */
+  private readonly overdueTurns: RoomTask[] = [];
+  takeOverdueTurns(): RoomTask[] {
+    return this.overdueTurns.splice(0);
+  }
+
+  private dropTurn(taskId: string | null): void {
+    const task = this.tasks.find((item) => item.id === taskId);
+    if (!task || !OPEN.has(task.status)) return;
+    task.status = 'cancelled';
+    task.waitingReason = null;
+    this.overdueTurns.push(task);
+  }
+
+  /**
+   * Moves every discussion on as far as it can go: the next round when everyone has spoken, the summing up after the
+   * last round or when the time for it has come (who has not spoken by then is absent), and at the deadline the end,
+   * with a conclusion or with options to choose from. Returns the turns to send.
+   */
+  advanceTopics(): RoomTask[] {
+    const now = this.now();
+    const start: RoomTask[] = [];
+    for (const room of this.rooms.values()) {
+      for (const topic of room.topics ?? []) {
+        if (topic.stage === 'discussing') start.push(...this.advanceRound(room, topic, now));
+        else if (topic.stage === 'summing') {
+          const summary = this.tasks.find((item) => item.id === topic.summaryTaskId);
+          const text = summary && COMPLETED.has(summary.status) ? summary.evidence?.fields.body?.trim() : '';
+          if (text) topic.conclusion = readConclusion(text, topic.summarizer, now.toISOString(), fallbackOptions(topic, (id) => this.nameOf(id)));
+          if (text || now.getTime() >= Date.parse(topic.dueAt) || !summary || !OPEN.has(summary.status)) this.closeTopic(room, topic, now);
+        }
+      }
+    }
+    return start;
+  }
+
+  private advanceRound(room: RoomInfo, topic: Topic, now: Date): RoomTask[] {
+    const turns = topic.turns.filter((turn) => turn.round === topic.round);
+    const late = now.getTime() >= summingStarts(topic);
+    for (const turn of turns) {
+      if (turn.text || turn.absent) continue;
+      const task = this.tasks.find((item) => item.id === turn.taskId);
+      if (task && COMPLETED.has(task.status)) turn.text = task.evidence?.fields.body?.trim() || null;
+      if (!turn.text && (late || !task || !OPEN.has(task.status))) { turn.absent = true; this.dropTurn(turn.taskId); }
+    }
+    if (turns.some((turn) => !turn.text && !turn.absent)) return [];
+    const texts = turns.flatMap((turn) => turn.text ?? []);
+    if (!late && topic.round < topic.rounds && texts.length && !(topic.round > 1 && nothingToAdd(texts))) return this.nextRound(room, topic);
+    if (now.getTime() >= Date.parse(topic.dueAt) || !topic.turns.some((turn) => turn.text)) {
+      this.closeTopic(room, topic, now);
       return [];
     }
-    if (!COMPLETED.has(done.status)) return [];
-    for (const task of next) {
-      const employee = this.employees().find((item) => item.id === task.employeeId);
-      const away = !employee || employee.status === 'paused' || employee.status === 'offline' || employee.status === 'unconnected';
-      task.status = away ? 'waiting' : 'assigned';
-      task.waitingReason = away ? WAITING_CONNECTION : null;
-      if (task.watch) delete (task as { watch?: unknown }).watch;
-    }
-    return next;
+    topic.stage = 'summing';
+    const message = this.push({
+      roomId: room.id, tenantId: topic.tenantId, authorUserId: 'super-agent', body: `讨论「${shortTitle(topic.question)}」发言结束，请 @${this.nameOf(topic.summarizer)} 汇总。`,
+      clientMessageId: `${topic.id}:sum`, mentions: [topic.summarizer], taskIds: [], kind: 'reply',
+    });
+    const tasks = this.askTurns(topic, message, 0, [topic.summarizer]);
+    topic.summaryTaskId = tasks[0]?.id ?? null;
+    return tasks;
+  }
+
+  /** The end of a discussion. Without a summing up, what each one proposed is what the people choose from. */
+  private closeTopic(room: RoomInfo, topic: Topic, now: Date): void {
+    topic.stage = 'closed';
+    this.dropTurn(topic.summaryTaskId);
+    topic.conclusion ??= {
+      kind: 'options', text: '没有在截止时间前汇总出结论。', options: fallbackOptions(topic, (id) => this.nameOf(id)), by: 'system', at: now.toISOString(),
+    };
+    // A conclusion was just said by the one who summed up. Options need a person: that is said.
+    if (topic.conclusion.kind === 'conclusion') return;
+    this.push({
+      roomId: room.id, tenantId: topic.tenantId, authorUserId: 'super-agent',
+      body: `讨论「${shortTitle(topic.question)}」已结束，${topic.conclusion.by === 'system' ? '没有汇总出结论' : '还有分歧'}，请群主选一个：\n${topic.conclusion.options.map((option, index) => `${index + 1}. ${option}`).join('\n')}`,
+      clientMessageId: `${topic.id}:end`, mentions: [], taskIds: [], kind: 'nudge',
+    });
+  }
+
+  /** Whoever started it, or an owner, decides a discussion that ended with options. */
+  decideTopic(viewer: Viewer, roomId: string, topicId: string, text: string): Topic {
+    const seen = this.listTopics(viewer, roomId).some((item) => item.id === topicId);
+    const topic = seen ? this.topicsOf(roomId).find((item) => item.id === topicId) : undefined;
+    if (!topic) throw new Error('topic_not_found');
+    if (!isOwner(viewer) && topic.createdByUserId !== viewer.userId) throw new Error('forbidden');
+    if (topic.conclusion?.kind !== 'options') throw new Error('topic_closed');
+    const decided = text.trim().slice(0, 2000);
+    if (!decided) throw new Error('invalid_topic');
+    topic.conclusion = { ...topic.conclusion, kind: 'conclusion', text: decided, by: viewer.userId, at: this.now().toISOString() };
+    return structuredClone(topic);
   }
 
   /** A new task on the board for one employee, from a message. `index` numbers the second and later tasks of one message. */
@@ -1433,6 +1935,8 @@ export class CommandRoom {
       brief,
     };
     this.tasks.push(task);
+    const other = this.overlapping(task);
+    if (other) this.relate(task, other.id);
     return task;
   }
 
@@ -1451,7 +1955,9 @@ export class CommandRoom {
     if (task.watch) { task.watch.since = this.now().toISOString(); task.watch.nudges = 0; delete task.watch.rejected; }
     task.status = state === 'progress' ? 'running' : 'waiting';
     task.waitingReason = state === 'progress' ? null : state === 'failed' ? WAITING_FAILED : WAITING_SIGN_IN;
-    if (state !== 'progress') this.promote(task);
+    if (state !== 'progress' && !task.topic) this.promote(task);
+    // It stopped in the middle of something outside the room (not before it began): that is checked, not repeated.
+    if (state === 'failed' && this.mayHaveActed(task) && (task.external || !NEVER_STARTED.has(body.trim()))) this.toVerify(task);
     return this.push({
       roomId: task.roomId,
       tenantId,
@@ -1480,13 +1986,18 @@ export class CommandRoom {
     // Product decision (T-86): an employee report completes the task directly unless evidence verification fails,
     // in which case the task stays in 'assigned' (in-progress) so the assignee can submit a corrected report.
     // A report in which the employee says it could not do the work is not a completion: it waits for a person.
-    const notDone = task.verification !== 'failed' && reportSaysNotDone(text);
+    // What is said in a discussion is an opinion, never work that was or was not done.
+    const notDone = !task.topic && task.verification !== 'failed' && reportSaysNotDone(text);
     // A conversation turn is answered by whatever the employee says. One it says it could not do becomes a task, so
     // the person sees it under 需要你处理 and can retry or cancel it.
     if (isTurn(task)) { task.verification = 'none'; if (notDone) this.promote(task); }
     task.status = task.verification === 'failed' ? 'assigned' : notDone ? 'waiting' : 'completed';
     task.completedAt = task.status === 'completed' ? this.now().toISOString() : null;
     if (notDone) task.waitingReason = WAITING_NOT_DONE;
+    // The employee said it was about to do something outside the room and never that it took effect: still open.
+    const unsure = task.status === 'completed' && !isTurn(task) && task.external?.state === 'started';
+    if (unsure) { this.toVerify(task); task.completedAt = null; }
+    else if (task.status === 'completed' && task.external?.state === 'unknown') task.external = { ...task.external, state: 'confirmed', at: this.now().toISOString() };
     const reported = this.push({
       roomId: task.roomId,
       tenantId: task.tenantId,
@@ -1497,6 +2008,12 @@ export class CommandRoom {
       taskIds: [task.id],
       kind: 'report',
     });
+    if (unsure && !this.isDirect(task.roomId)) {
+      this.push({
+        roomId: task.roomId, tenantId: task.tenantId, authorUserId: 'super-agent', body: this.verifyText(task),
+        clientMessageId: `verify:${clientMessageId}`, mentions: [], taskIds: [task.id], kind: 'nudge',
+      });
+    }
     if (notDone && !this.isDirect(task.roomId)) {
       const code = taskCode(task);
       this.push({
@@ -1513,7 +2030,7 @@ export class CommandRoom {
    * them on): the employee may answer that they are not its business.
    */
   mayDecline(task: RoomTask): boolean {
-    if (!isTurn(task) || !OPEN.has(task.status) || task.followupTo || this.isDirect(task.roomId)) return false;
+    if (!isTurn(task) || task.topic || !OPEN.has(task.status) || task.followupTo || this.isDirect(task.roomId)) return false;
     const origin = this.messages.find((item) => item.id === task.messageId);
     if (!origin || origin.authorUserId === 'super-agent') return false;
     return !this.resolveMentions(origin.body, task.roomId).mentions.some((named) => named.id === task.employeeId);
@@ -1575,6 +2092,8 @@ export class CommandRoom {
     const task = this.tasks.find((item) => item.id === taskId && item.tenantId === tenantId);
     if (!task || !permitted(task)) throw new Error('task_not_found');
     if (!OPEN.has(task.status)) throw new Error('task_closed');
+    // A discussion ends in a conclusion; what is to be done after it is given out then, with one employee in charge.
+    if (task.topic) throw new Error('in_discussion');
     const title = input.title?.replace(/\s+/g, ' ').trim().slice(0, 200);
     const doneWhen = input.doneWhen?.replace(/\s+/g, ' ').trim().slice(0, 300);
     if (isTurn(task)) {
@@ -1744,13 +2263,17 @@ export class CommandRoom {
       const employee = employees.find((item) => item.id === task.employeeId);
       if (ACTIVE(employee)) continue;
       if (employee && employee.status !== 'paused' && roomHooks.linkMayBeOnline(employee.id)) continue;
-      task.status = 'waiting';
-      task.waitingReason = WAITING_CONNECTION;
+      const acting = task.status === 'running' && this.mayHaveActed(task);
+      if (acting) this.toVerify(task);
+      else {
+        task.status = 'waiting';
+        task.waitingReason = WAITING_CONNECTION;
+      }
       held.push(this.push({
         roomId: task.roomId,
         tenantId: task.tenantId,
         authorUserId: 'super-agent',
-        body: `@${employee?.name ?? '数字员工'} 已断开，任务「${shortTitle(task.title)}」保留为等待连接，没有重建或转交。`,
+        body: acting ? `@${employee?.name ?? '数字员工'} 已断开。${this.verifyText(task)}` : `@${employee?.name ?? '数字员工'} 已断开，任务「${shortTitle(task.title)}」保留为等待连接，没有重建或转交。`,
         clientMessageId: `hold:${task.id}:${this.seq + 1}`,
         mentions: employee ? [employee.id] : [],
         taskIds: [task.id],
@@ -1766,18 +2289,20 @@ export class CommandRoom {
    * - A failed run, or one no computer picked up, is sent again, at most MAX_ATTEMPTS times.
    * - Anything that needs a person (a decision, a sign-in, a supplement, an approval) or a run that has gone quiet
    *   gets a short reminder in the room, at most MAX_NUDGES per state, NUDGE_EVERY apart.
-   * Returns the messages it posted and the tasks the caller must send to their computer again.
+   * - Steps and discussions go on (settleSteps, advanceTopics), and each task that is not moving has its reason, who
+   *   can change that and the next check written on it.
+   * Returns the messages it posted, the tasks the caller must send to their computer again, and those to start now.
    */
-  supervise(): { messages: RoomMessage[]; retry: RetryRequest[] } {
+  supervise(): { messages: RoomMessage[]; retry: RetryRequest[]; start: RoomTask[] } {
     const now = this.now();
     const at = now.toISOString();
     const employees = this.employees();
-    const messages: RoomMessage[] = [];
     const retry: RetryRequest[] = [];
+    // A step whose turn came some other way than by a report starts now; one behind a failed step is blocked.
+    const { start, messages } = this.settleSteps();
+    start.push(...this.advanceTopics());
     for (const task of this.tasks) {
       if (!OPEN.has(task.status)) continue;
-      // The step it waited for was finished some other way than by its employee's report: it starts now.
-      if (task.after && task.waitingReason === WAITING_STEP && !this.waitsFor(task)) this.startAfter(task.after);
       const state = `${task.status}:${task.waitingReason ?? ''}`;
       if (!task.watch || task.watch.state !== state) {
         // A new state restarts the clock and the reminders, never the send count: dropping it made the next re-send
@@ -1790,6 +2315,7 @@ export class CommandRoom {
         };
       }
       const watch = task.watch;
+      task.block = this.blockNow(task, now);
       const employee = employees.find((item) => item.id === task.employeeId);
       const name = employee?.name ?? '数字员工';
       const online = Boolean(employee && (ACTIVE(employee) || (employee.status !== 'paused' && roomHooks.linkMayBeOnline(employee.id))));
@@ -1831,17 +2357,25 @@ export class CommandRoom {
         remind(10, `${code}「${shortTitle(task.title)}」还在等你补充信息，补充后 @${name} 会继续。`);
       } else if (task.status === 'waiting' && task.waitingReason === '等待模型') {
         remind(10, `${code}「${shortTitle(task.title)}」在等模型恢复。请到「管理设置」检查模型连接和额度。`);
+      } else if (task.status === 'waiting' && task.waitingReason === WAITING_VERIFY) {
+        remind(120, this.verifyText(task));
+      } else if (task.status === 'waiting' && task.waitingReason === WAITING_BLOCKED_STEP) {
+        remind(120, `${code}「${shortTitle(task.title)}」还在阻塞：${task.block?.reason ?? '前置任务没有完成'}。请发起人决定：处理前置任务、让它直接开始，或取消。`);
       } else if (task.status === 'assigned' && online) {
         if (age >= 10 && watch.attempts < MAX_ATTEMPTS) again(`${code}「${shortTitle(task.title)}」派出 ${age} 分钟还没被 @${name} 的电脑领取，我已重新派发。`);
         else if (watch.attempts >= MAX_ATTEMPTS) remind(10, `${code}「${shortTitle(task.title)}」重新派发 ${watch.attempts} 次仍没被领取。@${name} 可能绑在一台没有运行 Link 的电脑上（比如重新配对之前的旧记录）。请到「管理设置 → 已连接的电脑」看它绑在哪台电脑：改绑到正在运行 Link 的那台，或移除旧电脑。改好后说“重试 ${code}”。`);
       } else if (task.status === 'running') {
         const stall = online && !watch.stallResent ? this.stalled(task, watch, now) : null;
-        if (stall) again(`${code}「${shortTitle(task.title)}」@${name} 的电脑${stall}我已把它重新派给这台电脑（同一个任务，没有新建）。`, true);
+        if (stall && this.mayHaveActed(task)) {
+          this.toVerify(task);
+          task.block = this.blockNow(task, now);
+          say(this.verifyText(task), 'nudge');
+        } else if (stall) again(`${code}「${shortTitle(task.title)}」@${name} 的电脑${stall}我已把它重新派给这台电脑（同一个任务，没有新建）。`, true);
         else remind(30, `${code}「${shortTitle(task.title)}」@${name} 已经 ${age} 分钟没有新进展，我在盯着。如果卡住了，可以在任务上取消，或告诉我重试。`);
       }
     }
     messages.push(...this.milestoneReminders(now));
-    return { messages, retry };
+    return { messages, retry, start };
   }
 
   /**
@@ -1939,7 +2473,8 @@ export class CommandRoom {
     }
     const visible = this.boardTasks(viewer, roomId);
     const wanted = numbers === 'all'
-      ? visible.filter((task) => OPEN.has(task.status))
+      // "全部重试" never repeats something that may already have happened: that task has to be named.
+      ? visible.filter((task) => OPEN.has(task.status) && task.waitingReason !== WAITING_VERIFY)
       : numbers.map((n) => visible.find((task) => taskNo(task) === n)).filter((task): task is RoomTask => Boolean(task));
     const skipped = numbers === 'all' ? [] : numbers.filter((n) => !wanted.some((task) => taskNo(task) === n && OPEN.has(task.status))).map((n) => `T-${n}`);
     const retry = wanted.map((task) => this.retryOne(viewer, task)).filter((request): request is RetryRequest => request !== null);
@@ -2030,6 +2565,8 @@ export class CommandRoom {
       const before = this.waitsFor(task);
       return before ? `等 ${taskCode(before)} 完成后自动开始。` : '上一步已完成，马上开始。';
     }
+    if (task.waitingReason === WAITING_BLOCKED_STEP) return '前置任务没有完成，需要发起人决定：处理前置任务、直接开始，或取消。';
+    if (task.waitingReason === WAITING_VERIFY) return `需要核实是否已经生效：已生效就算完成，没有就说“重试 ${taskCode(task)}”。`;
     if (task.waitingReason === WAITING_NOT_DONE) return `员工没能做成，需要你补充说明后说“重试 ${taskCode(task)}”，或取消。`;
     return '';
   }
@@ -2064,6 +2601,8 @@ export class CommandRoom {
    * context. Only this task is the work.
    */
   dispatchPrompt(task: RoomTask): string {
+    const topic = task.topic ? this.topicsOf(task.roomId).find((item) => item.id === task.topic!.id) : undefined;
+    if (topic) return topicPrompt(topic, task.topic!.round, (id) => this.nameOf(id));
     const board = this.boardFor(task);
     const files = this.taskFiles(task);
     const room = this.rooms.get(task.roomId);
@@ -2078,6 +2617,16 @@ export class CommandRoom {
     if (before?.evidence?.fields.body) {
       const by = this.employees().find((item) => item.id === before.employeeId)?.name ?? '数字员工';
       parts.push(`上一步 ${taskCode(before)}「${shortTitle(before.title)}」（@${by}）已经完成，你的任务接着它做。它的结果：\n${before.evidence.fields.body.slice(0, 6000)}`);
+    }
+    if (task.external) {
+      parts.push(task.external.state === 'confirmed'
+        ? `这个任务的对外操作「${task.external.what}」已经确认生效，不要再做一次，接着做剩下的。`
+        : `上一次执行中断了，对外操作「${task.external.what}」有没有生效还没有确认。先去核实：已经生效就不要再做，直接回报结果；确定没有生效才重新做。`);
+    }
+    const related = task.relatedTo ? this.tasks.find((item) => item.id === task.relatedTo) : undefined;
+    // Named only to an employee whose owner may see it, like everything else on the board.
+    if (related && OPEN.has(related.status) && this.canSeeTask(related, this.employeeViewer(task))) {
+      parts.push(`注意：${taskCode(related)}「${shortTitle(related.title)}」（@${this.nameOf(related.employeeId)}）可能正在改同一个东西。先看它做到哪了，再决定怎么配合，不要重复改。`);
     }
     if (task.notes?.length) parts.push(`对方后来的补充（最新的在后，按这些来做）：\n${task.notes.map((note) => `- ${note}`).join('\n')}`);
     const brief = cleanBrief(task.brief);
@@ -2094,6 +2643,7 @@ export class CommandRoom {
       parts.push(`群里这件事之前的对话（最早的在前，帮你理解上下文，不是额外的任务）：\n${conversation.join('\n')}`);
     }
     if (!isTurn(task)) parts.push(WORK_ON_ASSUMPTIONS);
+    if (!isTurn(task) && !this.isDirect(task.roomId)) parts.push(COOPERATE_HINT);
     // Only where a person is asking: work the calendar started is not a request to schedule more.
     if (task.createdByUserId && task.createdByUserId !== 'super-agent') parts.push(SCHEDULE_HINT);
     const prompt = parts.join('\n\n');
