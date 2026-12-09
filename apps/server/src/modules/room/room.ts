@@ -2365,11 +2365,22 @@ export class CommandRoom {
         if (age >= 10 && watch.attempts < MAX_ATTEMPTS) again(`${code}「${shortTitle(task.title)}」派出 ${age} 分钟还没被 @${name} 的电脑领取，我已重新派发。`);
         else if (watch.attempts >= MAX_ATTEMPTS) remind(10, `${code}「${shortTitle(task.title)}」重新派发 ${watch.attempts} 次仍没被领取。@${name} 可能绑在一台没有运行 Link 的电脑上（比如重新配对之前的旧记录）。请到「管理设置 → 已连接的电脑」看它绑在哪台电脑：改绑到正在运行 Link 的那台，或移除旧电脑。改好后说“重试 ${code}”。`);
       } else if (task.status === 'running') {
-        const stall = online && !watch.stallResent ? this.stalled(task, watch, now) : null;
-        if (stall && this.mayHaveActed(task)) {
+        const lost = online ? this.stalled(task, watch, now) : null;
+        const stall = watch.stallResent ? null : lost;
+        if (lost && this.mayHaveActed(task)) {
+          // It may have done something outside the room before it was lost: checked by a person, never just sent again.
           this.toVerify(task);
           task.block = this.blockNow(task, now);
           say(this.verifyText(task), 'nudge');
+        } else if (lost && !stall) {
+          // Sent again once already and its run ended the same way: nothing is working on it. It stops showing as in
+          // progress and the room is told now, instead of a "still watching" note every two hours (T-8 sat there for
+          // an hour and a half, its employee shown as working).
+          task.status = 'waiting';
+          task.waitingReason = WAITING_FAILED;
+          this.promote(task);
+          task.watch = { ...watch, state: `waiting:${WAITING_FAILED}`, since: at, attempts: MAX_ATTEMPTS, nudges: 1, lastNudgeAt: at };
+          say(`${code}「${shortTitle(task.title)}」现在没有在执行：@${name} 的电脑${lost}我已经重新派过一次，还是这样，所以把它标为执行失败，不再显示为进行中。说“重试 ${code}”我会再派一次；不需要了可以在任务上取消。`, 'nudge');
         } else if (stall) again(`${code}「${shortTitle(task.title)}」@${name} 的电脑${stall}我已把它重新派给这台电脑（同一个任务，没有新建）。`, true);
         else remind(30, `${code}「${shortTitle(task.title)}」@${name} 已经 ${age} 分钟没有新进展，我在盯着。如果卡住了，可以在任务上取消，或告诉我重试。`);
       }

@@ -192,11 +192,23 @@ it('a running task is sent again only when its computer went idle after the task
   assert.match(pass.messages[0]!.body, /已经空闲 10 分钟，但这次执行的结果没有回到指挥室/);
   assert.equal(s.task(made.id).watch!.stallResent, true);
   s.room.updateFromWorker(made.id, 't', 'Link received the task.', 'p3', false, () => true);
+  assert.deepEqual(s.say().messages, []); // running again
   s.later(30);
   const idleAgain = s.at();
   roomHooks.linkIdleSince = () => idleAgain;
   s.later(15);
-  assert.deepEqual(s.say().retry, []); // only once; a person's "重试" starts over
+  // Only once. The second time nothing is working on it: it stops showing as in progress and the room is told.
+  const ended = s.say();
+  assert.deepEqual(ended.retry, []);
+  assert.equal(ended.messages.length, 1);
+  assert.match(ended.messages[0]!.body, /现在没有在执行.*标为执行失败，不再显示为进行中.*重试 T-1/);
+  assert.equal(s.task(made.id).status, 'waiting');
+  assert.equal(s.task(made.id).waitingReason, '执行失败');
+  // Said once: no second note and no automatic re-send on the next passes.
+  s.later(5);
+  const quiet = s.say();
+  assert.deepEqual([quiet.retry, quiet.messages], [[], []]);
+  // A person's "重试" starts over.
   s.room.retryRequested(owner, 'room-1', [Number(made.id.replace('task_', ''))]);
   assert.equal(s.task(made.id).watch!.stallResent, undefined);
 });
