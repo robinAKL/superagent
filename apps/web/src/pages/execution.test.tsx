@@ -167,12 +167,12 @@ describe('execution pages reuse the v12 copy', () => {
   });
 
   it('offers only the task actions this person may take', () => {
-    expect(taskActions(task({}), null)).toEqual({ report: false, review: false, cancel: false, followup: false, resume: false, contract: false, retry: false });
-    expect(taskActions(task({}), OWNER)).toEqual({ report: false, review: false, cancel: true, followup: true, resume: false, contract: true, retry: false });
-    expect(taskActions(task({}), SALES)).toEqual({ report: true, review: false, cancel: false, followup: true, resume: false, contract: false, retry: false });
-    expect(taskActions(task({ status: 'completed' }), OWNER)).toEqual({ report: false, review: false, cancel: false, followup: true, resume: false, contract: true, retry: false });
+    expect(taskActions(task({}), null)).toEqual({ report: false, review: false, cancel: false, followup: false, resume: false, contract: false, retry: false, startAnyway: false, tookEffect: false });
+    expect(taskActions(task({}), OWNER)).toEqual({ report: false, review: false, cancel: true, followup: true, resume: false, contract: true, retry: false, startAnyway: false, tookEffect: false });
+    expect(taskActions(task({}), SALES)).toEqual({ report: true, review: false, cancel: false, followup: true, resume: false, contract: false, retry: false, startAnyway: false, tookEffect: false });
+    expect(taskActions(task({ status: 'completed' }), OWNER)).toEqual({ report: false, review: false, cancel: false, followup: true, resume: false, contract: true, retry: false, startAnyway: false, tookEffect: false });
     expect(taskActions(task({ status: 'completed' }), SALES).report).toBe(false);
-    expect(taskActions(task({ status: 'cancelled' }), OWNER)).toEqual({ report: false, review: false, cancel: false, followup: false, resume: false, contract: false, retry: false });
+    expect(taskActions(task({ status: 'cancelled' }), OWNER)).toEqual({ report: false, review: false, cancel: false, followup: false, resume: false, contract: false, retry: false, startAnyway: false, tookEffect: false });
     const draft = task({
       title: '整理询价草稿',
       evidence: { fields: { subject: '内部字段', body: '请核对报价' }, sent: false },
@@ -197,6 +197,15 @@ describe('execution pages reuse the v12 copy', () => {
     expect(taskActions(held, OWNER).resume).toBe(true);
     expect(taskActions(held, SALES).resume).toBe(false);
     expect(taskActions(task({ status: 'waiting', waitingReason: '等待模型' }), OWNER).resume).toBe(false);
+    // waits behind a task that failed or was cancelled: whoever asked may let it start; "retry" would do nothing
+    const behind = task({ status: 'waiting', waitingReason: '前置未完成' });
+    expect(taskActions(behind, OWNER)).toMatchObject({ startAnyway: true, retry: false, cancel: true });
+    expect(taskActions(behind, SALES).startAnyway).toBe(false);
+    expect(taskStatusLabel(behind)).toBe('阻塞 · 前置未完成');
+    // an outside action nobody is sure of: checked by a person, then done or tried again
+    const unsure = task({ status: 'waiting', waitingReason: '待核实' });
+    expect(taskActions(unsure, OWNER)).toMatchObject({ tookEffect: true, retry: true });
+    expect(taskStatusLabel(unsure)).toBe('阻塞 · 待核实');
   });
 
   it('gives an employee-only sign-in the daily pages (with the calendar) and everyone else the full menu', () => {

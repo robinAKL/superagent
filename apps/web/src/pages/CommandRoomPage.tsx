@@ -134,6 +134,10 @@ export interface ApiTask {
   doneWhen?: string | null;
   /** What the person added to the task after giving it. */
   notes?: string[] | null;
+  /** Why it is not moving, who can change that, and when it is looked at next. */
+  block?: { reason: string; who: string; since: string; nextCheckAt: string } | null;
+  /** What the employee last said about the work in hand. */
+  progress?: { text: string; next: string | null; at: string } | null;
 }
 
 /** A conversation turn (a question or remark for an employee), as opposed to a task on the board. */
@@ -449,7 +453,7 @@ export function taskReports(task: Pick<ApiTask, 'id'>, messages: readonly ApiMes
 const OPEN_STATUS = new Set(['assigned', 'running', 'waiting']);
 
 /** What this person may do with a task. The server decides again on every call; this only hides dead buttons. */
-export interface TaskActions { report: boolean; review: boolean; cancel: boolean; followup: boolean; resume: boolean; contract: boolean; retry: boolean }
+export interface TaskActions { report: boolean; review: boolean; cancel: boolean; followup: boolean; resume: boolean; contract: boolean; retry: boolean; startAnyway: boolean; tookEffect: boolean }
 
 /** A task held because its employee disconnected. Only reconnecting the employee and resuming it moves it on. */
 export function waitingForConnection(task: Pick<ApiTask, 'status' | 'waitingReason'>): boolean {
@@ -457,7 +461,7 @@ export function waitingForConnection(task: Pick<ApiTask, 'status' | 'waitingReas
 }
 
 export function taskActions(task: ApiTask, viewer: RoomViewer | null): TaskActions {
-  if (!viewer) return { report: false, review: false, cancel: false, followup: false, resume: false, contract: false, retry: false };
+  if (!viewer) return { report: false, review: false, cancel: false, followup: false, resume: false, contract: false, retry: false, startAnyway: false, tookEffect: false };
   const asked = viewer.owner || task.createdByUserId === viewer.userId;
   return {
     report: task.assigneeUserId === viewer.userId && OPEN_STATUS.has(task.status),
@@ -468,13 +472,21 @@ export function taskActions(task: ApiTask, viewer: RoomViewer | null): TaskActio
     resume: asked && waitingForConnection(task),
     contract: asked && task.status !== 'cancelled',
     // Not done, or stuck on something a person fixed outside the room (a sign-in): send the same task again.
-    retry: (asked || task.assigneeUserId === viewer.userId) && needsPerson(task) && task.status === 'waiting' && task.approval !== 'required' && !task.hold,
+    retry: (asked || task.assigneeUserId === viewer.userId) && needsPerson(task) && task.status === 'waiting' && task.approval !== 'required' && !task.hold
+      && task.waitingReason !== '前置未完成',
+    // It waits for another task: whoever asked (for work Super Agent started, the employee's owner) may let it start.
+    startAnyway: (asked || (task.createdByUserId === 'super-agent' && task.assigneeUserId === viewer.userId))
+      && task.status === 'waiting' && (task.waitingReason === '前置未完成' || task.waitingReason === '等待上一步'),
+    // Something outside may have happened already: a person checked, and it did.
+    tookEffect: (asked || task.assigneeUserId === viewer.userId) && task.status === 'waiting' && task.waitingReason === '待核实',
   };
 }
 
 /** For a task that needs a person: what that person does next, in one sentence. */
 export function nextStepHint(task: Pick<ApiTask, 'status' | 'waitingReason'>): string | null {
   const kind = taskWaitKind(task);
+  if (task.waitingReason === '待核实' && kind) return '对外操作有没有生效还不确定，不会自动重试。先去核实：已经生效就点「已生效，算完成」，没有生效再点「重试」。';
+  if (task.waitingReason === '前置未完成' && kind) return '它等的前一个任务没有完成或已取消。可以先处理那个任务，也可以点「不等了，直接开始」，或取消。';
   if (kind === 'not_done') return '员工试过但没做成，原因见下方「结果与证据」。先把它说的问题解决（例如按提示登录），再点「重试」；不需要了就点「取消任务」。';
   if (kind === 'blocked') return '员工在等人处理（见状态里的原因）。处理好后点「重试」；不需要了就点「取消任务」。';
   if (task.status === 'reported' || task.status === 'outcome_unknown') return '员工已回报，看一下下方的结果是否符合要求；有问题就点「追问」。';
@@ -525,6 +537,9 @@ export function actorLabel(message: ApiMessage, viewer: RoomViewer | null, tasks
   return roomText(viewer && message.authorUserId === viewer.userId ? '我' : '同事', lang);
 }
 
+/** Who can move a blocked task on, as the server names them (room/board.ts). */
+const BLOCK_WHO: Record<string, string> = { requester: '发起人', computer_owner: '员工电脑的负责人', company_owner: '企业负责人', system: '系统自动处理' };
+
 const REFUSALS: Record<string, string> = {
   not_assignee: '只有被指派的同事能回报这条任务。',
   task_closed: '这条任务已经结束，不能再改。',
@@ -537,7 +552,7 @@ const REFUSALS: Record<string, string> = {
   employee_offline: '数字员工还没有重新连接。请先在「数字员工」里恢复它，再恢复这条任务。',
   contract_unchanged: '验收契约没有变化。',
   invalid_contract: '请写清楚怎样才算完成（不超过 2000 字）。',
-  not_waiting: '这条任务没有在等待连接。',
+  not_waiting: '这条任务现在不在等待这个操作的状态，可能刚刚已经变了。',
 };
 
 function newId(prefix: string): string {
@@ -1041,7 +1056,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   }
 
   /** report / review / cancel. The same click retried keeps its client id, so it lands once. */
-  async function act(task: ApiTask, action: 'report' | 'review' | 'cancel' | 'resume', text?: string) {
+  async function act(task: ApiTask, action: 'report' | 'review' | 'cancel' | 'resume' | 'start-anyway' | 'took-effect', text?: string) {
     if (acting) return;
     const key = `${action}:${task.id}:${text ?? ''}`;
     const id = actionId.current?.key === key ? actionId.current.id : newId(`web-${action}`);
@@ -1729,6 +1744,21 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                   </dd>
                 </div>
               ) : null}
+              {openTask.progress && OPEN_STATUS.has(openTask.status) ? (
+                <div>
+                  <dt>{t('进度')}</dt>
+                  <dd data-progress>{openTask.progress.text}{openTask.progress.next ? <><br /><small>{t('下一步：')}{openTask.progress.next}</small></> : null}</dd>
+                </div>
+              ) : null}
+              {openTask.block && openTask.status === 'waiting' ? (
+                <div>
+                  <dt>{t('为什么停着')}</dt>
+                  <dd data-block>
+                    {openTask.block.reason}<br />
+                    <small>{t('能处理的人：')}{t(BLOCK_WHO[openTask.block.who] ?? '发起人')} · {t('下次检查：')}{new Date(openTask.block.nextCheckAt).toLocaleString(lang === 'en' ? 'en-NZ' : 'zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}</small>
+                  </dd>
+                </div>
+              ) : null}
               {openTask.followupTo ? (
                 <div>
                   <dt>{t('追问自')}</dt>
@@ -1833,6 +1863,8 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
               {may.review ? <button type="button" data-review disabled={acting || openTask.verification === 'failed'} onClick={() => void act(openTask, 'review')}>{t('复核通过')}</button> : null}
               {may.followup ? <button type="button" onClick={() => startFollowup(openTask)}>{t('追问')}</button> : null}
               {may.retry ? <button type="button" data-retry disabled={acting || sending} onClick={() => void retryTask(openTask)}>{t('重试')}</button> : null}
+              {may.tookEffect ? <button type="button" data-took-effect disabled={acting} onClick={() => void act(openTask, 'took-effect')}>{t('已生效，算完成')}</button> : null}
+              {may.startAnyway ? <button type="button" data-start-anyway disabled={acting} onClick={() => void act(openTask, 'start-anyway')}>{t('不等了，直接开始')}</button> : null}
               {may.resume ? <button type="button" disabled={acting} onClick={() => void act(openTask, 'resume')}>{t('恢复任务')}</button> : null}
               {may.cancel ? <button type="button" disabled={acting} onClick={() => void act(openTask, 'cancel')}>{t('取消任务')}</button> : null}
             </div>

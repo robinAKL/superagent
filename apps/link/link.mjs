@@ -489,7 +489,7 @@ export class WorkerLink {
     const expected = Buffer.from('Bearer ' + secret);
     const server = createServer(async (req, res) => {
       const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open|schedule|person-said|claim)$/.exec(req.url ?? '')?.[1];
+      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open|schedule|board|board-claim|progress|external|topic-start|topics|person-said|claim)$/.exec(req.url ?? '')?.[1];
       const given = Buffer.from(String(req.headers.authorization ?? ''));
       if (req.method !== 'POST' || !op) return reply(404, {});
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, {});
@@ -527,6 +527,17 @@ export class WorkerLink {
         ...(typeof body?.work === 'string' ? { work: body.work.slice(0, 4000) } : {}),
         ...(typeof body?.target === 'string' ? { target: body.target.slice(0, 200) } : {}),
         ...(body?.rule && typeof body.rule === 'object' && !Array.isArray(body.rule) ? { rule: body.rule } : {}),
+        // The shared board: which task to read, what to claim, how far the work is, an outside action, a discussion.
+        ...(typeof body?.task === 'string' ? { task: body.task.slice(0, 20) } : {}),
+        ...(typeof body?.object === 'string' ? { object: body.object.slice(0, 300) } : {}),
+        ...(typeof body?.text === 'string' ? { text: body.text.slice(0, 1000) } : {}),
+        ...(typeof body?.next === 'string' ? { next: body.next.slice(0, 400) } : {}),
+        ...(typeof body?.state === 'string' ? { state: body.state.slice(0, 20) } : {}),
+        ...(typeof body?.question === 'string' ? { question: body.question.slice(0, 1000) } : {}),
+        ...(Array.isArray(body?.participants) ? { participants: body.participants.filter((item) => typeof item === 'string').slice(0, 20).map((item) => item.slice(0, 120)) } : {}),
+        ...(typeof body?.summarizer === 'string' ? { summarizer: body.summarizer.slice(0, 120) } : {}),
+        ...(typeof body?.minutes === 'number' ? { minutes: body.minutes } : {}),
+        ...(typeof body?.rounds === 'number' ? { rounds: body.rounds } : {}),
         roomTaskId: job.id,
       };
       try {

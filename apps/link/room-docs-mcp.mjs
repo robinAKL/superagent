@@ -126,6 +126,53 @@ export const TOOLS = [
     },
   },
   {
+    name: 'room_board',
+    description: 'The live task board of the group of the current task: for each task the employee in charge, its state, progress, when it was last updated, what blocks it (why, who can resolve it, when it is checked next), the next step, what it claimed, and its result with links. Look here before you start, so that you do not redo what another employee is doing or has done. With task (for example "T-12") it returns that one task with its full report.',
+    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'Optional: one task number, for example T-12.' } } },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'room_claim',
+    description: 'Claim one thing before you change it, when another employee could be changing it too: a file, a web page, a document, a pull request. Only one task holds it at a time. granted false means another task has it: do not change it; read that task with room_board and build on it, or say so in your report. The claim ends with your task.',
+    inputSchema: { type: 'object', required: ['object'], properties: { object: { type: 'string', description: 'What you are going to change, exactly: a path with its repository, a full URL, or "repository PR #12".' } } },
+  },
+  {
+    name: 'room_progress',
+    description: 'Update your task on the shared board, where the people and the other employees see it: what is done so far and what you do next. Use it when a stage is finished in longer work. It posts nothing in the conversation.',
+    inputSchema: {
+      type: 'object', required: ['text'],
+      properties: { text: { type: 'string', description: 'What is done so far, in one or two sentences.' }, next: { type: 'string', description: 'What you do next.' } },
+    },
+  },
+  {
+    name: 'room_external',
+    description: 'Register something that takes effect outside this computer and must not happen twice (publish, send, deploy, delete, pay). Call it with state "started" right before you do it, "confirmed" once you have seen that it took effect, or "failed" when you are sure it did not happen. If your run is lost in between, the task is held as 待核实 for a person to check instead of being done again.',
+    inputSchema: {
+      type: 'object', required: ['what', 'state'],
+      properties: { what: { type: 'string', description: 'The action, short, for example "在小红书发布 12 月第一篇笔记".' }, state: { type: 'string', enum: ['started', 'confirmed', 'failed'] } },
+    },
+  },
+  {
+    name: 'room_topic_start',
+    description: 'Start a discussion (一起讨论) between two to six employees of this group when a decision really needs several views. Each proposes on its own, then looks for what is wrong with the others (two rounds), then one sums up. At the deadline there is always a conclusion, or options for the people to choose from. It runs by itself: do not wait for it, and do not start one for something you can decide or look up yourself. Read the outcome with room_topics.',
+    inputSchema: {
+      type: 'object', required: ['question', 'participants'],
+      properties: {
+        question: { type: 'string', description: 'The one question to decide, with what everyone needs to know to answer it (at most 1000 characters).' },
+        participants: { type: 'array', items: { type: 'string' }, description: 'The names of the employees that take part, as in the group.' },
+        summarizer: { type: 'string', description: 'Who sums up: one of the participants. The first one when left out.' },
+        minutes: { type: 'number', description: 'How long it may take. 10 when left out.' },
+        rounds: { type: 'number', description: '1 to 3. 2 when left out.' },
+      },
+    },
+  },
+  {
+    name: 'room_topics',
+    description: 'The latest discussions (一起讨论) of this group: the question, who takes part, what was said, when it must end, and the conclusion or the options still to be decided.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: 'room_document_upload',
     description: 'Upload a file from the project folder to the command room: it appears in the room conversation as your message, where the people and other employees can open and download it (for example the deliverable of this task). At most 20 MB.',
     inputSchema: {
@@ -199,7 +246,8 @@ async function call(op, body, env, fetcher) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.', secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.', too_many_requests: 'You already have many open credential requests. Wait for them first.', bad_label: 'label is required (at most 80 characters).', missing_title: 'title is required.', bad_schedule: 'The schedule request could not be read: give op, and for create also title, work and when.', no_person: 'This work was started by the calendar or by Super Agent, not asked by a person: a schedule can only be set up when a person asks for it.', task_closed: 'This work is already finished or cancelled: nothing to open.' }[data?.error];
+    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.', secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.', too_many_requests: 'You already have many open credential requests. Wait for them first.', bad_label: 'label is required (at most 80 characters).', missing_title: 'title is required.', bad_schedule: 'The schedule request could not be read: give op, and for create also title, work and when.', no_person: 'This work was started by the calendar or by Super Agent, not asked by a person: a schedule can only be set up when a person asks for it.', task_closed: 'This work is already finished or cancelled: nothing to open.', not_found: 'This Super Agent does not offer that yet. Go on without it.', run_replaced: 'This run was replaced by a newer one of the same task: stop here and change nothing more.', already_done: 'This was already confirmed as done by an earlier run of this task. Do not do it again.', in_discussion: 'This is a turn in a discussion: give your view only.', missing_object: 'object is required.', missing_progress: 'text is required.', bad_state: 'state must be started, confirmed or failed.', invalid_topic: 'A discussion needs a question, two to six participants, a summarizer who is one of them, at least 2 minutes and 1 to 3 rounds.', employee_not_found: 'Someone named is not an employee of this group, or is paused. Use the names as in the group.', too_many_topics: 'This group already has many discussions running. Wait for one to end.', room_not_found: 'There is no discussion in this conversation: only in a group.' }[data?.error];
+    if (op === 'board' && data?.error === 'task_not_found' && body.task) throw new Error('No such task on the board, or it is not visible to you.');
     throw new Error(reason ?? `Room documents request failed (HTTP ${response.status}).`);
   }
   return data;
@@ -285,6 +333,33 @@ export async function runTool(name, args = {}, { env = process.env, fetcher = fe
     const { ok, message } = await call('schedule', body, env, fetcher);
     return { ok: Boolean(ok), message, note: ok ? 'Tell the person this, in their language. Do not set up any timer on this computer as well.' : 'It was not done. Tell the person why, as the message says.' };
   }
+  if (name === 'room_board') {
+    const task = typeof args.task === 'string' ? args.task.trim() : '';
+    return call('board', task ? { task } : {}, env, fetcher);
+  }
+  if (name === 'room_claim') {
+    if (typeof args.object !== 'string' || !args.object.trim()) throw new Error('object is required.');
+    const taken = await call('board-claim', { object: args.object.trim().slice(0, 300) }, env, fetcher);
+    return { ...taken, note: taken.granted ? 'It is yours until this task ends.' : 'Another task has it. Do not change it: look at that task first (room_board), then build on its result or say in your report what still has to be done.' };
+  }
+  if (name === 'room_progress') {
+    if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('text is required.');
+    return call('progress', { text: args.text.trim(), ...(typeof args.next === 'string' && args.next.trim() ? { next: args.next.trim() } : {}) }, env, fetcher);
+  }
+  if (name === 'room_external') {
+    if (typeof args.what !== 'string' || !args.what.trim()) throw new Error('what is required.');
+    const { external } = await call('external', { text: args.what.trim(), state: String(args.state ?? '') }, env, fetcher);
+    return { external, note: args.state === 'started' ? 'Do it once now, check that it took effect, then call room_external with "confirmed" (or "failed" if you are sure it did not happen).' : 'Noted.' };
+  }
+  if (name === 'room_topic_start') {
+    if (typeof args.question !== 'string' || !args.question.trim() || !Array.isArray(args.participants)) throw new Error('question and participants are required.');
+    const { topic } = await call('topic-start', {
+      question: args.question.trim(), participants: args.participants,
+      ...(typeof args.summarizer === 'string' ? { summarizer: args.summarizer } : {}), ...(typeof args.minutes === 'number' ? { minutes: args.minutes } : {}), ...(typeof args.rounds === 'number' ? { rounds: args.rounds } : {}),
+    }, env, fetcher);
+    return { topic, note: 'It runs by itself and ends in the group. Go on with your own work; room_topics shows how it ended.' };
+  }
+  if (name === 'room_topics') return call('topics', {}, env, fetcher);
   if (name === 'room_document_upload') {
     const path = insideFolder(folder, args.path, { mustExist: true });
     if (!path || !statSync(path).isFile()) throw new Error('path must be an existing file inside the project folder.');

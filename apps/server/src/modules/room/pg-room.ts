@@ -1,5 +1,6 @@
 import type { ResultEvidence, ResultHold, ResultVerification } from './result-gate.js';
 import { cleanBrief, type AwaitingAnswer, type McpShare, type Milestone, type MessageAttachment, type MessageKind, type PromptSnapshot, type RoomInfo, type RoomSnapshot, type RoomTask, type TaskBrief, type TaskContract } from './room.js';
+import type { Topic } from './topics.js';
 import {
   LOAD_MEMBERS_SQL, LOAD_ROOM_TENANTS_SQL, LOAD_ROOMS_SQL, UPSERT_ROOM_SQL,
   LOAD_MESSAGES_SQL,
@@ -64,6 +65,12 @@ interface TaskContext {
   doneWhen?: string | null;
   notes?: string[] | null;
   after?: string | null;
+  block?: RoomTask['block'];
+  progress?: RoomTask['progress'];
+  external?: RoomTask['external'];
+  relatedTo?: string | null;
+  duplicateOf?: string | null;
+  topic?: RoomTask['topic'];
 }
 
 const KINDS = new Set<MessageKind>(['message', 'reply', 'report', 'review', 'cancel', 'hold', 'resume', 'contract', 'nudge']);
@@ -91,6 +98,7 @@ interface RoomRow {
   mcp_shares?: unknown;
   folder?: string | null;
   direct_employee_id?: string | null;
+  topics?: unknown;
 }
 
 function jsonList<T>(value: unknown): T[] {
@@ -214,6 +222,12 @@ export function roomWrites(snapshot: RoomSnapshot, tenantId: string): RoomWrite[
         doneWhen: task.doneWhen ?? null,
         notes: task.notes?.length ? task.notes : null,
         after: task.after ?? null,
+        block: task.block ?? null,
+        progress: task.progress ?? null,
+        external: task.external ?? null,
+        relatedTo: task.relatedTo ?? null,
+        duplicateOf: task.duplicateOf ?? null,
+        topic: task.topic ?? null,
       } satisfies TaskContext),
     ], `t:${task.id}`);
   }
@@ -226,7 +240,7 @@ export function roomWrites(snapshot: RoomSnapshot, tenantId: string): RoomWrite[
       room.employeeIds === null ? null : JSON.stringify(room.employeeIds), JSON.stringify(people),
       room.createdByUserId, room.createdAt, room.archivedAt,
       JSON.stringify(room.milestones ?? []), JSON.stringify(room.mcpShares ?? []), room.folder ?? null,
-      room.direct?.employeeId ?? null,
+      room.direct?.employeeId ?? null, JSON.stringify(room.topics ?? []),
     ], `r:${room.id}`);
   }
   for (const member of snapshot.members) {
@@ -267,6 +281,7 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
     archivedAt: iso(row.archived_at),
     milestones: jsonList<Milestone>(row.milestones),
     mcpShares: jsonList<McpShare>(row.mcp_shares),
+    topics: jsonList<Topic>(row.topics),
     ...(row.folder ? { folder: row.folder } : {}),
     ...(row.direct_employee_id ? { direct: { employeeId: row.direct_employee_id } } : {}),
   }));
@@ -321,6 +336,12 @@ export async function loadRoomRows(db: Queryable, tenantId: string): Promise<Roo
         ...(typeof context.doneWhen === 'string' && context.doneWhen ? { doneWhen: context.doneWhen } : {}),
         ...(Array.isArray(context.notes) && context.notes.length ? { notes: context.notes.filter((note): note is string => typeof note === 'string') } : {}),
         ...(typeof context.after === 'string' && context.after ? { after: context.after } : {}),
+        ...(context.block ? { block: context.block } : {}),
+        ...(context.progress ? { progress: context.progress } : {}),
+        ...(context.external ? { external: context.external } : {}),
+        ...(context.relatedTo ? { relatedTo: context.relatedTo } : {}),
+        ...(context.duplicateOf ? { duplicateOf: context.duplicateOf } : {}),
+        ...(context.topic ? { topic: context.topic } : {}),
       };
     }),
     members: [...byRoom.entries()].map(([roomId, userIds]) => ({ roomId, userIds })),

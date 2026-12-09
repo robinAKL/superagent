@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { PgClaimStore } from './claims.js';
 import { loadRoomRows, saveRoomRows } from './pg-room.js';
 import { CommandRoom, type EmployeeRef } from './room.js';
 
@@ -65,6 +67,8 @@ CREATE TABLE "${SCHEMA}".rooms (
   folder text,
   -- migration 0034 (one-to-one chats with a digital employee)
   direct_employee_id text,
+  -- migration 0038 (the group's discussions)
+  topics jsonb NOT NULL DEFAULT '[]'::jsonb,
   PRIMARY KEY (tenant_id, id)
 );
 `;
@@ -101,6 +105,57 @@ function bound(pool: pg.Pool) {
     },
   };
 }
+
+live('of many claims at the same moment exactly one stands, and the claim of a finished task passes to exactly one', async () => {
+  await withDatabase(async (pool) => {
+    // The table as the migration makes it, in this test's schema (its grant is for a role that may not exist here).
+    const sql = readFileSync(new URL('../../../migrations/0038_room_board.sql', import.meta.url), 'utf8');
+    const db = bound(pool);
+    for (const part of sql.split(';').map((item) => item.replace(/^s*--.*$/gm, '').trim()).filter((item) => item && !item.startsWith('GRANT'))) await db.query(part, []);
+    const wide = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+    try {
+      // Each server process has its own store, as during a deploy.
+      const stores = Array.from({ length: 10 }, () => new PgClaimStore(bound(wide)));
+      for (let round = 0; round < 10; round += 1) {
+        const claim = (n: number) => ({ tenantId: 't', roomId: 'r', key: `object:file-${round}`, taskId: `task-${n}`, employeeId: `emp-${n}` });
+        const first = await Promise.all(stores.map((store, n) => store.claim(claim(n))));
+        const winner = first.findIndex((item) => item.granted);
+        expect(first.filter((item) => item.granted)).toHaveLength(1);
+        expect(new Set(first.map((item) => item.holder))).toEqual(new Set([`task-${winner}`]));
+        expect((await stores[0]!.claim(claim(winner))).granted).toBe(true);
+        const next = await Promise.all(stores.map((store, n) => (n === winner ? null : store.claim(claim(n), `task-${winner}`))));
+        expect(next.filter((item) => item?.granted)).toHaveLength(1);
+      }
+      expect([...(await stores[0]!.objects('t', 'r')).values()].flat()).toHaveLength(10);
+    } finally {
+      await wide.end();
+    }
+  });
+});
+
+live('what the shared board keeps on tasks and groups survives a restart', async () => {
+  await withDatabase(async (pool) => {
+    const db = bound(pool);
+    const people: EmployeeRef[] = [...employees, { id: 'emp-ops', name: '运营员工', ownerUserId: 'user-ops', status: 'active' }];
+    const owner = { userId: 'user-owner', roles: ['owner' as const], projectScopes: [] };
+    const service = new CommandRoom(people);
+    const { tasks } = service.post({ roomId: 'room-1', tenantId: 't', authorUserId: 'user-owner', body: '分工', clientMessageId: 'b1', understood: { team: [
+      { employeeId: 'emp-sales', work: '写初稿' }, { employeeId: 'emp-ops', work: '校对', after: 'emp-sales' },
+    ] } });
+    service.noteProgress(tasks![0]!, '一半', '收尾');
+    service.noteExternal(tasks![0]!, '发布笔记', 'started');
+    service.relate(tasks![1]!, tasks![0]!.id);
+    service.supervise();
+    service.startTopic({ roomId: 'room-1', tenantId: 't', viewer: owner, question: '标题用哪个？', participants: ['emp-sales', 'emp-ops'], clientMessageId: 'topic' });
+    await saveRoomRows(db, service.snapshot(), 't');
+    const restored = CommandRoom.restore(people, await loadRoomRows(db, 't'));
+    const [one, two, turn] = restored.listTasks(owner);
+    expect(one).toMatchObject({ progress: { text: '一半', next: '收尾' }, external: { what: '发布笔记', state: 'started' } });
+    expect(two).toMatchObject({ after: one!.id, relatedTo: one!.id, block: { reason: '等 T-1 完成', who: 'system' } });
+    expect(restored.listTopics(owner, 'room-1')).toEqual(service.listTopics(owner, 'room-1'));
+    expect(turn!.topic).toEqual({ id: restored.listTopics(owner, 'room-1')[0]!.id, round: 1 });
+  });
+});
 
 live('a message Super Agent was still reading survives a restart with who said it, and is let go once answered', async () => {
   await withDatabase(async (pool) => {

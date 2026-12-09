@@ -241,7 +241,7 @@ it('one message with work for two employees is split: the second starts by itsel
   expect(first.task).toBeTruthy();
 });
 
-it('a step that is cancelled takes with it what waited for its result; the room owner gets an acknowledgment for a message for nobody', async () => {
+it('a step that is cancelled blocks what waited for its result, for whoever asked to decide; a message for nobody gets no answer', async () => {
   const s = await setup((input) => input.body.includes('午饭') ? { silent: true } : { team: [
     { employeeId: 'emp-browser', work: '打开视频并总结' }, { employeeId: 'emp-maker', work: '按总结创作视频', after: 'emp-browser' },
   ] });
@@ -249,7 +249,7 @@ it('a step that is cancelled takes with it what waited for its result; the room 
   const [open, make] = roomState.current.listTasks(owner);
   const cancelled = await s.app.inject({ method: 'POST', url: `/room/tasks/${open!.id}/cancel`, payload: { clientMessageId: 'x1' } });
   expect(cancelled.statusCode).toBe(200);
-  expect(roomState.current.listTasks(owner).map((task) => task.status)).toEqual(['cancelled', 'cancelled']);
+  expect(roomState.current.listTasks(owner).map((task) => [task.status, task.waitingReason])).toEqual([['cancelled', null], ['waiting', '前置未完成']]);
   expect(await s.poll(maker)).toEqual([]);
   expect(make!.after).toBe(open!.id);
 

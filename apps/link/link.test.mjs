@@ -615,6 +615,10 @@ test('install, sign-in and connect steps asked from the web page reach the tray;
 test("the employee's client reaches the room documents of its own task through a loopback bridge with a task secret", async (t) => {
   process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '';
   t.after(() => { process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1'; });
+  const BOARD_CALLS = [
+    ['board', { task: 'T-1' }], ['board-claim', { object: 'a.ts' }], ['progress', { text: '一半', next: '收尾' }], ['external', { text: '发布', state: 'started' }],
+    ['topic-start', { question: '哪个？', participants: ['甲', '乙'], summarizer: '乙', minutes: 5, rounds: 2 }], ['topics', {}],
+  ];
   const seen = {};
   const f = await fixture(t, 'codex', {
     launch: (project, prompt, session, notify, approver, options) => {
@@ -627,6 +631,8 @@ test("the employee's client reaches the room documents of its own task through a
         seen.list = await (await post('list', 'Bearer ' + secret, { roomTaskId: 'someone-else' })).json();
         const missing = await post('read', 'Bearer ' + secret, { documentId: 'doc_9' });
         seen.missing = [missing.status, await missing.json()];
+        // The shared board's calls go to Super Agent with only the fields they have; "claim" stays the computer's own.
+        for (const [op, body] of BOARD_CALLS) await post(op, 'Bearer ' + secret, { ...body, roomTaskId: 'someone-else', extra: 'x' });
         return { result: 'done' };
       })();
       return { completed, cancel: () => {} };
@@ -643,7 +649,8 @@ test("the employee's client reaches the room documents of its own task through a
   assert.deepEqual(seen.missing, [404, { error: 'document_not_found' }]);
   // Always as this task: the client cannot name another one.
   const forwarded = f.requests.filter(({ path }) => path.includes('/room-documents/'));
-  assert.deepEqual(forwarded.map(({ body }) => body.roomTaskId), ['task1', 'task1']);
+  assert.deepEqual([...new Set(forwarded.map(({ body }) => body.roomTaskId))], ['task1']);
+  assert.deepEqual(forwarded.slice(2).map(({ path, body }) => [path.split('/').pop(), body]), BOARD_CALLS.map(([op, body]) => [op, { ...body, roomTaskId: 'task1' }]));
   // The bridge is closed once the task is over.
   await assert.rejects(fetch(`${seen.options.roomDocs.url}/list`, { method: 'POST' }));
 });

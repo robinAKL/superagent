@@ -3,6 +3,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { enterTenant } from '../../tenancy.js';
 import { createHash } from 'node:crypto';
 import { documentView, flushRoom, roomState, shareWorkerFile, taskKnowledgeRead, taskKnowledgeSearch, workerSecretAction, WorkerSecretError } from '../room/index.js';
+import { claimStore, objectKey } from '../room/claims.js';
 import { redactFor } from '../room/secrets.js';
 import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
 import { DEFAULT_ROOM_ID, taskCode, type RoomTask } from '../room/room.js';
@@ -227,6 +228,40 @@ export async function announceMcpChanges(device: WorkerRecord, before: McpServer
   if (said) await flushRoom();
 }
 
+/**
+ * Before an employee starts: one write decides that this task, and no other, is the work of that message for that
+ * employee. A task the same message made a second time (delivered twice, or read by the old and the new server during
+ * a deploy) does not get it: it is withdrawn and points at the one that has it.
+ */
+async function ownsDelivery(task: RoomTask): Promise<boolean> {
+  const { granted, holder } = await claimStore().claim({
+    tenantId: task.tenantId, roomId: task.roomId, key: roomState.current.deliveryKeyOf(task), taskId: task.id, employeeId: task.employeeId,
+  });
+  if (granted) return true;
+  roomState.current.markDuplicate(task, holder);
+  await flushRoom();
+  return false;
+}
+
+/**
+ * Sends what may start now (the next steps, the next turns of a discussion) to their computers, all at once, and stops
+ * turns a discussion no longer waits for. One computer that cannot be reached does not hold up the others.
+ */
+export async function sendStarted(tenantId: string, start: readonly RoomTask[]): Promise<void> {
+  const failed = (error: unknown) => console.warn(`room next step was not sent: ${error instanceof Error ? error.message : String(error)}`);
+  for (const task of roomState.current.takeOverdueTurns()) await stopRoomRun(task).catch(failed);
+  for (const employeeId of new Set(start.map((task) => task.employeeId))) {
+    if (employeeId) await dispatchWaitingRoomTasks(tenantId, employeeId).catch(failed);
+  }
+}
+
+/** Takes a task back from the computer it was sent to (it now waits for another one). It goes out later as a new run. */
+export async function withdrawRoomDispatch(task: RoomTask): Promise<void> {
+  await stopRoomRun(task);
+  await workersState.registry.releaseRoomDispatch(task.tenantId, task.id);
+  task.watch = { state: '', since: new Date(workersState.now()).toISOString(), attempts: 0, nudges: 0, lastNudgeAt: null, ...task.watch, sends: sendNumber(task) + 1 };
+}
+
 export async function dispatchWaitingRoomTasks(tenantId: string, employeeId: string): Promise<number> {
   let sent = 0;
   for (const task of roomState.current.dispatchableTasks(tenantId, employeeId)) {
@@ -234,6 +269,7 @@ export async function dispatchWaitingRoomTasks(tenantId: string, employeeId: str
     if (!target) continue;
     task.projectId = target.projectId;
     await flushRoom();
+    if (!(await ownsDelivery(task))) continue;
     if (await workersState.registry.appendEvent(task.tenantId, target.workerId, 'wake', {
       roomTaskId: roomRunId(task.id, sendNumber(task)), projectId: target.projectId, prompt: roomState.current.dispatchPrompt(task), attempt: sendNumber(task),
       chat: task.roomId,
@@ -271,6 +307,7 @@ function saidOf(task: RoomTask, attempt: number): { said?: { roomId: string; use
 const sendNumber = (task: RoomTask) => task.watch?.sends ?? task.watch?.attempts ?? 0;
 
 export async function queueRoomDispatch(task: RoomTask, target: { workerId: string; projectId: string }, attempt = sendNumber(task)): Promise<void> {
+  if (!(await ownsDelivery(task))) return;
   await workersState.registry.appendEvent(task.tenantId, target.workerId, 'wake', {
     roomTaskId: roomRunId(task.id, attempt),
     projectId: target.projectId,
@@ -317,6 +354,12 @@ export async function retryRoomDispatch(task: RoomTask): Promise<boolean> {
   await queueRoomDispatch(task, target, sendNumber(task) + 1);
   return true;
 }
+
+/** What an employee's call on the shared board may be refused with. */
+const BOARD_ERRORS: Record<string, number> = {
+  task_not_found: 404, room_not_found: 404, run_replaced: 409, task_closed: 409, already_done: 409, in_discussion: 409, too_many_topics: 409,
+  missing_object: 400, missing_progress: 400, bad_state: 400, invalid_topic: 400, employee_not_found: 400,
+};
 
 const isManager = (roles: readonly string[]) => roles.includes('owner') || roles.includes('admin');
 /** Self-service routes let any signed-in member act on their own computer; everything else stays admin/owner. */
@@ -1045,9 +1088,7 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     // What was waiting for this task's result starts now, each on its own employee's computer.
     const next = action === 'report' ? roomState.current.startAfter(id) : [];
     await flushRoom();
-    for (const employeeId of new Set(next.map((task) => task.employeeId))) {
-      if (employeeId) await dispatchWaitingRoomTasks(worker.tenantId, employeeId).catch((error: unknown) => req.log.warn({ err: error }, 'room next step was not sent'));
-    }
+    await sendStarted(worker.tenantId, next);
     return message;
   });
 
@@ -1067,15 +1108,94 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     return bound ? task : null;
   }
 
+  const BOARD_ACTIONS = ['board', 'board-claim', 'progress', 'external', 'topic-start', 'topics'] as const;
+
+  /** The shared board as an employee uses it while it works a task: always as the person who answers for it may see. */
+  async function boardAction(task: RoomTask, action: typeof BOARD_ACTIONS[number], body: Record<string, unknown>): Promise<unknown> {
+    const room = roomState.current;
+    const viewer = room.employeeViewer(task);
+    const text = (value: unknown, max: number) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+    const entries = async () => room.board(viewer, task.roomId, await claimStore().objects(task.tenantId, task.roomId));
+    if (action === 'board') {
+      const code = text(body.task, 20);
+      if (!code) return { now: new Date(workersState.now()).toISOString(), tasks: await entries(), topics: room.listTopics(viewer, task.roomId).filter((topic) => topic.stage !== 'closed') };
+      const number = Number(/^(?:T-)?(\d{1,6})$/i.exec(code)?.[1] ?? NaN);
+      const found = Number.isFinite(number) ? room.taskByNumber(viewer, task.roomId, number) : null;
+      const entry = found ? room.boardItem(viewer, found.id, (await claimStore().objects(task.tenantId, task.roomId)).get(found.id)) : null;
+      if (!found || !entry) throw new Error('task_not_found');
+      return { task: entry, doneWhen: found.doneWhen ?? null, report: found.evidence?.fields.body?.slice(0, 20_000) ?? null };
+    }
+    if (action === 'topics') {
+      return { topics: room.listTopics(viewer, task.roomId).slice(-10) };
+    }
+    // Only the run in hand changes anything: one that was replaced no longer speaks for the task.
+    if (body.roomTaskId !== roomRunId(task.id, sendNumber(task))) throw new Error('run_replaced');
+    if (!['assigned', 'running', 'waiting'].includes(task.status)) throw new Error('task_closed');
+    if (action === 'board-claim') {
+      const name = text(body.object, 300);
+      const key = objectKey(name);
+      if (!key) throw new Error('missing_object');
+      const claim = { tenantId: task.tenantId, roomId: task.roomId, key, taskId: task.id, employeeId: task.employeeId };
+      let taken = await claimStore().claim(claim);
+      // Whoever had it is finished: it passes on, unless someone else was quicker.
+      if (!taken.granted && !room.holdsClaims(taken.holder)) taken = await claimStore().claim(claim, taken.holder);
+      if (taken.granted) return { granted: true, object: name };
+      room.relate(task, taken.holder);
+      await flushRoom();
+      return { granted: false, object: name, heldBy: room.boardItem(viewer, taken.holder) };
+    }
+    const clean = (value: string) => redactFor(task.tenantId, task.employeeId, value, Date.now()).catch(() => value);
+    if (action === 'progress') {
+      const progress = room.noteProgress(task, await clean(text(body.text, 1000)), await clean(text(body.next, 400)) || null);
+      await flushRoom();
+      return { progress };
+    }
+    if (action === 'external') {
+      const state = body.state;
+      if (state !== 'started' && state !== 'confirmed' && state !== 'failed') throw new Error('bad_state');
+      const external = room.noteExternal(task, await clean(text(body.text, 400)), state);
+      await flushRoom();
+      return { external };
+    }
+    // A discussion starts no further discussion, and neither does its summing up.
+    if (task.topic) throw new Error('in_discussion');
+    const people = room.roomEmployees(task.roomId);
+    const idOf = (value: unknown) => {
+      const name = text(value, 120).replace(/^@/, '');
+      return people.find((employee) => employee.id === name || employee.name === name)?.id ?? '';
+    };
+    const named = Array.isArray(body.participants) ? body.participants.slice(0, 20).map(idOf) : [];
+    const question = await clean(text(body.question, 1000));
+    const { topic, start } = room.startTopic({
+      roomId: task.roomId, tenantId: task.tenantId, viewer, question, participants: named,
+      ...(body.summarizer ? { summarizer: idOf(body.summarizer) || '?' } : {}),
+      ...(typeof body.minutes === 'number' ? { minutes: body.minutes } : {}), ...(typeof body.rounds === 'number' ? { rounds: body.rounds } : {}),
+      clientMessageId: `topic:${task.id}:${createHash('sha256').update(question).digest('hex').slice(0, 16)}`,
+      startedBy: { employeeId: task.employeeId, forUserId: task.createdByUserId && task.createdByUserId !== 'super-agent' ? task.createdByUserId : task.assigneeUserId },
+    });
+    await flushRoom();
+    await sendStarted(task.tenantId, start);
+    return { topic };
+  }
+
   const SECRET_ACTIONS = ['secret-list', 'secret-request', 'secret-wait', 'secret-value'] as const;
 
   app.post('/room-documents/:action', { bodyLimit: Math.ceil(MAX_DOCUMENT_BYTES / 3) * 4 + 64 * 1024 }, async (req, reply) => {
     const { action } = req.params as { action: string };
     const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown; secretId?: unknown; label?: unknown; kind?: unknown; note?: unknown; waitMs?: unknown; title?: unknown; doneWhen?: unknown };
-    if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read', 'task-open', 'schedule', ...SECRET_ACTIONS].includes(action)) return reply.code(404).send({ error: 'not_found' });
+    if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read', 'task-open', 'schedule', ...SECRET_ACTIONS, ...BOARD_ACTIONS].includes(action)) return reply.code(404).send({ error: 'not_found' });
     const worker = req.worker!;
     const task = await documentTask(worker, body.roomTaskId);
     if (!task) return reply.code(404).send({ error: 'task_not_found' });
+    if ((BOARD_ACTIONS as readonly string[]).includes(action)) {
+      try {
+        return await boardAction(task, action as typeof BOARD_ACTIONS[number], body as Record<string, unknown>);
+      } catch (error) {
+        const status = BOARD_ERRORS[(error as Error).message];
+        if (!status) throw error;
+        return reply.code(status).send({ error: (error as Error).message });
+      }
+    }
     // The employee found that what it was told in conversation is real work: it goes on the board as a task, with
     // the title and done-when the employee gives it. A task already on the board only gains a missing done-when.
     if (action === 'task-open') {
