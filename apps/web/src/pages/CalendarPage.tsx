@@ -13,7 +13,7 @@ type OccurrenceState = 'planned' | 'suggested' | 'ran' | 'skipped' | 'failed' | 
 export interface CalendarSchedule {
   id: string; title: string; description: string; rule: Rule; ruleText: string; ruleTextEn: string;
   status: 'suggested' | 'active' | 'paused' | 'dismissed'; origin: 'analysis' | 'manual';
-  employeeId: string | null; employeeName: string | null; participants: { id: string; name: string }[];
+  employeeId: string | null; employeeName: string | null; group?: boolean; participants: { id: string; name: string }[];
   evidence: { title: string; locator: string; quote: string } | null; skips: string[];
   next: string[]; occurrences: { stamp: string; at: string; state: OccurrenceState; taskId: string | null; note: string }[];
   employeeOnline: boolean;
@@ -25,7 +25,7 @@ const TEXT = {
     title: 'Calendar', lead: 'Which digital employee runs which workflow, on which day and at what time.',
     month: 'Month', week: 'Week', today: 'Today', prev: 'Previous', next: 'Next', add: 'New schedule',
     suggestions: 'Analysis suggested {n} scheduled workflows from your documents. Review them before they run.', review: 'Review',
-    employees: 'Digital employees', all: 'All', unassigned: 'Not assigned', none: 'Nothing scheduled in this period.',
+    employees: 'Digital employees', all: 'All', unassigned: 'Not assigned', wholeGroup: 'The whole group', none: 'Nothing scheduled in this period.',
     empty: 'No schedules yet. When analysis finds a workflow your documents say runs on a cadence, it appears here as a suggestion.',
     more: '+{n} more', close: 'Close',
     s_suggested: 'Suggested', s_active: 'On', s_paused: 'Paused',
@@ -44,7 +44,7 @@ const TEXT = {
     title: '日历', lead: '哪天什么时间，哪位数字员工按哪个流程开工。',
     month: '月', week: '周', today: '今天', prev: '上一段', next: '下一段', add: '新建日程',
     suggestions: '分析从你的资料里找到 {n} 个定时流程，确认后才会运行。', review: '去确认',
-    employees: '数字员工', all: '全部', unassigned: '待指派', none: '这段时间没有安排。',
+    employees: '数字员工', all: '全部', unassigned: '待指派', wholeGroup: '整个群', none: '这段时间没有安排。',
     empty: '还没有日程。分析发现资料里写明按时执行的流程时，会作为建议出现在这里。',
     more: '还有 {n} 个', close: '关闭',
     s_suggested: '建议', s_active: '已启用', s_paused: '已暂停',
@@ -187,11 +187,11 @@ export function CalendarPage() {
               <span className="cal-date">{view === 'week' ? `${day.getMonth() + 1}/${day.getDate()}` : day.getDate()}</span>
               {items.slice(0, limit).map((item) => (
                 <button key={item.schedule.id + item.stamp} type="button" className={`cal-entry c${colorOf(item.schedule.employeeId)}`} data-state={item.state}
-                  title={`${time(item.at)} ${item.schedule.title} · ${item.schedule.employeeName ?? t('unassigned')} · ${t(`o_${item.state}`)}`}
+                  title={`${time(item.at)} ${item.schedule.title} · ${item.schedule.employeeName ?? t(item.schedule.group ? 'wholeGroup' : 'unassigned')} · ${t(`o_${item.state}`)}`}
                   onClick={() => setOpen({ id: item.schedule.id, stamp: item.stamp })}>
                   <span className="cal-entry-time">{time(item.at)}</span>
                   <span className="cal-entry-title">{item.schedule.title}</span>
-                  {view === 'week' ? <span className="cal-entry-who">@{item.schedule.employeeName ?? t('unassigned')}</span> : null}
+                  {view === 'week' ? <span className="cal-entry-who">@{item.schedule.employeeName ?? t(item.schedule.group ? 'wholeGroup' : 'unassigned')}</span> : null}
                 </button>
               ))}
               {items.length > limit ? <span className="cal-more">{t('more', { n: items.length - limit })}</span> : null}
@@ -230,7 +230,7 @@ function ScheduleDrawer({ schedule, stamp, employees, canManage, onClose, onChan
   const [lang] = useLang();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
-  const [employeeId, setEmployeeId] = useState(schedule.employeeId ?? '');
+  const [employeeId, setEmployeeId] = useState(schedule.employeeId ?? (schedule.group ? 'group' : ''));
   const [editing, setEditing] = useState(false);
   const occurrence = stamp ? schedule.occurrences.find((item) => item.stamp === stamp) : undefined;
 
@@ -261,8 +261,9 @@ function ScheduleDrawer({ schedule, stamp, employees, canManage, onClose, onChan
           }}>
             <option value="">{t('pick')}</option>
             {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
+            {schedule.group ? <option value="group">{t('wholeGroup')}</option> : null}
           </select>
-        : schedule.employeeName ?? t('unassigned')}
+        : schedule.employeeName ?? t(schedule.group ? 'wholeGroup' : 'unassigned')}
         {schedule.employeeId && !schedule.employeeOnline && schedule.status === 'active' ? <p className="helper">{t('offline')}</p> : null}</dd></div>
       {schedule.participants.length ? <div><dt>{t('with')}</dt><dd>{schedule.participants.map((item) => '@' + item.name).join('、')}</dd></div> : null}
       {schedule.evidence ? <div><dt>{t('source')}</dt><dd><blockquote className="cal-quote">“{schedule.evidence.quote}”</blockquote>

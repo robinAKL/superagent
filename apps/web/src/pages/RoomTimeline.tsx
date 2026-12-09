@@ -10,7 +10,7 @@ import type { Lang } from '../i18n';
 interface Milestone { id: string; title: string; due: string; doneAt: string | null; createdBy: string }
 interface TimelineTask { id: string; code: string; title: string; status: string; state: string; employee: string | null; startedAt: string | null; completedAt: string | null }
 interface Timeline { milestones: Milestone[]; tasks: TimelineTask[]; canEdit: boolean }
-interface GroupSchedule { id: string; title: string; ruleText: string; ruleTextEn: string; status: string; employeeName: string | null; next: string[] }
+interface GroupSchedule { id: string; title: string; ruleText: string; ruleTextEn: string; status: string; employeeName: string | null; group?: boolean; next: string[] }
 interface GroupSchedules { schedules: GroupSchedule[]; canManage: boolean; employees: Array<{ id: string; name: string }> }
 interface GroupWorkflow { id: string; sopId: string; title: string; completion: string; roomId: string | null }
 
@@ -20,7 +20,7 @@ const COPY = {
     done: 'Done', reopen: 'Reopen', remove: 'Remove', overdue: 'overdue', today: 'due today', tasks: 'Work in this group', noTasks: 'No tasks here yet.',
     started: 'handed over {at}', finished: 'done {at}', schedules: 'Scheduled work', noSchedules: 'Nothing runs on a schedule in this group.',
     workflows: 'Workflows', noWorkflows: 'No published workflow for this group.', companyWide: 'company-wide', groupOwn: 'this group',
-    newSchedule: 'Add a schedule', scheduleTitle: 'Name', scheduleWork: 'What to do each time', employee: 'Digital employee', when: 'When',
+    wholeGroup: 'The whole group (Super Agent divides it)', newSchedule: 'Add a schedule', scheduleTitle: 'Name', scheduleWork: 'What to do each time', employee: 'Digital employee', when: 'When',
     daily: 'Every day', weekly: 'Every week on', time: 'at', create: 'Add', next: 'next {at}', failed: 'Could not save. Try again.',
     days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
   },
@@ -29,7 +29,7 @@ const COPY = {
     done: '完成', reopen: '重新打开', remove: '删除', overdue: '已过期', today: '今天到期', tasks: '群里的工作', noTasks: '这个群还没有任务。',
     started: '{at} 交办', finished: '{at} 完成', schedules: '定时任务', noSchedules: '这个群还没有定时运行的工作。',
     workflows: '流程', noWorkflows: '这个群还没有已发布的流程。', companyWide: '全公司', groupOwn: '本群',
-    newSchedule: '新建定时任务', scheduleTitle: '名称', scheduleWork: '每次要做的事', employee: '数字员工', when: '时间',
+    wholeGroup: '整个群（到点由 Super Agent 分工）', newSchedule: '新建定时任务', scheduleTitle: '名称', scheduleWork: '每次要做的事', employee: '数字员工', when: '时间',
     daily: '每天', weekly: '每周', time: '时间', create: '添加', next: '下次 {at}', failed: '没有保存成功，请重试。',
     days: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
   },
@@ -133,7 +133,7 @@ export function RoomTimeline({ roomId, lang }: { roomId: string; lang: Lang }) {
             {schedules.schedules.map((item) => (
               <li key={item.id} data-schedule={item.id}>
                 <span className="room-kb-title">{item.title}</span>
-                <small>{lang === 'en' ? item.ruleTextEn : item.ruleText}{item.employeeName ? ` · @${item.employeeName}` : ''}{item.next[0] ? ` · ${t.next.replace('{at}', when(item.next[0], lang))}` : ''}</small>
+                <small>{lang === 'en' ? item.ruleTextEn : item.ruleText}{item.group ? ` · ${t.wholeGroup}` : item.employeeName ? ` · @${item.employeeName}` : ''}{item.next[0] ? ` · ${t.next.replace('{at}', when(item.next[0], lang))}` : ''}</small>
               </li>
             ))}
           </ul>
@@ -211,6 +211,7 @@ function NewSchedule({ roomId, employees, lang, onSaved }: { roomId: string; emp
       <label className="field"><span>{t.employee}</span>
         <select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
           {employees.map((employee) => <option key={employee.id} value={employee.id}>@{employee.name}</option>)}
+          {employees.length > 1 ? <option value="group">{t.wholeGroup}</option> : null}
         </select></label>
       <fieldset className="room-tl-when">
         <legend>{t.when}</legend>
