@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { gatewayBrain, readDecision, readToolCall } from './brain.js';
+import { BRAIN_INPUT_LIMIT, gatewayBrain, readDecision, readToolCall } from './brain.js';
 import { CommandRoom, type EmployeeRef, type Viewer } from './room.js';
 
 const employees: EmployeeRef[] = [
@@ -107,6 +107,33 @@ it('sends the roster and the message, and gives up when the model is slow', asyn
   }, 1000, (why) => misses.push(why));
   expect(await empty.understand({ tenantId: 't', body: '你能做什么', roster: employees, history: [] })).toBeNull();
   expect(misses).toEqual(['no answer within 20 ms', 'unusable answer (stop: length, 0 chars): ""']);
+});
+
+it('in a busy group the model still reads the message: the context is shortened, the message never cut', async () => {
+  let sent = '';
+  const brain = gatewayBrain({
+    check: async () => ({ ok: true, model: 'm' }),
+    chat: async (_t, _tier, req) => {
+      sent = req.messages[1]!.content as string;
+      return { text: '{"action":"reply","reply":"好"}', toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 }, stopReason: 'end', model: 'm', reservedMicroUsd: 0, costMicroUsd: 0 };
+    },
+  });
+  // A group like 「super agent开发群」: an employee just posted a long plan, and the board has 48 tasks with long titles.
+  const plan = '方案第一段：Super Agent 先接没点名的消息，负责分派。'.repeat(60).slice(0, 1500);
+  const history = Array.from({ length: 12 }, (_, index) => ({ from: 'employee' as const, name: 'operations', text: index === 11 ? plan : `第 ${index} 轮讨论：${'分析内容'.repeat(400)}`.slice(0, 1500) }));
+  const tasks = Array.from({ length: 48 }, (_, index) => ({ code: `T-${index + 1}`, title: `读完 @operations 在群里的最新分析后接着讨论${'细节'.repeat(100)}`.slice(0, 200), status: '已完成', employee: 'operations' }));
+  const message = '可以就按这个方案把，你拆分下任务 把任务平均分配给数字员工让他们干活';
+  await brain.understand({ tenantId: 't', body: message, roster: employees, history, tasks });
+  expect(sent.length).toBeLessThanOrEqual(BRAIN_INPUT_LIMIT);
+  const read = JSON.parse(sent);
+  expect(read.message).toBe(message);
+  // What "这个方案" refers to stays whole.
+  expect(read.conversation.at(-1).text).toBe(plan);
+  expect(read.tasks.length).toBeGreaterThan(0);
+  // A quiet group is read as it is.
+  await brain.understand({ tenantId: 't', body: message, roster: employees, history: history.slice(-2), tasks: tasks.slice(0, 3) });
+  expect(JSON.parse(sent).tasks).toHaveLength(3);
+  expect(JSON.parse(sent).conversation).toHaveLength(2);
 });
 
 it('a lookup names one of the platform sources the person has; anything else is not a decision', () => {
