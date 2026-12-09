@@ -211,6 +211,9 @@ export interface TaskWatch {
    * update from the computer is taken again.
    */
   rejected?: RefusedUpdate | null;
+  replyDueAt?: string;
+  replyOverdue?: boolean;
+  replyPromised?: boolean;
   /** Super Agent already sent this task again because its computer went idle without a result (only once). */
   stallResent?: boolean;
 }
@@ -1096,8 +1099,8 @@ export class CommandRoom {
     const key = `${input.roomId}:${input.clientMessageId}`;
     const prior = this.byClientId.get(key);
     if (prior) {
-      const task = this.tasks.find((item) => item.messageId === prior.id) ?? null;
-      return { message: prior, reply: null, task, duplicate: true };
+      const tasks = this.tasks.filter((item) => item.messageId === prior.id);
+      return { message: prior, reply: null, task: tasks[0] ?? null, ...(tasks.length > 1 ? { tasks } : {}), duplicate: true };
     }
 
     const author: Viewer = {
@@ -1140,6 +1143,51 @@ export class CommandRoom {
     if (!input || !message) return null;
     this.deferred.delete(messageId);
     return this.respond(message, { ...input, understood });
+  }
+
+  routingByContext(text: string, roomId: string, viewer: Viewer, replyTo?: string): UnderstoodWork | null {
+    const roster = this.roster(viewer, roomId).filter((employee) => employee.status !== 'paused');
+    const source = replyTo && this.eventsAfter(roomId, 0, viewer).find((message) => message.id === replyTo);
+    const linked = source ? this.listTasks(viewer, roomId).filter((task) => source.taskIds.includes(task.id)) : [];
+    const ids = new Set(linked.map((task) => task.employeeId));
+    const matches = source
+      ? roster.filter((employee) => ids.has(employee.id))
+      : roster.filter((employee) => {
+          const duty = employee.duty?.trim();
+          return Boolean(duty && duty.length >= 2 && ['请找', '交给', '请'].some((prefix) =>
+            text.trimStart().startsWith(prefix + duty + ' ') || text.trimStart().startsWith(prefix + duty + '：')));
+        });
+    return matches.length === 1 ? { employeeId: matches[0]!.id, work: text.trim(), chat: isTalk(text) } : null;
+  }
+
+  correctMessageRouting(roomId: string, messageId: string, employeeId: string, viewer: Viewer): RoomTask {
+    const message = this.messages.find((item) => item.roomId === roomId && item.id === messageId);
+    if (!message || message.authorUserId !== viewer.userId || message.kind !== 'message' || !this.canSee(roomId, viewer)
+      || !this.isOpenRoom(roomId) || this.isDirect(roomId)) throw new Error('forbidden');
+    const employee = this.roster(viewer, roomId).find((item) => item.id === employeeId && item.status !== 'paused');
+    const work = this.resolveMentions(message.body, roomId).work;
+    if (!employee || !work || needsParameters(work)) throw new Error('routing_unavailable');
+    const prior = this.tasks.filter((task) => task.messageId === message.id);
+    const existing = prior.find((task) => task.employeeId === employeeId && OPEN.has(task.status));
+    if (existing && prior.every((task) => task === existing || task.status === 'cancelled')) return existing;
+    // A queued or running task may already have affected the outside world. Cancel and verify it before redirecting.
+    if (prior.some((task) => task.status !== 'cancelled' || task.runId || task.approval !== 'none')
+      || (prior.length > 0 && isExternalAction(work))) throw new Error('routing_conflict');
+    const projectId = this.deferred.get(message.id)?.projectId ?? prior[0]?.projectId ?? null;
+    const input: PostInput = {
+      roomId, tenantId: message.tenantId, projectId, authorUserId: viewer.userId,
+      authorRoles: viewer.roles, authorProjectScopes: viewer.projectScopes, body: message.body,
+      clientMessageId: message.clientMessageId,
+    };
+    if (this.outsideProject(input, null)) throw new Error('forbidden');
+    this.deferred.delete(message.id);
+    const task = this.makeTask(message, input, employee, work, null, null, prior.length, { chat: isTalk(work) && !isExternalAction(work) });
+    message.taskIds = [...message.taskIds, task.id];
+    return task;
+  }
+
+  isAwaitingAnswer(messageId: string): boolean {
+    return this.deferred.has(messageId);
   }
 
   private respond(message: RoomMessage, input: PostInput): RespondResult {
@@ -1219,10 +1267,10 @@ export class CommandRoom {
       if (isExternalAction(body)) return noTask('这是付款类动作。请先补充具体对象（收款方或单号）、金额和依据，再 @数字员工，我才会建任务。');
       const names = this.roster(author, input.roomId).filter((item) => item.status !== 'paused').slice(0, 3).map((item) => `@${item.name}`);
       return noTask(names.length
-        ? `我还没读懂要交给谁。要派活请点名一位数字员工，例如 ${names.join('、')}，再说要做的事。`
+        ? `待确认分派：我还没读懂要交给谁。请补充负责人或直接点名，例如 ${names.join('、')}，再说要做的事。`
         : input.roomId === DEFAULT_ROOM_ID
-          ? '现在没有可以派活的数字员工。先到「数字员工」添加一位，再回来派活。'
-          : '这个群里还没有你可以派活的数字员工。请在群设置里把员工拉进群，再回来派活。');
+          ? '待确认分派：现在没有可以派活的数字员工。先到「数字员工」添加一位，再回来派活。'
+          : '待确认分派：这个群里还没有你可以派活的数字员工。请在群设置里把员工拉进群，再回来派活。');
     }
 
     // Anyone hands work to any digital employee in the company room, or to the group's employees in a group (the task
@@ -1451,6 +1499,14 @@ export class CommandRoom {
     if (task.watch) { task.watch.since = this.now().toISOString(); task.watch.nudges = 0; delete task.watch.rejected; }
     task.status = state === 'progress' ? 'running' : 'waiting';
     task.waitingReason = state === 'progress' ? null : state === 'failed' ? WAITING_FAILED : WAITING_SIGN_IN;
+    const promised = state === 'progress' ? /预计(?:在)?\s*(\d{1,3})\s*分钟(?:内|后)?\s*(?:答复|回复|回报)/u.exec(body) : null;
+    if (state === 'progress' && (!task.watch?.replyPromised || promised)) {
+      const now = this.now();
+      task.watch ??= { state: 'running:', since: now.toISOString(), attempts: 0, nudges: 0, lastNudgeAt: null };
+      task.watch.replyDueAt = new Date(now.getTime() + Math.max(1, Number(promised?.[1] ?? 30)) * 60_000).toISOString();
+      task.watch.replyOverdue = false;
+      if (promised) task.watch.replyPromised = true;
+    }
     if (state !== 'progress') this.promote(task);
     return this.push({
       roomId: task.roomId,
@@ -1783,10 +1839,10 @@ export class CommandRoom {
         // A new state restarts the clock and the reminders, never the send count: dropping it made the next re-send
         // reuse a run id Link had already run (T-296: ~r7 and then ~r2 again and again), which Link rightly skips.
         // The note of a refused update and the one automatic re-send of a stalled run carry over too.
-        const { sends, rejected, stallResent } = task.watch ?? {};
+        const { sends, rejected, stallResent, replyDueAt, replyOverdue, replyPromised } = task.watch ?? {};
         task.watch = {
           state, since: at, attempts: task.watch?.attempts ?? 0, ...(sends === undefined ? {} : { sends }), nudges: 0, lastNudgeAt: null,
-          ...(rejected ? { rejected } : {}), ...(stallResent ? { stallResent } : {}),
+          ...(replyDueAt ? { replyDueAt, replyOverdue, replyPromised } : {}), ...(rejected ? { rejected } : {}), ...(stallResent ? { stallResent } : {}),
         };
       }
       const watch = task.watch;
@@ -1819,7 +1875,17 @@ export class CommandRoom {
         else if (task.status === 'assigned') remind(10, `${code}「${shortTitle(task.title)}」被判定为付款类动作（付款、支付、转账、汇款），按规则要先批准，不会直接派给 @${name} 的电脑执行，所以一直没有开始。到「待我处理」批准；如果它其实不需要付款，请在任务上取消，再重新交办，说明里不要包含付款要求。`);
         continue;
       }
-      if (task.status === 'waiting' && task.waitingReason === WAITING_CONNECTION) {
+      if (task.status === 'running' && watch.replyDueAt && !watch.replyOverdue && now.getTime() >= Date.parse(watch.replyDueAt)) {
+        watch.replyOverdue = true;
+        if (watch.replyPromised || isTurn(task)) messages.push(this.push({
+          roomId: task.roomId, tenantId: task.tenantId, authorUserId: 'super-agent',
+          body: '@' + name + ' 的预计回复时间已过，仍在等待答复。',
+          clientMessageId: 'reply-overdue:' + task.id + ':' + watch.replyDueAt, mentions: employee ? [employee.id] : [], taskIds: [task.id], kind: 'nudge',
+        }));
+      }
+      if (task.status === 'waiting' && task.waitingReason === '等待派发') {
+        again('派发服务恢复，已继续派发原任务。');
+      } else if (task.status === 'waiting' && task.waitingReason === WAITING_CONNECTION) {
         if (online) again(`@${name} 的电脑已在线，我把 ${code}「${shortTitle(task.title)}」重新派给它继续做（同一个任务，没有新建）。`);
         else remind(30, `${code}「${shortTitle(task.title)}」在等 @${name} 的电脑上线，已经 ${age} 分钟。请打开那台电脑上的 Link，上线后我会自动继续。`);
       } else if (task.status === 'waiting' && task.waitingReason === WAITING_FAILED) {
@@ -2020,6 +2086,7 @@ export class CommandRoom {
   private nextStep(task: RoomTask): string {
     if (task.hold) return '等企业负责人授权工具。';
     if (task.status === 'running') return '电脑正在做，我在盯进度。';
+    if (task.waitingReason === '等待派发') return '派发暂不可用，恢复后自动重试。';
     if (task.status === 'assigned') return (task.watch?.attempts ?? 0) >= MAX_ATTEMPTS ? '多次派发没被领取，需要检查那台电脑的 Link。' : '等电脑领取，超时我会重新派发。';
     if (task.waitingReason === WAITING_CONNECTION) return '电脑上线后我会自动继续。';
     if (task.waitingReason === WAITING_FAILED) return (task.watch?.attempts ?? 0) >= MAX_ATTEMPTS ? '已重试仍失败，需要你决定：补充、改派或取消。' : '我会自动重试。';
@@ -2072,6 +2139,7 @@ export class CommandRoom {
       parts.push(`所在群：「${room.name}」${room.purpose ? `。这个群负责：${room.purpose}` : ''}`);
     }
     if (isTurn(task)) parts.push(CHAT_TURN);
+    parts.push('如果这次回复需要较长时间，先在进度里说明「预计 X 分钟内回复」。');
     if (this.mayDecline(task)) parts.push(HEARD_IN_GROUP);
     if (task.doneWhen) parts.push(`完成标准：${task.doneWhen}`);
     const before = task.after ? this.tasks.find((item) => item.id === task.after) : null;
