@@ -2457,10 +2457,17 @@ export class CommandRoom {
 
   /**
    * Why a running task has lost its run, said after "的电脑", or null while it may still be working: its computer has
-   * been idle since after the task's last progress, for STALL_IDLE_MS, or for STALL_REFUSED_IDLE_MS once the
-   * computer's result was turned down.
+   * been idle since after the task's last progress, for STALL_IDLE_MS, or for STALL_REFUSED_IDLE_MS once an
+   * update of the computer's was turned down; or the result of the very run it is on was turned down.
    */
   private stalled(task: RoomTask, watch: TaskWatch, now: Date): string | null {
+    // Link gives up on a run once its result is turned down: when that run is the one this task is on, it is over
+    // now, whatever else the computer is doing. Waiting for the computer to go idle kept T-8 "in progress" for as
+    // long as its employee had other work. (A replaced run's late result is turned down too: that one is not ours.)
+    const send = watch.sends ?? watch.attempts;
+    if (watch.rejected?.call === 'report' && watch.rejected.runId === (send > 0 ? `${task.id}~r${send}` : task.id)) {
+      return `上的结果没有被接收（${watch.rejected.code}），这次执行已经结束。`;
+    }
     const idle = task.employeeId ? roomHooks.linkIdleSince(task.employeeId) : null;
     if (idle === null || idle < new Date(watch.since).getTime() - STALL_SLACK_MS) return null;
     const idleFor = now.getTime() - idle;
