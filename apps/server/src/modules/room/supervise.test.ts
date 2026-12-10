@@ -213,7 +213,7 @@ it('a running task is sent again only when its computer went idle after the task
   assert.equal(s.task(made.id).watch!.stallResent, undefined);
 });
 
-it('a run whose result was turned down is over at once, while its computer is busy with other work', () => {
+it('a run whose result was turned down is over two minutes later, even while its computer is busy with other work', () => {
   const s = setup();
   roomHooks.linkMayBeOnline = () => true;
   roomHooks.linkIdleSince = () => null; // the computer is running something else the whole time
@@ -225,8 +225,11 @@ it('a run whose result was turned down is over at once, while its computer is bu
   s.room.noteRefusedUpdate(made.id, 't', refused(made.id + '~r7', 'run_replaced'));
   s.later(1);
   assert.deepEqual([s.say().retry, s.task(made.id).status], [[], 'running']);
-  // The run it is on: sent again in the same pass, once.
+  // The run it is on: sent again two minutes later (Link may be starting its next run), once.
   s.room.noteRefusedUpdate(made.id, 't', refused(made.id, 'task_not_found'));
+  s.later(1);
+  assert.deepEqual(s.say().retry, []);
+  s.later(1);
   const again = s.say();
   assert.deepEqual(again.retry.map((task) => task.id), [made.id]);
   assert.match(again.messages[0]!.body, /结果没有被接收（task_not_found），这次执行已经结束/);
@@ -234,6 +237,7 @@ it('a run whose result was turned down is over at once, while its computer is bu
   s.room.updateFromWorker(made.id, 't', 'Link received the task.', 'p2', false, () => true);
   s.say();
   s.room.noteRefusedUpdate(made.id, 't', refused(made.id + '~r1', 'task_not_found'));
+  s.later(2);
   const ended = s.say();
   assert.deepEqual(ended.retry, []);
   assert.match(ended.messages[0]!.body, /现在没有在执行.*这次执行已经结束.*重试 T-1/);

@@ -2461,11 +2461,13 @@ export class CommandRoom {
    * update of the computer's was turned down; or the result of the very run it is on was turned down.
    */
   private stalled(task: RoomTask, watch: TaskWatch, now: Date): string | null {
-    // Link gives up on a run once its result is turned down: when that run is the one this task is on, it is over
-    // now, whatever else the computer is doing. Waiting for the computer to go idle kept T-8 "in progress" for as
-    // long as its employee had other work. (A replaced run's late result is turned down too: that one is not ours.)
+    // Link gives up on a run once its result is turned down: when that run is the one this task is on, it is over,
+    // whatever else the computer is doing. Waiting for the computer to go idle kept T-8 "in progress" for as long
+    // as its employee had other work. (A replaced run's late result is turned down too: that one is not ours.) The
+    // same short wait as below still applies, counted from the refusal: Link may be starting the next run it has.
     const send = watch.sends ?? watch.attempts;
-    if (watch.rejected?.call === 'report' && watch.rejected.runId === (send > 0 ? `${task.id}~r${send}` : task.id)) {
+    if (watch.rejected?.call === 'report' && watch.rejected.runId === (send > 0 ? `${task.id}~r${send}` : task.id)
+      && now.getTime() - new Date(watch.rejected.at).getTime() >= STALL_REFUSED_IDLE_MS) {
       return `上的结果没有被接收（${watch.rejected.code}），这次执行已经结束。`;
     }
     const idle = task.employeeId ? roomHooks.linkIdleSince(task.employeeId) : null;
