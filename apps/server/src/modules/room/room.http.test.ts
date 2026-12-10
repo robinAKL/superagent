@@ -664,3 +664,42 @@ it('asksRetry reads which tasks a person wants retried', async () => {
   expect(asksRetry('T-5是什么任务？')).toBeNull();
   expect(asksRetry('重试')).toBeNull();
 });
+
+it('words that name no one, said right after an employee reported, go to that employee when reading them gave nothing', async () => {
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const post = (body: string, id: string) => app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } });
+  const tasks = async () => (await app.inject({ method: 'GET', url: '/api/v1/room/tasks?roomId=room-1' })).json().tasks as Array<{ id: string; employeeId: string; title: string }>;
+  const first = (await post('@销售员工 写一份活动接龙文案，先发给董事会审阅', 'ls-1')).json().task;
+  roomState.current.report(first.id, 'user-sales', '文案已发到董事会群审阅，还没有发到应用交流群。', 'ls-report');
+
+  // The model has nothing to say about it (or was too slow): the fixed "待确认分派" used to be the answer.
+  bindRoomBrain({ understand: async () => null });
+  const sent = (await post('可以，发到应用交流群里吧，正式发了', 'ls-2')).json();
+  expect(sent).toMatchObject({ received: true, awaiting: true });
+  await expect.poll(async () => (await tasks()).length).toBe(2);
+  const made = (await tasks()).find((task) => task.id !== first.id)!;
+  expect(made).toMatchObject({ employeeId: 'emp-sales' });
+  expect(made.title).toContain('正式发了');
+  const said = (await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages.map((m: { body: string }) => m.body).join('\n');
+  expect(said).not.toContain('待确认分派');
+});
+
+it('"@员工" alone, right after Super Agent asked whom a message was for, hands that message to the employee', async () => {
+  bindRoomBrain({ understand: async () => null });
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const post = (body: string, id: string) => app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } });
+  const messages = async () => (await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages as Array<{ body: string }>;
+  await post('把本周的询价整理成周报', 'bm-1');
+  await expect.poll(async () => (await messages()).at(-1)!.body).toContain('待确认分派');
+
+  const named = (await post('@销售员工', 'bm-2')).json();
+  expect(named.task).toMatchObject({ employeeId: 'emp-sales' });
+  expect(named.task.title).toContain('把本周的询价整理成周报');
+
+  // With nothing waiting to be placed, the name alone still asks after the employee.
+  const asked = (await post('@销售员工', 'bm-3')).json();
+  expect(asked.task).toBeNull();
+  expect(asked.reply.body).toContain('@销售员工');
+});

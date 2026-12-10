@@ -525,6 +525,8 @@ function withDefaults(task: RoomTask): RoomTask {
 const MINUTE = 60_000;
 /** Super Agent retries a task on the computer at most this many times before handing the decision to a person. */
 const MAX_ATTEMPTS = 2;
+/** How soon after an employee spoke (or Super Agent asked "交给谁") a message with no name is still an answer to it. */
+const FOLLOWS_WITHIN_MS = 30 * MINUTE;
 /** Reminders per state, and the gap between them. */
 const MAX_NUDGES = 3;
 const NUDGE_EVERY = 120 * MINUTE;
@@ -1194,6 +1196,42 @@ export class CommandRoom {
     return matches.length === 1 ? { employeeId: matches[0]!.id, work: text.trim(), chat: isTalk(text) } : null;
   }
 
+  /**
+   * Words that name no one, said right after an employee spoke ("可以，正式发了"): they are an answer to that employee.
+   * The employee whose report or reply is the last thing said before this message by anyone but its author, within
+   * FOLLOWS_WITHIN_MS; null when Super Agent spoke last, or that employee can no longer take work.
+   */
+  routingToLastSpeaker(text: string, roomId: string, viewer: Viewer, messageId: string): UnderstoodWork | null {
+    const all = this.messages.filter((item) => item.roomId === roomId);
+    const at = all.findIndex((item) => item.id === messageId);
+    const fromEmployee = (item: RoomMessage) => item.kind === 'report' || item.clientMessageId.startsWith('worker-');
+    for (let index = at - 1; index >= 0; index--) {
+      const before = all[index]!;
+      if (!fromEmployee(before) && before.authorUserId === viewer.userId && before.kind === 'message') continue;
+      if (!fromEmployee(before) || Date.parse(all[at]!.at ?? '') - Date.parse(before.at ?? '') > FOLLOWS_WITHIN_MS) return null;
+      const task = this.tasks.find((item) => item.id === before.taskIds.at(-1));
+      const employee = task && this.roster(viewer, roomId).find((item) => item.id === task.employeeId && item.status !== 'paused');
+      return employee ? {
+        employeeId: employee.id, work: text.trim(), chat: isTalk(text),
+        brief: `这句话没有点名，是接着你刚才在群里说的话（${taskCode(task!)}）回的：按它继续。`,
+      } : null;
+    }
+    return null;
+  }
+
+  /**
+   * "@员工" and nothing else, sent right after a message of the same person that Super Agent could not place: the
+   * person is answering "交给谁". That earlier message's words, or null.
+   */
+  private unplacedBefore(message: RoomMessage): string | null {
+    const mine = this.messages.filter((item) => item.roomId === message.roomId && item.authorUserId === message.authorUserId
+      && item.kind === 'message' && !item.clientMessageId.startsWith('worker-') && item.seq < message.seq).at(-1);
+    if (!mine || mine.taskIds.length || Date.parse(message.at ?? '') - Date.parse(mine.at ?? '') > FOLLOWS_WITHIN_MS) return null;
+    const reply = this.messages.find((item) => item.roomId === message.roomId && item.clientMessageId === `reply:${mine.id}`);
+    const words = this.resolveMentions(mine.body, message.roomId).work.trim();
+    return reply?.body.startsWith('待确认分派') && /[\p{L}\p{N}]/u.test(words) ? words : null;
+  }
+
   correctMessageRouting(roomId: string, messageId: string, employeeId: string, viewer: Viewer): RoomTask {
     const message = this.messages.find((item) => item.roomId === roomId && item.id === messageId);
     if (!message || message.authorUserId !== viewer.userId || message.kind !== 'message' || !this.canSee(roomId, viewer)
@@ -1275,7 +1313,7 @@ export class CommandRoom {
       : null;
     const employee = (input.systemWork && routed) || (split ? routed : null) || (split && understood && 'team' in understood && this.teamOf(author, input.roomId, understood.team).length ? null : mentions[0])
       || (original ? this.employees().find((item) => item.id === original.employeeId) ?? null : routed);
-    const work = routed && understood && 'work' in understood && understood.work.trim() ? understood.work.trim() : named;
+    let work = routed && understood && 'work' in understood && understood.work.trim() ? understood.work.trim() : named;
     if (original && !employee) return noTask('原任务的数字员工已经不在了，这条没有建任务。');
     if (!employee && understood && 'team' in understood) {
       const team = this.assignTeam(message, input, author, understood.team, say, noTask);
@@ -1315,6 +1353,8 @@ export class CommandRoom {
     // Naming an employee to greet it or ask after it ("在吗", "你在线吗", "忙吗") gets its state from Super Agent, who
     // watches every employee's work; punctuation alone ("@员工 、") is answered the same way rather than becoming a task.
     const oneToOne = this.isDirect(input.roomId) && !this.namesEmployee(input.body, input.roomId);
+    // Only the name, right after Super Agent asked whom an earlier message was for: that message is the work.
+    if (!oneToOne && mentions.length === 1 && !original && !input.systemWork && !/[\p{L}\p{N}]/u.test(work)) work = this.unplacedBefore(message) ?? work;
     if (!oneToOne && (isGreeting(work) || asksPresence(work) || !/[\p{L}\p{N}]/u.test(work))) {
       return noTask(mentions.map((item) => this.employeeState(item, author)).join('\n'));
     }

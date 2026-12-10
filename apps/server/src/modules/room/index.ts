@@ -777,6 +777,9 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
     }
     // The room in effect now (it may have been reloaded meanwhile) gives the answer, with the same checks as ever.
     if (roomState.current !== room) return;
+    // Nothing came of reading it (the model was slow, or only had an answer of its own): words said right after an
+    // employee spoke are for that employee, instead of "待确认分派：我还没读懂要交给谁".
+    if (!understood && !named.length && !divide && !room.isDirect(roomId)) understood = room.routingToLastSpeaker(text, roomId, viewer, posted.id);
     const answered = room.answerDeferred(posted.id, understood);
     // Work for several employees is several tasks: each goes to its own employee's computer.
     if (answered) for (const task of answered.tasks ?? [answered.task]) await dispatch(task);
