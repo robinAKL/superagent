@@ -46,9 +46,12 @@ it('a new room has no tasks, and small talk, questions and discussion only get a
   expect(say(service, owner, '你好').reply?.body).toContain('你好');
   expect(say(service, owner, '现在有哪些数字员工在线？').reply?.body).toBe('当前有 2 名数字员工在线：销售员工、财务员工。');
   expect(say(service, sales, '有哪些员工在线').reply?.body).toBe('当前有 2 名数字员工在线：销售员工、财务员工。'); // everyone sees the whole team
-  expect(say(service, owner, '我们希望把售后做得更好').reply?.body).toContain('我还没读懂要交给谁');
+  // The name alone asks after the employee.
   expect(say(service, owner, '@销售员工').reply?.body).toBe('@销售员工 在线，现在空闲。要派活请直接 @它 并说清楚要做的事。');
+  expect(say(service, owner, '我们希望把售后做得更好').reply?.body).toContain('我还没读懂要交给谁');
   expect(service.listTasks(owner)).toEqual([]);
+  // The name alone right after "交给谁" answers it: what was just said goes to that employee.
+  expect(say(service, owner, '@销售员工').task).toMatchObject({ employeeId: 'emp-sales', title: '我们希望把售后做得更好' });
 });
 
 it('asking after an employee by name gets its state from Super Agent, never a task', () => {

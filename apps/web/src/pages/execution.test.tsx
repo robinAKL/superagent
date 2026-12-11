@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
-  actorLabel, applyAsyncReport, approvalLine, attemptsLine, CommandRoomPage, draftStorageKey, insertMention, mentionKey, messageTask, namesAnEmployee, mergeRoomMessages, messageKindLabel, nextRoomCursor,
+  actorLabel, applyAsyncReport, approvalLine, attemptsLine, CommandRoomPage, draftStorageKey, atSignBefore, insertMention, mentionAt, mentionKey, messageTask, namesAnEmployee, mergeRoomMessages, messageKindLabel, nextRoomCursor,
   resultOverview, roomDraftKey, roomEventsFromSse, supplementError, taskActions, boardLane, taskLine, taskReports, taskStatusLabel,
   unsentDraftBoundary,
   type ApiMessage, type ApiTask, type RosterEmployee,
@@ -95,6 +95,12 @@ describe('execution pages reuse the v12 copy', () => {
     expect(insertMention('@', '销售员工')).toBe('@销售员工 ');
     expect(insertMention('请看一下', '销售员工')).toBe('请看一下 @销售员工 ');
     expect(insertMention('请看一下 @', '销售员工')).toBe('请看一下 @销售员工 ');
+    // Words first, then back to the front to name someone: the "@" there opens the list and the name goes there.
+    expect(atSignBefore('@把周报整理一下', 1)).toBe(true);
+    expect(atSignBefore('把周报＠整理一下', 4)).toBe(true);
+    expect(atSignBefore('@把周报整理一下', 4)).toBe(false);
+    expect(mentionAt('@把周报整理一下', '销售员工', 1)).toEqual({ text: '@销售员工 把周报整理一下', caret: 6 });
+    expect(mentionAt('把周报@ 整理一下', '销售员工', 4)).toEqual({ text: '把周报 @销售员工 整理一下', caret: 10 });
     expect(draftStorageKey('user-owner')).not.toBe(draftStorageKey('user-sales'));
   });
 

@@ -278,9 +278,24 @@ export function messageTask<T extends { id: string; messageId?: string }>(
 
 /** Picking an employee writes "@name " into the draft. A trailing "@" the person just typed is not doubled. */
 export function insertMention(draft: string, name: string): string {
-  const base = draft.endsWith('@') ? draft.slice(0, -1) : draft;
-  const gap = base === '' || /\s$/u.test(base) ? '' : ' ';
-  return `${base}${gap}@${name} `;
+  return mentionAt(draft, name, draft.length).text;
+}
+
+/** Whether the character just before the caret is an "@" (or the full-width "＠" a Chinese keyboard may type). */
+export function atSignBefore(draft: string, caret: number): boolean {
+  return caret > 0 && (draft[caret - 1] === '@' || draft[caret - 1] === '＠');
+}
+
+/**
+ * The same, where the caret is: a person may write the words first and go back to name someone. The "@" typed just
+ * before the caret is not doubled, and the text after the caret stays. Returns the draft and where typing continues.
+ */
+export function mentionAt(draft: string, name: string, caret: number): { text: string; caret: number } {
+  const at = Math.max(0, Math.min(caret, draft.length));
+  const before = atSignBefore(draft, at) ? draft.slice(0, at - 1) : draft.slice(0, at);
+  const after = draft.slice(at).replace(/^[ \t]/u, '');
+  const head = `${before}${before === '' || /\s$/u.test(before) ? '' : ' '}@${name} `;
+  return { text: head + after, caret: head.length };
 }
 
 /** Drafts are kept per signed-in person, so one person's unsent text never shows up under another identity. */
@@ -782,7 +797,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight / 3))}px`;
   });
-  const caretAfterMention = useRef<string | null>(null);
+  const caretAfterMention = useRef<{ text: string; caret: number } | null>(null);
 
   const viewer = roster?.viewer ?? null;
   const viewerId = viewer?.userId ?? null;
@@ -938,13 +953,17 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   function changeDraft(value: string) {
     setDraft(value);
     if (viewerId) writeDraft(viewerId, roomId, value);
-    if (value.endsWith('@')) { setMentionOpen(true); setMentionActive(0); }
+    // The "@" just typed, wherever the caret is: at the end, or in front of words already written.
+    const el = input.current;
+    if (atSignBefore(value, el && el.value === value ? el.selectionStart ?? value.length : value.length)) { setMentionOpen(true); setMentionActive(0); }
   }
 
   function pickMention(name: string) {
-    const next = insertMention(draft, name);
+    const el = input.current;
+    const next = mentionAt(draft, name, el && el.value === draft ? el.selectionStart ?? draft.length : draft.length);
     caretAfterMention.current = next;
-    changeDraft(next);
+    setDraft(next.text);
+    if (viewerId) writeDraft(viewerId, roomId, next.text);
     setMentionOpen(false);
     input.current?.focus();
   }
@@ -956,7 +975,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
     const want = caretAfterMention.current;
     if (!el || want === null) return;
     caretAfterMention.current = null;
-    if (el.value === want) el.setSelectionRange(want.length, want.length);
+    if (el.value === want.text) el.setSelectionRange(want.caret, want.caret);
   }, [draft]);
 
   /** The message just sent, shown at once while the server (and Super Agent) answer. */
