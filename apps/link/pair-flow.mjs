@@ -2,6 +2,7 @@
  * First-run pairing: open /#connect?code=… in the browser, poll until the owner allows,
  * then store the worker token with DPAPI on Windows.
  */
+import { hostname } from 'node:os';
 import { detectAgents } from './detect-agents.mjs';
 import { saveToken } from './pair-store.mjs';
 
@@ -15,7 +16,7 @@ export async function startPairing(origin, fetchImpl = fetch, detect = detectAge
   const res = await fetchImpl(`${origin.replace(/\/$/, '')}/api/v1/worker-link/pair/start`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ hostname: process.env.COMPUTERNAME || process.env.HOSTNAME || 'this computer', agents }),
+    body: JSON.stringify({ hostname: process.env.COMPUTERNAME || process.env.HOSTNAME || hostname() || 'this computer', agents }),
   });
   if (!res.ok) throw new Error(`pair_start_${res.status}`);
   const body = await res.json();

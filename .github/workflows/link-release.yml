@@ -183,3 +183,72 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Could not upload to $tag." }
           gh release edit $tag --title $title --notes $notes --latest=false
           if ($LASTEXITCODE -ne 0) { throw "Could not update $tag." }
+
+  # The Linux package: Link's own files with a command line and an installer (apps/link/linux). Before packaging,
+  # the desktop tools are tried on a real virtual display, which is how the employees work on Linux.
+  build-linux-package:
+    runs-on: ubuntu-latest
+    needs: build-windows-installer
+    env:
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/link-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Determine version
+        id: ver
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" =~ ^link-v(.+)$ ]]; then v="${BASH_REMATCH[1]}"
+          elif [ -n "$REQUESTED_VERSION" ]; then v="$REQUESTED_VERSION"
+          else v="0.0.0"; fi
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a three-part release version."; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Install the employees' screen (Xvfb, window manager, input tools)
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth xdotool wmctrl imagemagick xclip openbox x11vnc xterm
+
+      - name: Desktop tools on a real virtual display
+        working-directory: apps/link
+        run: node --test desktop-linux.test.mjs cli.test.mjs
+
+      - name: Package
+        run: bash apps/link/linux/package.sh "${{ steps.ver.outputs.version }}"
+
+      - name: Install from the package and check it
+        run: |
+          set -euo pipefail
+          # The installer, pointed at the files just built instead of a release.
+          mkdir -p "$RUNNER_TEMP/serve/link-latest"
+          cp apps/link/dist-linux/* "$RUNNER_TEMP/serve/link-latest/"
+          (cd "$RUNNER_TEMP/serve" && python3 -m http.server 8765 >/dev/null 2>&1 &)
+          sleep 1
+          sed 's#^BASE=.*#BASE="http://127.0.0.1:8765/link-latest"#' apps/link/linux/install.sh > "$RUNNER_TEMP/install-local.sh"
+          HOME="$RUNNER_TEMP/home" SUPERAGENT_SKIP_PACKAGES=1 bash "$RUNNER_TEMP/install-local.sh"
+          test "$("$RUNNER_TEMP/home/.local/bin/superagent-link" version)" = "${{ steps.ver.outputs.version }}"
+          "$RUNNER_TEMP/home/.local/bin/superagent-link" doctor
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SuperAgentLink-linux
+          path: apps/link/dist-linux/*
+
+      - name: Publish to the release and to link-latest
+        if: env.RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          files=(apps/link/dist-linux/SuperAgentLink-linux.tar.gz apps/link/dist-linux/install.sh apps/link/dist-linux/SHA256SUMS-linux.txt)
+          gh release upload "link-v$VERSION" "${files[@]}" --clobber
+          # link-latest moves only forwards (the Windows job decides that): add the Linux files when it is this version.
+          if gh release view link-latest --json name --jq .name | grep -q "v$VERSION\$"; then
+            gh release upload link-latest "${files[@]}" --clobber
+          fi

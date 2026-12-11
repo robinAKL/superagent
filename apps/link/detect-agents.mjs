@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -73,6 +73,35 @@ export async function discoverWindowsAgents(env = process.env, specs = AGENT_SPE
     let found;
     for (const directory of dirs) {
       for (const executable of await candidates(spec, directory, own.includes(directory))) {
+        const signedIn = spec.status ? await loggedInWith(executable, spec.status) : Boolean(spec.signedIn(env));
+        const candidate = { agent: spec.agent, executable, signedIn };
+        if (signedIn) return candidate;
+        found ??= candidate;
+      }
+    }
+    return found;
+  }))).filter(Boolean);
+}
+
+/**
+ * Every client in AGENT_SPECS on this Linux (or macOS) computer, signed in or not, with the file to start. A launcher
+ * that is a link to a JavaScript entry point (an npm global install) is given as that file: Link runs it with its own
+ * Node.js, so it works under a service whose PATH has no node.
+ */
+export async function discoverUnixAgents(env = process.env, specs = AGENT_SPECS) {
+  const home = env.HOME || homedir();
+  const dirs = [...new Set([
+    join(home, '.local', 'bin'), join(home, '.npm-global', 'bin'), join(home, 'bin'), '/usr/local/bin',
+    ...(env.PATH ?? '').split(delimiter).map((dir) => dir.trim()),
+  ].filter(isAbsolute))];
+  return (await Promise.all(specs.map(async (spec) => {
+    let found;
+    for (const directory of dirs) {
+      for (const bin of spec.bins) {
+        const file = join(directory, bin);
+        if (!(await isFile(file))) continue;
+        const real = await realpath(file).catch(() => file);
+        const executable = /\.(c|m)?js$/i.test(real) ? real : file;
         const signedIn = spec.status ? await loggedInWith(executable, spec.status) : Boolean(spec.signedIn(env));
         const candidate = { agent: spec.agent, executable, signedIn };
         if (signedIn) return candidate;
