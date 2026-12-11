@@ -5,6 +5,7 @@ import { useLang, useT, type Dict } from '../i18n';
 import { IncomingNotice } from './direct-unread';
 import { LinkRunLog } from './LinkRunLog';
 import { LocalClients } from './LocalClients';
+import { LinkLinuxInstall } from './LinkLinuxInstall';
 import { agentLabel, clientUsers, LINK_INSTALLER_URL, projectFolder, type LinkDevice } from './link-devices';
 import { EmployeeRename } from './EmployeeRename';
 import { OwnEmployeeForm } from './OwnEmployee';
@@ -24,7 +25,7 @@ const TEXT = {
     role_owner: 'Owner', role_admin: 'Admin', role_employee: 'Employee', role_reviewer: 'Reviewer',
     title: 'My console', lead: 'Your computers and the digital employees working on them. Everything here applies to your own computers only.',
     approvals: 'Waiting for your decision', limit: 'Company limit', limitHelp: 'The most a digital employee may do without asking, on any computer in the company.',
-    computers: 'My computers', none: 'You have not connected a computer yet.', download: 'Download Link', connect: 'Connect a computer',
+    computers: 'My computers', none: 'You have not connected a computer yet.', download: 'Download Link (Windows)', connect: 'Connect a computer',
     employees: 'Digital employees on this computer', noEmployees: 'No digital employee works here yet.', newEmployee: 'Create a digital employee here',
     projectUnavailable: 'Project unavailable', revoke: 'Disconnect this computer', revokeAsk: 'Disconnect “{name}”? Link on it stops taking work until it is paired again.', failed: 'Could not save. Try again.',
     st_registered: 'Online', st_live: 'Working', st_waiting_auth: 'Needs sign-in', st_offline: 'Offline', st_revoked: 'Disconnected',
@@ -39,7 +40,7 @@ const TEXT = {
     role_owner: '所有者', role_admin: '管理员', role_employee: '员工', role_reviewer: '审核人',
     title: '我的控制台', lead: '你连接的电脑，以及在上面干活的数字员工。这里的设置只作用于你自己的电脑。',
     approvals: '等你决定的请求', limit: '公司权限上限', limitHelp: '公司里任何电脑上，数字员工不经询问最多能做到哪一步。',
-    computers: '我的电脑', none: '你还没有连接电脑。', download: '下载 Link', connect: '连接电脑',
+    computers: '我的电脑', none: '你还没有连接电脑。', download: '下载 Link（Windows）', connect: '连接电脑',
     employees: '在这台电脑上的数字员工', noEmployees: '这台电脑上还没有数字员工。', newEmployee: '在这台电脑上创建数字员工',
     projectUnavailable: '项目不可用', revoke: '断开这台电脑', revokeAsk: '断开「{name}」？断开后这台电脑上的 Link 不再接活；要再用，在 Link 托盘点「重新绑定」。', failed: '没有保存成功，请重试。',
     st_registered: '在线', st_live: '工作中', st_waiting_auth: '需要登录', st_offline: '离线', st_revoked: '已断开',
@@ -172,6 +173,7 @@ export function ConsolePage() {
               <a className="btn primary" href={LINK_INSTALLER_URL}>{t('download')}</a>
               <a className="btn" href="#connect">{t('connect')}</a>
             </div>
+            <LinkLinuxInstall />
           </div>
         ) : devices.map((device) => {
           const { projects = [], roomAssignments = [] } = device.capabilities;

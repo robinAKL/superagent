@@ -5,6 +5,7 @@ import { api } from '../api';
 import { useLang, useT, type Dict, type Lang } from '../i18n';
 import { EmployeeRename } from './EmployeeRename';
 import { WorkspaceFolders } from './WorkspaceFolders';
+import { LinkLinuxInstall } from './LinkLinuxInstall';
 import { agentLabel, allowsBinding, clientUsers, LINK_INSTALLER_URL, projectFolder, useLinkDevices, type LinkBinding, type LinkDevice } from './link-devices';
 
 const TEXT = {
@@ -164,6 +165,7 @@ export function WorkerConnectPanel() {
           <a className="btn" href={LINK_INSTALLER_URL} data-link-download>{t('downloadLatest')}</a>
           <span className="helper">{t('downloadHint')}</span>
         </p>
+        <LinkLinuxInstall />
       </header>
       {unavailable ? <p role="alert">{t('loadError')}</p>
         : !workers ? <p className="helper" role="status">{t('loading')}</p>

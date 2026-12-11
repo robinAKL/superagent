@@ -33,6 +33,12 @@ test.describe('T-30 Link device pairing', () => {
     await expect(download).toHaveAttribute('href', '/download/link');
     await download.scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(SHOTS, 't30-link-download-375-zh.png') });
+    // Linux has no installer file: the page gives the two terminal commands instead.
+    const linux = page.locator('[data-link-linux]');
+    await linux.locator('summary').click();
+    await expect(linux.locator('[data-link-linux-command]').first()).toHaveText(/^curl -fsSL http.+\/download\/link\/install\.sh \| bash$/);
+    await expect(linux.locator('[data-link-linux-command]').nth(1)).toHaveText(/^superagent-link setup --server http/);
+    await page.screenshot({ path: path.join(SHOTS, 't30-link-linux-375-zh.png') });
     const card = page.locator('article').filter({ hasText: 'Robin-PC' });
     await card.locator('summary').filter({ hasText: '设备权限' }).click();
     await card.getByLabel('允许的员工（留空=全部）').fill('emp-a');
