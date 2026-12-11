@@ -102,20 +102,38 @@ const DESKTOP_TOOL = join(dirname(fileURLToPath(import.meta.url)), 'desktop-mcp.
  * what it needs is passed explicitly.
  */
 export function desktopServer(project, env = process.env, platform = process.platform) {
-  if (platform !== 'win32' || env.SUPERAGENT_DESKTOP_DISABLED === '1') return null;
+  if (env.SUPERAGENT_DESKTOP_DISABLED === '1') return null;
+  if (platform === 'linux') {
+    // Link's own virtual display (desktop-linux.mjs), or a display a person named: without one there is no screen.
+    const display = env.SUPERAGENT_DISPLAY || env.DISPLAY;
+    if (!display) return null;
+    const passed = { DISPLAY: display };
+    for (const key of ['XAUTHORITY', 'HOME', 'PATH', 'LANG', 'LC_ALL', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR']) if (env[key]) passed[key] = env[key];
+    return { command: process.execPath, args: [DESKTOP_TOOL], env: { ...passed, SUPERAGENT_DESKTOP_OUT: project.directory } };
+  }
+  if (platform !== 'win32') return null;
   const passed = {};
   for (const key of ['SystemRoot', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'TEMP', 'TMP']) if (env[key]) passed[key] = env[key];
   return { command: process.execPath, args: [DESKTOP_TOOL], env: { ...passed, SUPERAGENT_DESKTOP_OUT: project.directory } };
 }
 
+/** The same on Linux: no control names to read, so the employee works from pictures. */
+const DESKTOP_HINT_LINUX = '（SuperAgent Link：这台电脑是 Linux。要操作电脑上的软件时（文件管理器、LibreOffice、终端、公司系统、安装程序等；网页仍用员工浏览器），用 superagent_desktop 桌面工具：'
+  + 'desktop_windows 看开着哪些窗口，desktop_open 打开程序（用应用菜单里的名字，例如「Files」「LibreOffice Writer」，也可以是命令或路径），desktop_screenshot 看窗口画面（window 填 "screen" 看整个屏幕），'
+  + 'desktop_click、desktop_type、desktop_key、desktop_scroll、desktop_drag 点击、打字、按键、滚动、拖动。这台电脑上读不到按钮和输入框的名字（desktop_read 没有内容），一律先截图，再用截图里的 x、y 去点；多用快捷键。'
+  + '每做一步看返回的截图，确认结果对了再做下一步。这块屏幕是员工专用的虚拟屏幕，不受锁屏和远程桌面断开影响；交办人需要亲自操作时（例如扫码登录）会通过 VNC 连进同一块屏幕。'
+  + '不要用 Codex 或其他客户端自带的 Computer Use / 屏幕控制。只操作任务需要的软件；付款、转账、删除、卸载这类改不回来的事，交办人没有在任务里明确要求就先回报问清楚。发消息、发邮件前核对对象和内容。）';
+
 /** Said before the task when the employee has Windows programs to hand: how to use them, and what to ask first. */
-export const DESKTOP_HINT = '（SuperAgent Link：要操作这台 Windows 电脑上的软件时（微信、Excel、Word、记事本、文件夹、公司系统、安装程序等；网页仍用员工浏览器），用 superagent_desktop 桌面工具：'
+const DESKTOP_HINT_WINDOWS = '（SuperAgent Link：要操作这台 Windows 电脑上的软件时（微信、Excel、Word、记事本、文件夹、公司系统、安装程序等；网页仍用员工浏览器），用 superagent_desktop 桌面工具：'
   + 'desktop_windows 看开着哪些窗口，desktop_open 打开程序（用开始菜单里的名字，例如「微信」「WeChat」「Excel」，也可以是程序路径），desktop_screenshot 看窗口画面，desktop_read 读窗口上的按钮、菜单和输入框，'
   + 'desktop_click、desktop_type、desktop_key、desktop_scroll、desktop_drag 点击、打字、按键、滚动、拖动；按钮有文字时按 name 点，没有就用截图里的 x、y。'
   + '读不到多少控件的软件（例如微信）就看截图操作，多用快捷键：例如微信里 ctrl+f 搜联系人，回车打开对话，再用 desktop_type 在输入框里打字，enter:true 发送。每做一步看返回的截图，确认结果对了再做下一步。'
   + '不要用 Codex 或其他客户端自带的 Computer Use / 屏幕控制，这台电脑上它可能连不上；桌面工具就是这台电脑上的屏幕控制。'
   + '只操作任务需要的软件；不要动 SuperAgent Link、Codex、Claude 自己的窗口，不要关掉别人没保存的内容。付款、转账、删除、卸载这类改不回来的事，交办人没有在任务里明确要求就先回报问清楚。发消息、发邮件前核对对象和内容。'
   + '屏幕锁定或远程桌面断开时桌面工具用不了，直接回报。）';
+
+export const DESKTOP_HINT = process.platform === 'linux' ? DESKTOP_HINT_LINUX : DESKTOP_HINT_WINDOWS;
 
 /** Said before the task, so the client reaches for the background browser rather than the screen. */
 const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_upload、browser_screenshot，以及确实需要本人登录时用的 browser_sign_in_window）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。网页不要通过屏幕去点浏览器窗口，也不要控制用户自己打开的浏览器。'

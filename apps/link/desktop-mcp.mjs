@@ -17,6 +17,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { PERSON_SAID_NOTE, roomClaim, roomHeard, screenshotPath } from './browser-mcp.mjs';
 import { desktopState } from './desktop.mjs';
+import { LinuxDesktopHelper } from './desktop-linux.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const HELPER_SOURCE = join(HERE, 'desktop-helper.cs');
@@ -148,12 +149,12 @@ const LOOK = { type: 'boolean', description: 'Return a fresh picture of the wind
 export const TOOLS = [
   {
     name: 'desktop_windows',
-    description: 'List the open windows of Windows programs on this computer: window id, title, program name, size, and which is in front. Use this to find the program you need.',
+    description: 'List the open windows of the programs on this computer: window id, title, program name, size, and which is in front. Use this to find the program you need.',
     inputSchema: { type: 'object', properties: { filter: { type: 'string', description: 'Only windows whose title or program name contains this.' } } },
   },
   {
     name: 'desktop_open',
-    description: 'Open a Windows program, as from the Start menu: its Start menu name (for example "微信", "WeChat", "Excel", "记事本", "Notepad"), a command such as notepad or calc, a full path to a program or file, or a settings address such as ms-settings:display. Brings an already running program forward. Returns its window.',
+    description: 'Open a program, as from the Start menu or the applications menu: its name there (for example "微信", "WeChat", "Excel", "记事本", "Files", "LibreOffice Writer"), a command such as notepad, calc or gedit, a full path to a program or file, or on Windows a settings address such as ms-settings:display. Brings an already running program forward. Returns its window.',
     inputSchema: { type: 'object', properties: { app: { type: 'string' } }, required: ['app'] },
   },
   {
@@ -169,7 +170,7 @@ export const TOOLS = [
   },
   {
     name: 'desktop_read',
-    description: 'Read the controls Windows knows on a window: buttons, menus, boxes, list items, tabs, with their words, current values, ref and position (x, y in the screenshot picture). Click or type by name or ref afterwards. Some programs show few or none: then work from desktop_screenshot.',
+    description: 'Read the controls the system knows on a window (Windows only; on Linux work from desktop_screenshot): buttons, menus, boxes, list items, tabs, with their words, current values, ref and position (x, y in the screenshot picture). Click or type by name or ref afterwards. Some programs show few or none: then work from desktop_screenshot.',
     inputSchema: { type: 'object', properties: { window: WINDOW, filter: { type: 'string', description: 'Only controls whose words contain this.' } } },
   },
   {
@@ -231,7 +232,7 @@ export class Desktop {
   #heard;
   #checked = { at: 0, state: 'unknown' };
 
-  constructor({ helper = new DesktopHelper(), output = process.cwd(), state = desktopState, heard = () => roomHeard() } = {}) {
+  constructor({ helper = process.platform === 'linux' ? new LinuxDesktopHelper() : new DesktopHelper(), output = process.cwd(), state = desktopState, heard = () => roomHeard() } = {}) {
     this.#helper = helper;
     this.#output = output;
     this.#state = state;
@@ -243,7 +244,7 @@ export class Desktop {
     const why = SCREEN_WHY[this.#checked.state];
     if (why) {
       this.#checked.at = 0;
-      throw new Error(`Windows programs cannot be used now: ${why}. Report: “没有做成：这台电脑的屏幕不可用（${this.#checked.state === 'locked' ? '已锁屏' : '远程桌面已断开'}），请解锁或连上后告诉我重试。”`);
+      throw new Error(`Programs on the screen cannot be used now: ${why}. Report: “没有做成：这台电脑的屏幕不可用（${this.#checked.state === 'locked' ? '已锁屏' : '远程桌面已断开'}），请解锁或连上后告诉我重试。”`);
     }
   }
 

@@ -46,7 +46,7 @@ export function findBrowser(env = process.env, exists = existsSync) {
     env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
     join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
     join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium', '/usr/bin/microsoft-edge',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ];
   return candidates.find((path) => path && exists(path)) ?? null;
@@ -952,7 +952,7 @@ export class BackgroundBrowser {
 
 /** Where the employees' browser keeps its logins on this computer (Link and the tray use the same folder). */
 export function browserProfile(env = process.env) {
-  return env.SUPERAGENT_BROWSER_PROFILE || join(env.LOCALAPPDATA || tmpdir(), 'SuperAgentLink', 'browser-profile');
+  return env.SUPERAGENT_BROWSER_PROFILE || join(env.LOCALAPPDATA || env.SUPERAGENT_LINK_DATA_DIR || tmpdir(), 'SuperAgentLink', 'browser-profile');
 }
 
 /** Chrome holds this file open while it runs with the profile: a running task's background browser, for one. */

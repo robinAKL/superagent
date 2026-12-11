@@ -11,3 +11,4 @@ infra/*.json
 packages/*/src/**/*.js
 packages/*/src/**/*.d.ts
 packages/*/src/**/*.js.map
+dist-linux/

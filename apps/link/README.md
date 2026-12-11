@@ -36,6 +36,36 @@ In **Admin settings → Linked computers**, bind the project to a digital employ
 employee and one project, both are selected automatically. In the Command room, mention that employee to assign
 work. The employee card shows whether the binding is ready, the device is offline, or sign-in is required.
 
+### Linux (Ubuntu / Debian)
+
+There is no tray on Linux: Link is installed and set up from a terminal, and runs as a systemd user service.
+
+```sh
+curl -fsSL https://github.com/robinAKL/superagent/releases/download/link-latest/install.sh | bash
+superagent-link setup
+```
+
+The installer puts Link in `~/.local/share/superagent-link` (with its own Node.js 22 when the computer has none), the
+`superagent-link` command in `~/.local/bin`, and installs the system packages for the employees' screen with `sudo apt`:
+`xvfb xauth xdotool wmctrl imagemagick xclip openbox x11vnc`. Running it again updates Link.
+
+`superagent-link setup` shows what is missing, prints the address to open in any browser to allow this computer,
+lists the local clients (install and sign in to one first: `claude auth login`, `codex login`, …), asks for the folder
+the employee works in, and starts Link at boot (`systemctl --user`, with lingering so it runs with nobody logged in).
+Other commands: `status`, `view`, `doctor`, `logs`, `service install|restart|uninstall`, `run`.
+
+**The employees' screen is Link's own.** On Linux the desktop tools (`superagent_desktop`) work on a virtual display
+that Link starts (Xvfb with a window manager, readable only with its own X cookie). It exists whether or not anyone
+is looking, so a closed remote desktop, a locked screen or a logged-out console do not stop an employee from seeing
+and using programs. The employee browser's visible windows open on the same display. A person watches or takes over
+(a QR-code sign-in, a captcha) through VNC, which listens on the computer's loopback address only, behind a password
+kept in Link's data folder: `superagent-link view` prints the SSH tunnel and the password. `SUPERAGENT_DISPLAY=:0`
+makes Link use an existing X display instead, and `SUPERAGENT_DISPLAY_SIZE=1600x900` changes the size.
+
+Windows on Linux do not list their controls, so `desktop_read` returns none: the employee works from
+`desktop_screenshot` and clicks by coordinates. Link's files are in `~/.config/superagent` (the pairing token,
+`link-runtime.json`, the display's cookie and the VNC password).
+
 ### Sealed credentials and the employee browser
 
 When a website asks an employee to sign in, the employee says so in the command room chat (`room_secret_request`),

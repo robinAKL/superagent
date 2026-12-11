@@ -1,0 +1,311 @@
+#!/usr/bin/env node
+/**
+ * SuperAgent Link on Linux, from the command line (Windows has the tray instead).
+ *
+ *   superagent-link setup      pair this computer, pick the local client and its folder, start at boot
+ *   superagent-link run        run Link in this terminal (the service runs this)
+ *   superagent-link status     what is set up and whether it is running
+ *   superagent-link view       how to watch or use the employees' screen (VNC)
+ *   superagent-link doctor     what is missing on this computer
+ *   superagent-link service install|uninstall|restart, superagent-link logs
+ *
+ * `run` starts the employees' own screen (desktop-linux.mjs) and then Link itself (start.mjs) on it.
+ */
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, hostname, userInfo } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { AGENT_SPECS } from './agents.mjs';
+import { findBrowser } from './browser-mcp.mjs';
+import { DESKTOP_COMMANDS, DISPLAY_COMMANDS, missingPackages, startDisplay, which } from './desktop-linux.mjs';
+import { discoverUnixAgents } from './detect-agents.mjs';
+import { loadToken, saveToken, tokenDir } from './pair-store.mjs';
+import { pollUntilToken, startPairing } from './pair-flow.mjs';
+
+const run = promisify(execFile);
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_SERVER = 'https://superagent4u.com';
+export const SERVICE = 'superagent-link';
+
+/** How a person installs and signs in to each client on Linux. Link does not run installers for them here. */
+export const LINUX_CLIENTS = {
+  'claude-code': { install: 'curl -fsSL https://claude.ai/install.sh | bash', login: 'claude auth login' },
+  codex: { install: 'npm install -g @openai/codex', login: 'codex login' },
+  cursor: { install: 'curl https://cursor.com/install -fsS | bash', login: 'agent login' },
+  copilot: { install: 'npm install -g @github/copilot', login: 'copilot login' },
+  gemini: { install: 'npm install -g @google/gemini-cli', login: 'gemini' },
+  qwen: { install: 'npm install -g @qwen-code/qwen-code', login: 'qwen' },
+};
+
+export const dataDir = (env = process.env) => env.SUPERAGENT_LINK_DATA_DIR || tokenDir(env, 'linux');
+export const configPath = (env = process.env) => join(dataDir(env), 'link-runtime.json');
+
+export function readConfig(env = process.env) {
+  try { return JSON.parse(readFileSync(configPath(env), 'utf8')); } catch { return null; }
+}
+
+/** A server address a person typed, as an origin Link accepts; throws with what is wrong. */
+export function serverOrigin(text) {
+  const typed = String(text ?? '').trim();
+  let url;
+  try { url = new URL(/^https?:\/\//i.test(typed) ? typed : `https://${typed}`); } catch { throw new Error(`"${typed}" is not a web address.`); }
+  const local = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !local) throw new Error('The server address must start with https://');
+  return url.origin;
+}
+
+/** The runtime file with one more project folder (or the same folder's client changed). Returns { config, projectId }. */
+export function withProject(config, { endpoint, agent, executable, directory }, newId = randomUUID) {
+  const projects = { ...(config?.projects ?? {}) };
+  const existing = Object.entries(projects).find(([, project]) => resolve(project.directory) === resolve(directory))?.[0];
+  const projectId = existing ?? newId();
+  projects[projectId] = { ...(projects[projectId] ?? {}), directory: resolve(directory), agent, executable };
+  return { config: { ...(config ?? {}), endpoint: endpoint ?? config?.endpoint, projects }, projectId };
+}
+
+/** The systemd user unit that keeps Link running, from boot, without anyone logged in. */
+export function serviceUnit({ node = process.execPath, cli = join(HERE, 'cli.mjs'), path = process.env.PATH ?? '', home = homedir() } = {}) {
+  return [
+    '[Unit]',
+    'Description=SuperAgent Link (digital employees on this computer)',
+    'After=network-online.target',
+    'Wants=network-online.target',
+    '',
+    '[Service]',
+    `ExecStart=${node} ${cli} run`,
+    `WorkingDirectory=${home}`,
+    // The clients (claude, codex, …) and their tools are found the way they were when this was set up.
+    `Environment=PATH=${path}`,
+    'Restart=always',
+    'RestartSec=5',
+    // A revoked computer needs a person to pair it again: do not spin.
+    'RestartPreventExitStatus=2',
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    '',
+  ].join('\n');
+}
+
+const unitPath = (env = process.env) => join(env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd', 'user', `${SERVICE}.service`);
+
+/** What Link's own lines (start.mjs) mean, for a person reading the log; null for lines to pass through as they are. */
+export function explain(line, config = null) {
+  const [tag, ...rest] = line.split(':');
+  const value = rest.join(':');
+  if (tag === 'LINK_STATE') return { connected: '已连接到 Super Agent。', reconnecting: '连接断开，正在重连…', revoked: '这台电脑已被取消授权，请重新运行 superagent-link setup。' }[value] ?? `状态：${value}`;
+  if (tag === 'LINK_TASK') return value === 'start' ? '数字员工开始工作。' : '数字员工空闲。';
+  if (tag === 'LINK_AUTH') return `客户端 ${value} 需要重新登录：请在这台电脑上运行 ${LINUX_CLIENTS[value]?.login ?? '它的登录命令'}。`;
+  if (tag === 'LINK_MCP_LOGIN') return `Claude Code 的 MCP 服务器 ${value} 需要登录：请在这台电脑上运行 claude，然后输入 /mcp 完成登录。`;
+  if (tag === 'LINK_CLIENT_SETUP') return `需要在这台电脑上处理客户端 ${value.split(':')[0]}（${value.split(':')[1] ?? ''}）：运行 superagent-link setup。`;
+  if (tag === 'LINK_BROWSER_SIGN_IN') return value === 'opened' ? '员工浏览器打开了一个需要本人登录的窗口：运行 superagent-link view 看怎么连到员工的屏幕去登录。' : `登录窗口：${value}`;
+  void config;
+  return null;
+}
+
+function say(text = '') { process.stdout.write(text + '\n'); }
+
+async function ask(question, fallback = '') {
+  if (!process.stdin.isTTY) return fallback;
+  const io = createInterface({ input: process.stdin, output: process.stdout });
+  try { return (await io.question(fallback ? `${question} [${fallback}] ` : `${question} `)).trim() || fallback; } finally { io.close(); }
+}
+
+function flag(args, name) {
+  const at = args.indexOf(`--${name}`);
+  return at >= 0 ? args[at + 1] ?? '' : undefined;
+}
+
+function version() {
+  try { return readFileSync(join(HERE, 'VERSION'), 'utf8').trim(); } catch { return process.env.SUPERAGENT_LINK_VERSION || 'dev'; }
+}
+
+/** What is missing here, as lines for a person, with the one command that fixes each. */
+export function doctorLines(env = process.env, find = which, browser = findBrowser) {
+  const lines = [];
+  const display = missingPackages(DISPLAY_COMMANDS, env, find);
+  const desktop = missingPackages(DESKTOP_COMMANDS, env, find);
+  const manager = ['openbox', 'xfwm4', 'metacity', 'marco', 'fluxbox', 'icewm'].some((name) => find(name, env));
+  const packages = [...display, ...desktop, ...(manager ? [] : ['openbox']), ...(find('x11vnc', env) ? [] : ['x11vnc'])];
+  if (display.length) lines.push('✗ 没有虚拟屏幕（Xvfb）：数字员工不能操作桌面软件，只能用后台浏览器。');
+  else lines.push('✓ 虚拟屏幕（Xvfb）');
+  lines.push(desktop.length ? `✗ 缺少桌面工具：${desktop.join(' ')}` : '✓ 桌面工具（xdotool、wmctrl、ImageMagick、xclip）');
+  lines.push(manager ? '✓ 窗口管理器' : '✗ 没有窗口管理器（openbox）：窗口没有标题栏，也不能正常切到前面。');
+  lines.push(find('x11vnc', env) ? '✓ VNC（x11vnc）：可以远程查看和接管员工的屏幕' : '✗ 没有 x11vnc：不能远程查看员工的屏幕，需要本人登录的网站会做不了。');
+  lines.push(browser(env) ? '✓ 浏览器（Chrome / Chromium）' : '✗ 没有找到 Chrome 或 Chromium：数字员工不能打开网页。安装 Google Chrome：https://www.google.com/chrome/');
+  if (packages.length) lines.push('', `一次装齐：sudo apt install -y ${[...new Set(packages)].join(' ')}`);
+  return lines;
+}
+
+async function pair(origin) {
+  const existing = await loadToken();
+  if (existing) return existing;
+  const started = await startPairing(origin, fetch, async () => (await discoverUnixAgents()).filter((item) => item.signedIn).map((item) => item.agent));
+  say('');
+  say('在任意一台电脑或手机的浏览器里打开下面的地址，用你的 Super Agent 账号登录并点「允许」：');
+  say(`  ${started.verifyUrl}`);
+  say('等待授权中…');
+  const result = await pollUntilToken(origin, started.deviceCode, fetch, undefined, started.expiresAt);
+  if (result.status !== 'allowed' || !result.token) throw new Error(result.status === 'denied' ? '授权被拒绝了。' : '授权超时了，请重新运行 superagent-link setup。');
+  await saveToken(result.token);
+  say('✓ 这台电脑已连接到你的账号。');
+  return result.token;
+}
+
+async function chooseClient(args) {
+  const found = await discoverUnixAgents();
+  const wanted = flag(args, 'agent');
+  const label = (agent) => AGENT_SPECS.find((spec) => spec.agent === agent)?.label ?? agent;
+  say('');
+  say('这台电脑上的本地客户端：');
+  for (const spec of AGENT_SPECS) {
+    const item = found.find((entry) => entry.agent === spec.agent);
+    say(`  ${item?.signedIn ? '✓' : item ? '!' : '·'} ${spec.label}（${spec.agent}）：${item?.signedIn ? '已登录' : item ? `已安装，未登录：运行 ${LINUX_CLIENTS[spec.agent].login}` : `未安装：${LINUX_CLIENTS[spec.agent].install}`}`);
+  }
+  const ready = found.filter((item) => item.signedIn);
+  if (!ready.length) throw new Error('还没有已登录的本地客户端。按上面的命令安装并登录其中一个（推荐 Claude Code 或 Codex），再运行 superagent-link setup。');
+  if (wanted) {
+    const pick = ready.find((item) => item.agent === wanted);
+    if (!pick) throw new Error(`${wanted} 没有安装或没有登录。`);
+    return pick;
+  }
+  if (ready.length === 1) { say(`使用 ${label(ready[0].agent)}。`); return ready[0]; }
+  const answer = await ask(`用哪个客户端？(${ready.map((item) => item.agent).join(' / ')})`, ready[0].agent);
+  return ready.find((item) => item.agent === answer) ?? ready[0];
+}
+
+async function systemctl(...args) {
+  return run('systemctl', ['--user', ...args], { timeout: 30_000 });
+}
+
+async function installService() {
+  const file = unitPath();
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, serviceUnit());
+  await systemctl('daemon-reload');
+  await systemctl('enable', SERVICE);
+  await systemctl('restart', SERVICE);
+  // Keep running after logout and start at boot without anyone signing in.
+  let linger = true;
+  try { await run('loginctl', ['enable-linger', userInfo().username], { timeout: 15_000 }); } catch { linger = false; }
+  say('✓ 已设为开机自动运行，并已启动。');
+  if (!linger) say(`! 没能设置“退出登录后继续运行”。请运行一次：sudo loginctl enable-linger ${userInfo().username}`);
+}
+
+async function setup(args) {
+  say(`SuperAgent Link ${version()}（Linux）`);
+  for (const line of doctorLines()) say(line);
+  const previous = readConfig();
+  const origin = serverOrigin(flag(args, 'server') ?? previous?.endpoint ?? await ask('Super Agent 的地址？', DEFAULT_SERVER));
+  mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
+  await pair(origin);
+  const client = await chooseClient(args);
+  const fallback = join(homedir(), 'SuperAgent', 'work');
+  const typed = flag(args, 'folder') ?? await ask('数字员工在哪个文件夹里工作？（建议用一个专门的文件夹）', Object.values(previous?.projects ?? {})[0]?.directory ?? fallback);
+  const directory = resolve(typed.replace(/^~(?=$|\/)/, homedir()));
+  if (!isAbsolute(directory)) throw new Error('请给出完整路径。');
+  mkdirSync(directory, { recursive: true });
+  const { config, projectId } = withProject(previous, { endpoint: origin, agent: client.agent, executable: client.executable, directory });
+  writeFileSync(configPath(), JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+  say(`✓ 文件夹已连接：${directory}（项目 ${projectId}）`);
+  if (flag(args, 'no-service') === undefined && which('systemctl')) {
+    try { await installService(); } catch (error) { say(`! 没能设置开机自动运行（${String(error.stderr || error.message).trim().split('\n').at(-1)}）。可以手动运行：superagent-link run`); }
+  } else {
+    say('运行 superagent-link run 启动。');
+  }
+  say('');
+  say(`下一步：打开 ${origin}，在「我的控制台」里把一位数字员工绑定到这台电脑（${hostname()}）的这个文件夹，然后在群里 @ 它派活。`);
+  say('想看数字员工的屏幕：superagent-link view');
+}
+
+async function runLink() {
+  const config = readConfig();
+  if (!config?.endpoint) throw new Error('还没有设置。先运行：superagent-link setup');
+  const env = { ...process.env, SUPERAGENT_LINK_DATA_DIR: dataDir(), SUPERAGENT_LINK_VERSION: version() };
+  const log = (text) => say(`${new Date().toISOString()} ${text}`);
+  let display = null;
+  try {
+    display = await startDisplay({ env, dataDir: dataDir(), log });
+  } catch (error) {
+    log(`虚拟屏幕没有启动：${error.message}`);
+  }
+  if (display) {
+    env.DISPLAY = display.display;
+    if (display.xauthority) env.XAUTHORITY = display.xauthority;
+    writeFileSync(join(dataDir(), 'display.json'), JSON.stringify({ display: display.display, xauthority: display.xauthority, vnc: display.vnc, pid: process.pid }) + '\n', { mode: 0o600 });
+    log(`员工的屏幕：${display.display}${display.vnc ? `，VNC 端口 ${display.vnc.port}（仅本机）` : ''}`);
+  } else {
+    log('没有虚拟屏幕（运行 superagent-link doctor 查看缺什么）：数字员工只用后台浏览器，不能操作桌面软件。');
+  }
+  const child = spawn(process.execPath, [join(HERE, 'start.mjs'), configPath()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const lines = (stream) => createInterface({ input: stream }).on('line', (line) => log(explain(line, config) ?? line));
+  lines(child.stdout);
+  lines(child.stderr);
+  const stop = () => { try { child.kill('SIGTERM'); } catch { /* already gone */ } };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  const code = await new Promise((done) => child.once('close', (status) => done(status ?? 1)));
+  display?.stop();
+  process.exitCode = code;
+}
+
+async function status() {
+  const config = readConfig();
+  say(`SuperAgent Link ${version()}`);
+  if (!config) { say('还没有设置：运行 superagent-link setup'); return; }
+  say(`服务器：${config.endpoint}`);
+  say(`授权：${(await loadToken()) ? '已配对' : '未配对'}`);
+  for (const [id, project] of Object.entries(config.projects ?? {})) say(`文件夹：${project.directory}（${project.agent}，项目 ${id}）`);
+  let active = 'unknown';
+  try { active = (await systemctl('is-active', SERVICE)).stdout.trim(); } catch (error) { active = String(error.stdout ?? '').trim() || '未安装'; }
+  say(`服务：${active}`);
+  await view(true);
+}
+
+async function view(brief = false) {
+  let info = null;
+  try { info = JSON.parse(readFileSync(join(dataDir(), 'display.json'), 'utf8')); } catch { /* not running yet */ }
+  if (!info) { say('员工的屏幕还没有启动（Link 没在运行，或缺少 Xvfb）。'); return; }
+  say(`员工的屏幕：${info.display}`);
+  if (!info.vnc) { say('没有 VNC（sudo apt install -y x11vnc，然后 superagent-link service restart）。'); return; }
+  let password = '';
+  try { password = readFileSync(info.vnc.passwordFile, 'utf8').trim(); } catch { /* unreadable */ }
+  say(`VNC：只在这台电脑本机的 ${info.vnc.port} 端口，密码 ${password || '（见 ' + info.vnc.passwordFile + '）'}`);
+  if (brief) return;
+  say('');
+  say('从你自己的电脑看这块屏幕：');
+  say(`  1. 在你的电脑上运行：ssh -L ${info.vnc.port}:localhost:${info.vnc.port} ${userInfo().username}@${hostname()}`);
+  say(`  2. 用任意 VNC 客户端（RealVNC Viewer、TigerVNC、Remmina）连接 localhost:${info.vnc.port}，输入上面的密码。`);
+  say('在这台 Ubuntu 上直接看：用 Remmina 连接 localhost:' + info.vnc.port + '。');
+  say('关掉 VNC 窗口不影响数字员工：屏幕一直在。');
+}
+
+async function main(argv) {
+  const [command = 'help', ...args] = argv;
+  if (process.platform !== 'linux' && command !== 'help') throw new Error('superagent-link 命令行用于 Linux；Windows 请使用安装包。');
+  if (command === 'setup') return setup(args);
+  if (command === 'run') return runLink();
+  if (command === 'status') return status();
+  if (command === 'view') return view();
+  if (command === 'doctor') { for (const line of doctorLines()) say(line); return undefined; }
+  if (command === 'logs') { spawn('journalctl', ['--user', '-u', SERVICE, '-n', '100', '-f'], { stdio: 'inherit' }); return undefined; }
+  if (command === 'service') {
+    if (args[0] === 'install') return installService();
+    if (args[0] === 'restart') { await systemctl('restart', SERVICE); say('已重启。'); return undefined; }
+    if (args[0] === 'uninstall') { await systemctl('disable', '--now', SERVICE).catch(() => {}); say('已停止，不再开机启动。'); return undefined; }
+  }
+  if (command === 'version' || command === '--version') { say(version()); return undefined; }
+  say('用法：superagent-link setup | run | status | view | doctor | logs | service install|restart|uninstall');
+  return undefined;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main(process.argv.slice(2)).catch((error) => {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  });
+}

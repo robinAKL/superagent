@@ -23,10 +23,15 @@ export function currentSession(text) {
 }
 
 /**
- * 'available', 'locked', 'disconnected', or 'unknown' (not Windows, or the check could not run: the task goes ahead
- * as before). `exec(file, args)` resolves to stdout; injected in tests.
+ * 'available', 'locked', 'disconnected', or 'unknown' (the check could not run: the task goes ahead as before).
+ * On Linux the employees work on Link's own virtual display (desktop-linux.mjs), which no remote desktop or lock
+ * screen takes away: it is 'available' whenever it answers. `exec(file, args)` resolves to stdout; injected in tests.
  */
 export async function desktopState(platform = process.platform, exec = async (file, args) => (await run(file, args, { windowsHide: true, timeout: 5_000 })).stdout) {
+  if (platform === 'linux') {
+    if (!process.env.SUPERAGENT_DISPLAY && !process.env.DISPLAY) return 'unknown';
+    try { await exec('xdotool', ['getdisplaygeometry']); return 'available'; } catch { return 'unknown'; }
+  }
   if (platform !== 'win32') return 'unknown';
   const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
   try {
