@@ -22,6 +22,9 @@ describe('app scaffold', () => {
     expect(res.statusCode).toBe(302);
     expect(res.headers.location).toBe('https://github.com/robinAKL/superagent/releases/download/link-latest/SuperAgentLink-Setup-x64.exe');
     expect(res.headers['cache-control']).toBe('no-store');
+    const linux = await app.inject('/download/link/install.sh');
+    expect(linux.statusCode).toBe(302);
+    expect(linux.headers.location).toBe('https://github.com/robinAKL/superagent/releases/download/link-latest/install.sh');
     await app.close();
   });
 

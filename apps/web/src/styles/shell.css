@@ -235,6 +235,14 @@ button, input, select, textarea { font-family: inherit; }
 /* Always-latest Link download, at the top of the Link devices card. */
 .link-download { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); margin: var(--space-sm) 0 0; }
 .link-download .helper { margin: 0; font-size: 13px; }
+/* Link on Linux: two commands to copy, folded away until asked for. */
+.link-linux { margin: var(--space-sm) 0 0; text-align: left; }
+.link-linux > summary { cursor: pointer; font-size: 14px; color: var(--color-link, inherit); }
+.link-linux[open] { display: grid; gap: var(--space-sm); }
+.link-linux .helper { margin: 0; font-size: 13px; }
+.link-linux-step { display: grid; gap: var(--space-xs); }
+.link-linux-command { display: flex; align-items: center; gap: var(--space-sm); }
+.link-linux-command code { flex: 1; min-width: 0; padding: var(--space-xs) var(--space-sm); border: 1px solid var(--color-rule); border-radius: 8px; font-size: 13px; overflow-x: auto; white-space: nowrap; user-select: all; }
 
 /* Mail and calendar accounts: one card per mailbox, its owner said in the lead above. */
 .accounts { display: grid; gap: var(--space-sm); }

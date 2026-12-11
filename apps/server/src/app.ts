@@ -49,6 +49,10 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
   app.get('/download/link', async (_req, reply) => reply
     .header('cache-control', 'no-store')
     .redirect('https://github.com/robinAKL/superagent/releases/download/link-latest/SuperAgentLink-Setup-x64.exe', 302));
+  // The same for Linux, where Link is installed by a script: curl -fsSL <this address> | bash
+  app.get('/download/link/install.sh', async (_req, reply) => reply
+    .header('cache-control', 'no-store')
+    .redirect('https://github.com/robinAKL/superagent/releases/download/link-latest/install.sh', 302));
   if (opts.knowledgeDeps?.liveMcp) {
     // The SPA completes the exchange using the signed-in user's Super Agent credentials.
     app.get<{ Params: { binding?: string }; Querystring: Record<string, unknown> }>(MCP_CALLBACK + '/:binding?', (req, reply) => {
