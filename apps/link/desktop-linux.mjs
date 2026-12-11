@@ -78,8 +78,15 @@ export async function startDisplay({
   if (failed || !exists(`/tmp/.X11-unix/X${number}`)) { stop(); throw new Error(`The virtual display ${display} did not start.`); }
   // Windows need a window manager to come to the front, be moved and be closed like on any desktop.
   const manager = WINDOW_MANAGERS.find((name) => find(name, env));
-  if (manager) launch(manager, []);
-  else log('No window manager found (sudo apt install -y openbox): windows will have no title bars.');
+  if (manager) {
+    launch(manager, []);
+    // Until it has taken the screen, windows cannot be listed or brought forward.
+    if (find('wmctrl', env)) {
+      for (let i = 0; i < 50; i += 1) {
+        try { await run('wmctrl', ['-m'], { env: { ...env, DISPLAY: display, XAUTHORITY: xauthority }, timeout: 5000 }); break; } catch { await sleep(100); }
+      }
+    }
+  } else log('No window manager found (sudo apt install -y openbox): windows will have no title bars.');
   // A person looks at, or takes over, the same screen through VNC. Loopback only, behind a password of its own.
   let vnc = null;
   if (find('x11vnc', env) && env.SUPERAGENT_VNC !== '0') {
@@ -255,7 +262,14 @@ export class LinuxDesktopHelper {
   }
 
   async #windows(filter = '') {
-    const all = parseWindows(await this.#tool('wmctrl', ['-l', '-p', '-G']));
+    let listed = '';
+    try {
+      listed = await this.#tool('wmctrl', ['-l', '-p', '-G']);
+    } catch (error) {
+      // A screen with no window manager yet, or none at all, has no list of windows: nothing is open.
+      if (!/_NET_CLIENT_LIST|_WIN_CLIENT_LIST/.test(error.message)) throw error;
+    }
+    const all = parseWindows(listed);
     const front = await this.#front();
     const wanted = String(filter ?? '').trim().toLowerCase();
     return all.map((item) => {
