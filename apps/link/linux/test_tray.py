@@ -85,3 +85,11 @@ class Folders(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class UpdateArgvTest(unittest.TestCase):
+    def test_upgrade_runs_the_installer_without_a_terminal(self):
+        argv = tray.update_argv('https://example.test/install.sh')
+        self.assertEqual(argv[:2], ['/bin/bash', '-c'])
+        self.assertIn('curl -fsSL "$0" | bash', argv[2])
+        self.assertEqual(argv[3], 'https://example.test/install.sh')

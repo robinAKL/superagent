@@ -130,6 +130,11 @@ def terminal_argv(script_file, find=shutil.which):
     return None
 
 
+def update_argv(install_url):
+    """The upgrade, run without a terminal: download the installer and run it."""
+    return ['/bin/bash', '-c', 'set -o pipefail; curl -fsSL "$0" | bash', install_url]
+
+
 def terminal_script(commands, path_line='', keep_open=True):
     lines = ['#!/bin/bash', path_line] if path_line else ['#!/bin/bash']
     lines += commands
@@ -402,7 +407,39 @@ def run_tray(cli, smoke=False):
             return True
 
         def update(self):
-            self.terminal(['curl -fsSL %s | bash' % INSTALL_URL])
+            # Runs in the background: no terminal window is needed (one that fails to open looked like nothing
+            # happened). The installer replaces this tray with the new one; if this tray is still here when it ends,
+            # the upgrade did not finish and the log says why.
+            log = os.path.join(folder, 'update.log')
+            try:
+                with open(log, 'w', encoding='utf-8') as out:
+                    child = subprocess.Popen(update_argv(INSTALL_URL), stdout=out, stderr=subprocess.STDOUT,
+                                             stdin=subprocess.DEVNULL, start_new_session=True)
+            except OSError as error:
+                self.message('没能开始升级', Gtk.MessageType.ERROR, '%s\n请在终端运行：\ncurl -fsSL %s | bash' % (error, INSTALL_URL))
+                return
+            self.notify('正在升级 SuperAgent Link…', '大约一分钟，完成后托盘图标会自己重新出现。')
+            if self.update_item:
+                self.update_item.set_label('正在升级…')
+                self.update_item.set_sensitive(False)
+
+            def wait():
+                code = child.wait()
+                try:
+                    with open(log, encoding='utf-8') as handle:
+                        tail = handle.read()[-600:]
+                except OSError:
+                    tail = ''
+
+                def show():
+                    if self.update_item:
+                        self.update_item.set_sensitive(True)
+                    self.refresh()
+                    if code != 0:
+                        self.message('升级没有成功', Gtk.MessageType.ERROR, tail or ('请在终端运行：curl -fsSL %s | bash' % INSTALL_URL))
+                    return False
+                GLib.idle_add(show)
+            threading.Thread(target=wait, daemon=True).start()
 
         def sign_out(self):
             if self.confirm('注销这台电脑？', '数字员工将不能再用这台电脑干活，Link 会停止。之后可以重新连接。'):
