@@ -735,6 +735,7 @@
 .own-employee [aria-invalid="true"] { border-color: var(--color-danger-edge); outline: 1px solid var(--color-danger-edge); }
 .client-switch { display: flex; flex-wrap: wrap; gap: var(--space-xs); align-items: flex-end; }
 .client-switch .field { flex: 1 1 260px; margin: 0; }
+.client-switch p { flex-basis: 100%; margin: 0; }
 .own-employee-take-over { display: grid; gap: var(--space-xs); border: 1px solid var(--color-soft-rule); border-radius: var(--radius-sm); padding: var(--space-sm); }
 .own-employee-take-over .check-row { display: flex; flex-direction: row; gap: var(--space-xs); align-items: center; justify-content: flex-start; }
 .own-employee-take-over .check-row input { width: auto; margin: 0; }

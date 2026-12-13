@@ -130,19 +130,31 @@ export function approvalArgs(agent, mode = 'standard') {
   }
 }
 
+/** The model the employee was given in the console, as each client takes it; none: the client's own default. */
+export function modelArgs(agent, model) {
+  if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:\/\[\]-]{0,79}$/.test(model)) return [];
+  switch (agent) {
+    case 'codex': return ['-c', `model=${JSON.stringify(model)}`];
+    case 'gemini': case 'qwen': return ['-m', model];
+    case 'claude-code': case 'cursor': case 'copilot': return ['--model', model];
+    default: return [];
+  }
+}
+
 const SESSION_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 
 /** The headless command line for one task. The prompt goes on stdin unless the client only reads it from -p. */
-export function headlessArgs(agent, { session = null, mode = 'standard', prompt = '' } = {}) {
+export function headlessArgs(agent, { session = null, mode = 'standard', prompt = '', model = null } = {}) {
   const resume = session && SESSION_ID.test(session) ? session : null;
+  const chosen = modelArgs(agent, model);
   switch (agent) {
     case 'cursor':
-      return ['--print', '--output-format', 'stream-json', '--trust', ...approvalArgs(agent, mode), ...(resume ? ['--resume', resume] : [])];
+      return ['--print', '--output-format', 'stream-json', '--trust', ...approvalArgs(agent, mode), ...chosen, ...(resume ? ['--resume', resume] : [])];
     case 'copilot':
-      return ['-p', prompt, '-s', '--no-ask-user', ...approvalArgs(agent, mode)];
+      return ['-p', prompt, '-s', '--no-ask-user', ...approvalArgs(agent, mode), ...chosen];
     case 'gemini':
     case 'qwen':
-      return ['--output-format', 'stream-json', ...approvalArgs(agent, mode), ...(resume ? ['--resume', resume] : [])];
+      return ['--output-format', 'stream-json', ...approvalArgs(agent, mode), ...chosen, ...(resume ? ['--resume', resume] : [])];
     default:
       return null;
   }

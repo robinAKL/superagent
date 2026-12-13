@@ -53,7 +53,12 @@ export interface PermissionPolicy {
   askEmail?: boolean;
   /** Tool names this employee's agent has asked about on this computer, for the tool list (newest last). */
   seen?: string[];
+  /** The model its client runs ("opus", "gpt-6.3", …); absent: the client's own default. */
+  model?: string;
 }
+
+/** A model name as clients take it on their command line: letters, digits and . _ - : / [ ] only. */
+export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:\/\[\]-]{0,79}$/;
 /** An MCP server Claude Code has on this computer, as `claude mcp list` reports it. */
 /** A local client (agent CLI) on a Link computer: where it stands, and whether a project folder uses it. */
 export interface ClientInfo { agent: LinkAgent; state: 'missing' | 'signed-out' | 'ready'; connected: boolean }
@@ -78,6 +83,7 @@ export function cleanPolicy(value: unknown): PermissionPolicy | null {
     ...(Object.keys(rules).length ? { rules } : {}),
     ...(raw.askEmail === false ? { askEmail: false } : {}),
     ...(seen.length ? { seen } : {}),
+    ...(typeof raw.model === 'string' && MODEL_NAME.test(raw.model) ? { model: raw.model } : {}),
   };
 }
 

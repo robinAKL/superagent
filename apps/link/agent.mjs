@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { runCodexTurn } from './codex-app-server.mjs';
-import { agentSpec, approvalArgs, commandLine, headlessArgs } from './agents.mjs';
+import { agentSpec, approvalArgs, commandLine, headlessArgs, modelArgs } from './agents.mjs';
 import { browserProfile, findBrowser } from './browser-mcp.mjs';
 
 import { AUTH_ERROR, failureReason } from './agent-errors.mjs';
@@ -284,7 +284,7 @@ function mcpArgs(approver, browser, room = null, desktop = null) {
  * One headless run of the project's client. Claude Code asks the room through `approver`; Codex and the other clients
  * (agents.mjs) get the employee's authorisation `mode` as their own sandbox or approval setting.
  */
-export function launchAgent(project, prompt, session, notify, approver = null, { mode = 'standard', visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null, desktop = desktopServer(project) } = {}) {
+export function launchAgent(project, prompt, session, notify, approver = null, { mode = 'standard', model = null, visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null, desktop = desktopServer(project) } = {}) {
   const codex = project.agent === 'codex';
   const claude = project.agent === 'claude-code';
   // Claude Code and Codex get the background browser; the hint makes them use it instead of the screen.
@@ -307,11 +307,11 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
   // An employee's folder is often plain business files, not a git repository: Codex refuses to run there unless told
   // not to check ("Not inside a trusted directory and --skip-git-repo-check was not specified").
   const args = codex
-    ? ['exec', '--json', '--skip-git-repo-check', ...approvalArgs('codex', mode), ...codexBrowserArgs(withBrowser ? browser : null),
+    ? ['exec', '--json', '--skip-git-repo-check', ...approvalArgs('codex', mode), ...modelArgs('codex', model), ...codexBrowserArgs(withBrowser ? browser : null),
       ...codexMcpArgs('superagent_room', room?.server ?? null), ...codexMcpArgs('superagent_desktop', withDesktop ? desktop : null), ...(session ? ['resume', session] : []), '-']
     : claude
-      ? ['--print', '--output-format', 'stream-json', '--verbose', ...permissions.args, ...(session ? ['--resume', session] : [])]
-      : headlessArgs(project.agent, { session, mode, prompt });
+      ? ['--print', '--output-format', 'stream-json', '--verbose', ...modelArgs('claude-code', model), ...permissions.args, ...(session ? ['--resume', session] : [])]
+      : headlessArgs(project.agent, { session, mode, prompt, model });
   if (!args) { room?.cleanup(); throw new Error('Unknown local agent.'); }
   const promptOnStdin = !spec?.promptArg;
   const child = spawnAgent(project, args);
@@ -433,15 +433,15 @@ export const SESSION_GONE = /no conversation found|session[^\n]{0,60}not found|t
  * conversation is on disk under its session id, and the next launch resumes it.
  * Returns null for a client that has no such mode (they are started once per message, see launchAgent).
  */
-export function launchLiveAgent(project, session, approver = null, { mode = 'standard', visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null, desktop = desktopServer(project) } = {}) {
-  if (project.agent === 'codex') return launchLiveCodex(project, session, { mode, browser, roomDocs, desktop });
+export function launchLiveAgent(project, session, approver = null, { mode = 'standard', model = null, visible = false, browser = browserServer(project, process.env, findBrowser, { visible }), roomDocs = null, desktop = desktopServer(project) } = {}) {
+  if (project.agent === 'codex') return launchLiveCodex(project, session, { mode, model, browser, roomDocs, desktop });
   if (project.agent !== 'claude-code') return null;
   const room = roomDocsServer(project, roomDocs);
   if (browser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
   if (desktop && room) desktop = { ...desktop, env: { ...desktop.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
   const permissions = mcpArgs(approver, browser || null, room?.server ?? null, desktop || null);
   const child = spawnAgent(project, ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-    ...permissions.args, ...(session ? ['--resume', session] : [])]);
+    ...modelArgs('claude-code', model), ...permissions.args, ...(session ? ['--resume', session] : [])]);
   let alive = true;
   let exited = false;
   let turn = null;
@@ -532,11 +532,11 @@ export const LIVE_START_MS = Number(process.env.SUPERAGENT_LIVE_START_MS) > 0 ? 
  * approval is declined). An App Server that does not start or does not know the protocol ends the first turn with
  * `liveUnavailable`, and Link starts Codex once per message as before.
  */
-function launchLiveCodex(project, session, { mode = 'standard', browser = null, roomDocs = null, desktop = null } = {}) {
+function launchLiveCodex(project, session, { mode = 'standard', model = null, browser = null, roomDocs = null, desktop = null } = {}) {
   const room = roomDocsServer(project, roomDocs);
   if (browser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
   if (desktop && room) desktop = { ...desktop, env: { ...desktop.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
-  const child = spawnAgent(project, ['app-server', ...codexBrowserArgs(browser || null), ...codexMcpArgs('superagent_room', room?.server ?? null),
+  const child = spawnAgent(project, ['app-server', ...modelArgs('codex', model), ...codexBrowserArgs(browser || null), ...codexMcpArgs('superagent_room', room?.server ?? null),
     ...codexMcpArgs('superagent_desktop', desktop || null)]);
   let alive = true;
   let exited = false;

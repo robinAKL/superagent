@@ -38,7 +38,7 @@ export interface LinkDevice {
     projects?: LinkProject[];
     roomAssignments?: LinkBinding[];
     /** Per bound employee: authorisation mode and remembered tool rules (see PermissionMode.tsx). */
-    permissions?: Record<string, { mode: 'strict' | 'standard' | 'full'; rules?: Record<string, 'allow' | 'ask' | 'deny'>; askEmail?: boolean; seen?: string[] }>;
+    permissions?: Record<string, { mode: 'strict' | 'standard' | 'full'; rules?: Record<string, 'allow' | 'ask' | 'deny'>; askEmail?: boolean; seen?: string[]; model?: string }>;
     /** MCP servers Claude Code has on the computer, as `claude mcp list` reports them. */
     mcpServers?: { name: string; status: 'connected' | 'needs_auth' | 'failed' | 'unknown'; tools?: string[] }[];
     /** Local clients (agent CLIs) Link found here, from Link 0.1.8. */

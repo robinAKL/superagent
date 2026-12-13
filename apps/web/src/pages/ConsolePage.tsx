@@ -9,6 +9,7 @@ import { LinkLinuxInstall } from './LinkLinuxInstall';
 import { agentLabel, clientUsers, lastSeenText, LINK_INSTALLER_URL, projectFolder, removeComputer, type LinkDevice } from './link-devices';
 import { EmployeeRename } from './EmployeeRename';
 import { ClientSwitch } from './ClientSwitch';
+import { ModelChoice } from './ModelChoice';
 import { OwnEmployeeForm } from './OwnEmployee';
 import { PermissionMode, ToolRules, type PermissionModeName } from './PermissionMode';
 import { WorkerApprovals } from './WorkerApprovals';
@@ -224,6 +225,7 @@ export function ConsolePage() {
                     </small>;
                   })}
                   <ClientSwitch device={device} employeeId={employeeId} onChanged={() => void load()} />
+                  <ModelChoice device={device} employeeId={employeeId} onChanged={() => void load()} />
                   <PermissionMode device={device} employeeId={employeeId} maxMode={maxMode} onChanged={() => void load()} />
                   <ToolRules device={device} employeeId={employeeId} onChanged={() => void load()} />
                 </div>

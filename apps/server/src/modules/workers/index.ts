@@ -37,6 +37,7 @@ import {
   WORKER_KINDS,
   workerMayRun,
   workerStatus,
+  MODEL_NAME,
   type WorkerKind,
   type WorkerRecord,
   type McpServerInfo,
@@ -128,7 +129,7 @@ export function resetWorkers(): void {
  * still asks before mail. The whole permissions map is written back, so other employees' settings are kept.
  */
 export async function updatePermission(tenantId: string, workerId: string, employeeId: string,
-  change: { mode?: PermissionMode; tool?: string; rule?: ToolRule | null; askEmail?: boolean }): Promise<WorkerRecord | null> {
+  change: { mode?: PermissionMode; tool?: string; rule?: ToolRule | null; askEmail?: boolean; model?: string | null }): Promise<WorkerRecord | null> {
   const device = await workersState.registry.get(tenantId, workerId);
   if (!device || device.revokedAt !== null) return null;
   const all = { ...(device.capabilities.permissions ?? {}) };
@@ -138,7 +139,8 @@ export async function updatePermission(tenantId: string, workerId: string, emplo
     if (change.rule) rules[change.tool] = change.rule;
     else delete rules[change.tool];
   }
-  const next = cleanPolicy({ mode: change.mode ?? current.mode, rules, askEmail: change.askEmail ?? current.askEmail });
+  const model = change.model === undefined ? current.model : change.model ?? undefined;
+  const next = cleanPolicy({ mode: change.mode ?? current.mode, rules, askEmail: change.askEmail ?? current.askEmail, seen: current.seen, ...(model ? { model } : {}) });
   if (!next) return null;
   all[employeeId] = next;
   return workersState.registry.patchCapabilities(tenantId, workerId, { permissions: all });
@@ -697,13 +699,15 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     const user = req.user;
     if (!user?.tenantId) return reply.code(401).send({ error: 'unauthenticated' });
     const { id } = req.params as { id: string };
-    const body = (req.body ?? {}) as { employeeId?: unknown; mode?: unknown; tool?: unknown; rule?: unknown; askEmail?: unknown };
+    const body = (req.body ?? {}) as { employeeId?: unknown; mode?: unknown; tool?: unknown; rule?: unknown; askEmail?: unknown; model?: unknown };
     if (!UUID_RE.test(id)) return reply.code(404).send({ error: 'not_found' });
     if (typeof body.employeeId !== 'string' || !body.employeeId || body.employeeId.length > 128) return reply.code(400).send({ error: 'invalid_employee' });
     if (body.mode !== undefined && !PERMISSION_MODES.includes(body.mode as PermissionMode)) return reply.code(400).send({ error: 'invalid_mode' });
     if (body.tool !== undefined && (typeof body.tool !== 'string' || !/^[A-Za-z0-9_.:*-]{1,128}$/.test(body.tool))) return reply.code(400).send({ error: 'invalid_tool' });
     if (body.rule !== undefined && body.rule !== null && body.rule !== 'allow' && body.rule !== 'ask' && body.rule !== 'deny') return reply.code(400).send({ error: 'invalid_rule' });
     if (body.askEmail !== undefined && typeof body.askEmail !== 'boolean') return reply.code(400).send({ error: 'invalid_ask_email' });
+    // A model name, or null / "" for the client's own default.
+    if (body.model !== undefined && body.model !== null && body.model !== '' && (typeof body.model !== 'string' || !MODEL_NAME.test(body.model.trim()))) return reply.code(400).send({ error: 'invalid_model' });
     const device = await workersState.registry.get(user.tenantId, id);
     if (!device || device.kind !== 'link' || device.revokedAt !== null || !mayManage(user, device)) return reply.code(404).send({ error: 'not_found' });
     if (!device.capabilities.roomAssignments?.some((binding) => binding.employeeId === body.employeeId)) return reply.code(409).send({ error: 'not_bound_here' });
@@ -714,6 +718,7 @@ export const workersModule: FastifyPluginAsync = async (app) => {
       ...(body.mode !== undefined ? { mode: body.mode as PermissionMode } : {}),
       ...(typeof body.tool === 'string' ? { tool: body.tool, rule: (body.rule ?? null) as ToolRule | null } : {}),
       ...(typeof body.askEmail === 'boolean' ? { askEmail: body.askEmail } : {}),
+      ...(body.model !== undefined ? { model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null } : {}),
     });
     if (!updated) return reply.code(404).send({ error: 'not_found' });
     return { worker: toView(updated, workersState.now()) };

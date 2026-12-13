@@ -10,6 +10,8 @@
  * server ("mcp__vera-crm"). Decisions are 'allow', 'ask' or 'deny'.
  */
 export const MODES = ['strict', 'standard', 'full'];
+/** A model name chosen in the console, as clients take it on their command line. */
+export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:\/\[\]-]{0,79}$/;
 export const DEFAULT_POLICY = Object.freeze({ mode: 'standard', rules: {}, askEmail: true });
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'TodoWrite', 'TodoRead', 'NotebookRead', 'Task', 'WebSearch', 'BashOutput', 'ExitPlanMode']);
@@ -50,7 +52,8 @@ export function cleanPolicy(raw) {
   for (const [tool, rule] of Object.entries(value.rules && typeof value.rules === 'object' ? value.rules : {})) {
     if (typeof tool === 'string' && tool.length <= 128 && ['allow', 'ask', 'deny'].includes(rule)) rules[tool] = rule;
   }
-  return { mode, rules, askEmail: value.askEmail !== false };
+  const model = typeof value.model === 'string' && MODEL_NAME.test(value.model) ? value.model : null;
+  return { mode, rules, askEmail: value.askEmail !== false, ...(model ? { model } : {}) };
 }
 
 /** 'allow' | 'ask' | 'deny' for one request from the local agent. */
