@@ -732,6 +732,7 @@
 .console-device-next p { margin: var(--space-xs) 0 0; }
 .console-device-details > summary, .link-device-permissions > summary { cursor: pointer; color: var(--color-muted); }
 .console-mine-list li.is-retired strong { color: var(--color-muted); text-decoration: line-through; }
+.own-employee [aria-invalid="true"] { border-color: var(--color-danger-edge); outline: 1px solid var(--color-danger-edge); }
 .own-employee-take-over { display: grid; gap: var(--space-xs); border: 1px solid var(--color-soft-rule); border-radius: var(--radius-sm); padding: var(--space-sm); }
 .own-employee-take-over .check-row { display: flex; flex-direction: row; gap: var(--space-xs); align-items: center; justify-content: flex-start; }
 .own-employee-take-over .check-row input { width: auto; margin: 0; }
