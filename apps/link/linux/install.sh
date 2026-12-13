@@ -120,9 +120,11 @@ X-GNOME-Autostart-enabled=true"
     say "The SuperAgent Link icon is in the top bar: click it to connect this computer."
   fi
 fi
-# An update: the running service picks up the new files.
-if command -v systemctl >/dev/null && systemctl --user is-enabled superagent-link >/dev/null 2>&1; then
-  "$BIN/superagent-link" service install >/dev/null 2>&1 && say "The service was restarted with the new version."
+# An update: the running service picks up the new files. A computer paired before Link ran without a work
+# folder (before 0.1.50) never got its service: it does now, so it comes online.
+PAIRED="${XDG_CONFIG_HOME:-$HOME/.config}/superagent/link.token"
+if command -v systemctl >/dev/null && { systemctl --user is-enabled superagent-link >/dev/null 2>&1 || [ -f "$PAIRED" ]; }; then
+  "$BIN/superagent-link" service install >/dev/null 2>&1 && say "Link is running with the new version."
 else
   say ""
   if [ "$DESKTOP" = "1" ]; then say "Next: click the SuperAgent Link icon in the top bar, or run: superagent-link setup"; else say "Next: superagent-link setup"; fi

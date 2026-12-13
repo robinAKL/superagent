@@ -80,14 +80,17 @@ def describe(status, config, paired, service, alive=pid_alive):
     """What the icon says: {'key', 'label', 'icon'}; icon is ok, busy, problem or off."""
     if not paired:
         return {'key': 'unpaired', 'label': '未连接到 Super Agent', 'icon': 'off'}
-    if not (config or {}).get('projects'):
-        return {'key': 'no-folder', 'label': '还没有工作文件夹', 'icon': 'off'}
     status = status or {}
     running = service in ('active', 'activating', 'reloading') or (service == 'none' and alive(status.get('pid')))
     if status.get('state') == 'revoked':
         return {'key': 'revoked', 'label': '这台电脑已被取消授权', 'icon': 'problem'}
+    # Link runs (and shows online) without a work folder since 0.1.50: whether it runs comes first.
     if not running:
-        return {'key': 'stopped', 'label': 'Link 没在运行', 'icon': 'problem'}
+        return {'key': 'stopped', 'label': 'Link 没在运行（点「启动 Link」）', 'icon': 'problem'}
+    if not (config or {}).get('projects'):
+        if status.get('state') == 'connected':
+            return {'key': 'no-folder', 'label': '已连接 · 还没有工作文件夹', 'icon': 'off'}
+        return {'key': 'no-folder', 'label': '正在连接… 还没有工作文件夹', 'icon': 'off'}
     if status.get('auth'):
         agent = status['auth']
         return {'key': 'auth', 'label': '%s 需要重新登录' % LABELS.get(agent, agent), 'icon': 'problem', 'agent': agent}
@@ -205,7 +208,7 @@ def run_tray(cli, smoke=False):
             self.clients_item = self.item('本地客户端和工作文件夹…', lambda *_: self.clients())
             self.sign_in_item = self.item('重新登录', lambda *_: self.sign_in_again())
             self.add(Gtk.SeparatorMenuItem())
-            self.restart_item = self.item('重新启动 Link', lambda *_: self.cli_then(['service', 'restart'], '重新启动 Link'))
+            self.restart_item = self.item('重新启动 Link', lambda *_: self.start_link())
             self.logs_item = self.item('查看日志', lambda *_: self.terminal(['journalctl --user -u %s -n 200 -f' % SERVICE], keep_open=False))
             self.update_item = self.item('升级', lambda *_: self.update())
             self.check_item = self.item('检查更新', lambda *_: self.check_update(True))
@@ -256,7 +259,9 @@ def run_tray(cli, smoke=False):
             self.room_item.set_visible(paired)
             self.screen_item.set_visible(ready)
             self.browser_item.set_visible(ready)
-            self.restart_item.set_visible(ready)
+            # Paired is enough: Link runs without a folder, and a stopped one is started from here.
+            self.restart_item.set_visible(paired)
+            self.restart_item.set_label('启动 Link' if now['key'] == 'stopped' else '重新启动 Link')
             self.repair_item.set_visible(paired)
             self.signout_item.set_visible(paired)
             self.sign_in_item.set_visible(now['key'] == 'auth')
@@ -274,6 +279,11 @@ def run_tray(cli, smoke=False):
             self.last_sign_in = sign_in or 0
             self.last = now
             return True
+
+        def start_link(self):
+            # "service install" writes the unit when it is missing (a computer paired by an older Link) and restarts it.
+            installed = self.service_state() != 'none' or not shutil.which('systemctl')
+            self.cli_then(['service', 'restart' if installed else 'install'], '启动 Link')
 
         def notify(self, title, body):
             sender = shutil.which('notify-send')
