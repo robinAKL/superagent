@@ -34,7 +34,11 @@ export interface RoomGroup {
  * one-to-one chat with it once there is one. A digital employee stands for the person who answers for it (its owner).
  */
 export interface DirectChat {
-  employee: { id: string; name: string; duty: string; status: string; ownerUserId: string };
+  employee: {
+    id: string; name: string; duty: string; status: string; ownerUserId: string;
+    /** Its computer was removed: it takes no new work; takenOverBy is the employee that carries on. */
+    retired?: { from: string; takenOverBy?: string };
+  };
   roomId: string | null;
   last: { seq: number; author: string; preview: string } | null;
   /** The seqs of the newest messages there that someone else wrote: what is newer than this browser's seen mark is unread. */
@@ -186,7 +190,7 @@ export function RoomGroupSheet({ room, viewerId, lang, onClose, onSaved, onArchi
 
   useEffect(() => {
     let stop = false;
-    void api<{ employees?: Assignable[] }>('/api/v1/room/roster').then(({ body }) => { if (!stop) setAssignable(body.employees ?? []); }, () => { if (!stop) setAssignable([]); });
+    void api<{ employees?: Array<Assignable & { retired?: unknown }> }>('/api/v1/room/roster').then(({ body }) => { if (!stop) setAssignable((body.employees ?? []).filter((employee) => !employee.retired)); }, () => { if (!stop) setAssignable([]); });
     return () => { stop = true; };
   }, []);
 
@@ -359,7 +363,8 @@ export function RoomList({ rooms, chats = [], incoming = [], owners = new Map(),
   const [query, setQuery] = useState('');
   const wanted = query.trim().toLowerCase();
   const shown = listOrder(rooms).filter((room) => !wanted || roomLabel(room, lang).toLowerCase().includes(wanted) || room.purpose.toLowerCase().includes(wanted));
-  const people = chatOrder(chats).filter((chat) => chatMatches(chat, owners, wanted));
+  // An employee whose computer was removed is not one to talk to: its old chats fold away at the end, the history kept.
+  const people = chatOrder(chats).filter((chat) => !chat.employee.retired && chatMatches(chat, owners, wanted));
   const asking = chatOrder(incoming).filter((chat) => !wanted || chatMatches(chat, owners, wanted)
     || (owners.get(chat.fromUserId) ?? chat.fromUserId).toLowerCase().includes(wanted));
   return (

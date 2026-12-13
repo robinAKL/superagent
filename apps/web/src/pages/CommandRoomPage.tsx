@@ -653,7 +653,7 @@ export function CommandRoomPage() {
       <h2 className="room-title">
         <span className="room-title-name">{chat.employee.name}</span>
         <small className="room-title-purpose">
-          {standsFor(chat, owners, viewerId, lang)} · {presenceLabel(chat.employee.status, lang)}{chat.employee.duty ? ` · ${chat.employee.duty}` : ''}
+          {standsFor(chat, owners, viewerId, lang)} · {chat.employee.retired ? (lang === 'en' ? 'Offline (its computer was removed)' : '已下线（所在电脑已移除）') : presenceLabel(chat.employee.status, lang)}{chat.employee.duty ? ` · ${chat.employee.duty}` : ''}
         </small>
       </h2>
     </div>
@@ -682,7 +682,10 @@ export function CommandRoomPage() {
     <RoomList rooms={rooms} chats={chats} incoming={incoming} owners={owners} viewerId={viewerId} current={current} canCreate={canCreate} lang={lang}
       onSelect={(roomId) => setCurrent(roomId)} onOpenChat={(employeeId) => void openChat(employeeId)} onCreate={() => setSheet('create')} />
     <RoomConversation key={current} roomId={current} switcher={title} onViewer={setViewerId}
-      direct={chat ? { name: chat.employee.name, owner: standsFor(chat, owners, viewerId, lang) } : asked ? { name: asked.employee.name, owner: '', from: askedBy } : null} />
+      direct={chat ? { name: chat.employee.name, owner: standsFor(chat, owners, viewerId, lang), ...(chat.employee.retired ? { retired: {
+        successor: (() => { const by = chat.employee.retired.takenOverBy; const next = by ? chats.find((item) => item.employee.id === by) : null; return next ? { id: next.employee.id, name: next.employee.name } : null; })(),
+        open: (employeeId: string) => void openChat(employeeId),
+      } } : {}) } : asked ? { name: asked.employee.name, owner: '', from: askedBy } : null} />
     {sheet ? (
       <RoomGroupSheet room={sheet === 'edit' ? room : null} viewerId={viewerId} lang={lang} onClose={() => setSheet(null)}
         onSaved={(saved) => { setSheet(null); void loadRooms(saved.id); }}
@@ -698,7 +701,7 @@ export function CommandRoomPage() {
 function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
   roomId: string; switcher: ReactNode; onViewer?: (userId: string | null) => void;
   /** A chat with a digital employee; `from` is set when someone else started it with one this person stands for. */
-  direct?: { name: string; owner: string; from?: string } | null;
+  direct?: { name: string; owner: string; from?: string; retired?: { successor: { id: string; name: string } | null; open: (employeeId: string) => void } } | null;
 }) {
   const [roster, setRoster] = useState<Roster | null>(null);
   const [offline, setOffline] = useState(false);
@@ -1524,7 +1527,23 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
               );
             })).concat(liveBubbles())}
           </div>
-          <form className="exec-composer room-composer" onSubmit={(event) => { event.preventDefault(); void sendDraft(); }}>
+          {direct?.retired ? (() => {
+            // An offline employee takes no work: what is said here would get no answer. Point to the one that carries on.
+            const name = direct.name;
+            const next = direct.retired.successor?.name ?? null;
+            const by = direct.retired.successor?.id ?? null;
+            const openChat = direct.retired.open;
+            return (
+              <div className="exec-composer room-retired-note" data-retired-note={roomId}>
+                <p className="helper">{lang === 'en'
+                  ? (next ? `${name} is offline and no longer answers. @${next} took over its work.` : `${name} is offline: its computer was removed. Create a new employee in My console and take it over.`)
+                  : (next ? `${name} 已下线，不会再回复。它的工作已由 @${next} 接手。` : `${name} 已下线（所在电脑已移除）。在「我的控制台」新建一个数字员工并接手它。`)}</p>
+                {by && next ? <button type="button" className="btn primary" data-open-successor={by} onClick={() => void openChat(by)}>{lang === 'en' ? `Chat with @${next}` : `和 @${next} 私聊`}</button>
+                  : <a className="btn" href="#console">{lang === 'en' ? 'Open My console' : '打开我的控制台'}</a>}
+              </div>
+            );
+          })() : null}
+          {direct?.retired ? null : <form className="exec-composer room-composer" onSubmit={(event) => { event.preventDefault(); void sendDraft(); }}>
             <label htmlFor="room-draft" className="sr-only">{t('发给指挥室')}</label>
             {followupTask ? (
               <p className="exec-followup" data-followup={followupTask.id}>
@@ -1593,7 +1612,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
               </div>
             </div>
             <p className="exec-notice" role="status" aria-label={t('指挥室提示')}>{t(notice)}</p>
-          </form>
+          </form>}
         </section>
         <aside className="panel exec-pane room-tasks" aria-label={t('任务列表')}>
           {/* An agent waiting for a yes or no is work waiting on you: it sits with the tasks, not above the conversation. */}

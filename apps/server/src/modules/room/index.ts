@@ -898,7 +898,9 @@ export const roomModule: FastifyPluginAsync = async (app) => {
     const roomId = (req.query as { roomId?: string }).roomId;
     return {
       viewer: { userId: viewer.userId, roles: viewer.roles, owner: viewer.roles.includes('owner') || viewer.roles.includes('admin') },
-      employees: roomState.current.roster(viewer, roomId || undefined).map((employee) => ({
+      // In a group, an employee whose computer was removed is gone from the members and the @ list (its history stays);
+      // the company-wide list (the console) still names it, to be taken over.
+      employees: roomState.current.roster(viewer, roomId || undefined).filter((employee) => !roomId || !employee.retired).map((employee) => ({
         id: employee.id,
         name: employee.name,
         duty: employee.duty ?? '',
@@ -1217,10 +1219,12 @@ function registerRoomRoutes(app: import('fastify').FastifyInstance): void {
     const room = roomState.current;
     const chats = room.directChats(viewer);
     return {
-      chats: room.roster(viewer).map((employee) => {
+      // An employee whose computer was removed leaves the chat list; its chats are kept, and the employee that took
+      // it over carries on in its groups.
+      chats: room.roster(viewer).filter((employee) => !employee.retired).map((employee) => {
         const chat = chats.get(employee.id);
         return {
-          employee: { id: employee.id, name: employee.name, duty: employee.duty ?? '', status: employee.status, ownerUserId: employee.ownerUserId },
+          employee: { id: employee.id, name: employee.name, duty: employee.duty ?? '', status: employee.status, ownerUserId: employee.ownerUserId, ...(employee.retired ? { retired: employee.retired } : {}) },
           roomId: chat?.id ?? null,
           last: chat ? room.lastMessage(chat.id, viewer) : null,
           // The page counts what is newer than it last showed (its own seen mark), as for groups.
@@ -1233,12 +1237,12 @@ function registerRoomRoutes(app: import('fastify').FastifyInstance): void {
         return {
           roomId: chat.id,
           fromUserId: chat.createdByUserId,
-          employee: employee ? { id: employee.id, name: employee.name, duty: employee.duty ?? '', status: employee.status, ownerUserId: employee.ownerUserId } : null,
+          employee: employee ? { id: employee.id, name: employee.name, duty: employee.duty ?? '', status: employee.status, ownerUserId: employee.ownerUserId, ...(employee.retired ? { retired: employee.retired } : {}) } : null,
           // What someone said there (Super Agent's notes left out): the notice shows their words.
           last: room.lastMessage(chat.id, viewer, true),
           others: room.othersSeqs(chat.id, viewer),
         };
-      }).filter((chat) => chat.employee !== null),
+      }).filter((chat) => chat.employee !== null && !chat.employee.retired),
     };
   });
 
