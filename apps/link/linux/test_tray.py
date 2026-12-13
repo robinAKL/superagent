@@ -15,7 +15,9 @@ class Describe(unittest.TestCase):
 
     def test_steps_before_link_can_run(self):
         self.assertEqual(tray.describe(None, None, False, 'none')['key'], 'unpaired')
-        self.assertEqual(tray.describe(None, {'projects': {}}, True, 'none')['key'], 'no-folder')
+        # No folder yet: Link still runs and is online; a stopped one says so first.
+        self.assertEqual(tray.describe(None, {'projects': {}}, True, 'none')['key'], 'stopped')
+        self.assertEqual(tray.describe({'state': 'connected'}, {'projects': {}}, True, 'active')['label'], '已连接 · 还没有工作文件夹')
 
     def test_what_link_says_while_it_runs(self):
         alive = lambda pid: True
