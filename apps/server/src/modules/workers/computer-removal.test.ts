@@ -186,3 +186,11 @@ it('the console sets and clears the model an employee runs, and Link reads it wi
   expect((await workersState.registry.get(TENANT, worker.id))?.capabilities.permissions?.[id]?.model).toBeUndefined();
   await a.close();
 });
+
+it('keeps the models a computer reports per client, dropping names no client could take', async () => {
+  const { worker } = await registerWorker(workersState.registry, {
+    tenantId: TENANT, name: 'ubuntu3', kind: 'link', createdBy: 'user-dev',
+    capabilities: { projects: [], models: { codex: [{ id: 'gpt-6', label: 'GPT-6', isDefault: true }, { id: '--x; rm' }], 'Bad Agent': [{ id: 'gpt-6' }] } } as never,
+  }, workersState.now());
+  expect((await workersState.registry.get(TENANT, worker.id))?.capabilities.models).toEqual({ codex: [{ id: 'gpt-6', label: 'GPT-6', isDefault: true }] });
+});

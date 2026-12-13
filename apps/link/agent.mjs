@@ -34,6 +34,61 @@ function spawnAgent(project, args) {
   });
 }
 
+/** Claude Code takes these aliases for every account; each points at the newest model of its family. */
+const CLAUDE_MODELS = [
+  { id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }, { id: 'haiku', label: 'Haiku' },
+];
+const LISTED_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,79}$/;
+
+/**
+ * The models this computer's client offers its signed-in account: [{ id, label, isDefault? }], or null when it cannot
+ * say. Codex lists them itself (App Server model/list), so the console offers only names the account can run.
+ */
+export function listModels(project, { timeoutMs = 20_000 } = {}) {
+  if (project.agent === 'claude-code') return Promise.resolve(CLAUDE_MODELS);
+  if (project.agent !== 'codex') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let child;
+    try { child = spawnAgent(project, ['app-server']); } catch { resolve(null); return; }
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      terminateAgent(child);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    const write = (message) => { if (!child.stdin.destroyed) child.stdin.write(JSON.stringify(message) + '\n'); };
+    const models = [];
+    child.stdin.on('error', () => {});
+    child.stderr.resume();
+    child.once('error', () => finish(null));
+    child.once('exit', () => finish(models.length ? models : null));
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (message?.id === 1) {
+        if (message.error) return finish(null);
+        write({ method: 'initialized' });
+        write({ id: 2, method: 'model/list', params: {} });
+      } else if (message?.id === 2) {
+        if (message.error) return finish(null);
+        for (const entry of Array.isArray(message.result?.data) ? message.result.data : []) {
+          const id = String(entry?.model ?? entry?.id ?? '');
+          if (!LISTED_MODEL.test(id) || models.some((model) => model.id === id)) continue;
+          const label = String(entry?.displayName ?? id).slice(0, 80);
+          models.push({ id, label, ...(entry?.isDefault ? { isDefault: true } : {}) });
+        }
+        finish(models.length ? models.slice(0, 40) : null);
+      } else if (message?.id !== undefined && typeof message.method === 'string') {
+        write({ id: message.id, error: { code: -32601, message: 'Unsupported server request' } });
+      }
+    });
+    write({ id: 1, method: 'initialize', params: { clientInfo: { name: 'superagent_link', title: 'Super Agent Link', version: '0.1.0' } } });
+  });
+}
+
 function terminateAgent(child) {
   if (!child.pid || child.exitCode !== null) return;
   if (process.platform === 'win32') {
