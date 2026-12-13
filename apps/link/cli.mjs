@@ -13,7 +13,7 @@
  */
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -23,7 +23,7 @@ import { AGENT_SPECS } from './agents.mjs';
 import { findBrowser } from './browser-mcp.mjs';
 import { DESKTOP_COMMANDS, DISPLAY_COMMANDS, missingPackages, startDisplay, which } from './desktop-linux.mjs';
 import { discoverUnixAgents } from './detect-agents.mjs';
-import { loadToken, saveToken, tokenDir } from './pair-store.mjs';
+import { clearToken, loadToken, saveToken, tokenDir } from './pair-store.mjs';
 import { pollUntilToken, startPairing } from './pair-flow.mjs';
 
 const run = promisify(execFile);
@@ -31,15 +31,74 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_SERVER = 'https://superagent4u.com';
 export const SERVICE = 'superagent-link';
 
-/** How a person installs and signs in to each client on Linux. Link does not run installers for them here. */
+/**
+ * How each client is installed and signed in to on Linux. npm packages go to ~/.local (no sudo), with the npm on this
+ * computer or the one that came with Link's own Node.js.
+ */
 export const LINUX_CLIENTS = {
-  'claude-code': { install: 'curl -fsSL https://claude.ai/install.sh | bash', login: 'claude auth login' },
-  codex: { install: 'npm install -g @openai/codex', login: 'codex login' },
-  cursor: { install: 'curl https://cursor.com/install -fsS | bash', login: 'agent login' },
-  copilot: { install: 'npm install -g @github/copilot', login: 'copilot login' },
-  gemini: { install: 'npm install -g @google/gemini-cli', login: 'gemini' },
-  qwen: { install: 'npm install -g @qwen-code/qwen-code', login: 'qwen' },
+  'claude-code': { script: 'curl -fsSL https://claude.ai/install.sh | bash', login: 'claude auth login' },
+  codex: { npm: '@openai/codex', login: 'codex login' },
+  cursor: { script: 'curl https://cursor.com/install -fsS | bash', login: 'agent login' },
+  copilot: { npm: '@github/copilot', login: 'copilot login' },
+  gemini: { npm: '@google/gemini-cli', login: 'gemini' },
+  qwen: { npm: '@qwen-code/qwen-code', login: 'qwen' },
 };
+
+/** The npm to install clients with: this computer's, or the one beside Link's own Node.js. */
+export function npmCommand(env = process.env, find = which, node = process.execPath, exists = existsSync) {
+  const own = join(dirname(node), 'npm');
+  return find('npm', env) ?? (exists(own) ? own : null);
+}
+
+/** The command that installs a client, or null when it needs npm and there is none. */
+export function installCommand(agent, npm) {
+  const client = LINUX_CLIENTS[agent];
+  if (!client) return null;
+  if (client.script) return client.script;
+  return npm ? `"${npm}" install -g --prefix "$HOME/.local" ${client.npm}` : null;
+}
+
+/** Said before a command run in a terminal: Link's Node.js and ~/.local/bin are on PATH, so npm clients start. */
+export function shellPath(node = process.execPath) {
+  return `export PATH="$HOME/.local/bin:${dirname(node)}:$PATH"`;
+}
+
+/** Every client, with what it needs next: install, sign in, or nothing (ready). */
+export function clientRows(found, npm) {
+  return AGENT_SPECS.map((spec) => {
+    const item = found.find((entry) => entry.agent === spec.agent);
+    return {
+      agent: spec.agent, label: spec.label, state: item?.signedIn ? 'ready' : item ? 'signed-out' : 'missing',
+      executable: item?.executable ?? null, install: installCommand(spec.agent, npm), login: LINUX_CLIENTS[spec.agent]?.login ?? null,
+    };
+  });
+}
+
+/** The runtime file without the project in this folder. */
+export function withoutProject(config, directory) {
+  const projects = Object.fromEntries(Object.entries(config?.projects ?? {}).filter(([, project]) => resolve(project.directory) !== resolve(directory)));
+  return { ...(config ?? {}), projects };
+}
+
+/**
+ * What the tray shows, from Link's own lines: { state, busy, auth, mcp, signIn, at }. state is starting, connected,
+ * reconnecting, revoked or stopped; busy counts the tasks running; signIn is when a page last asked for a person.
+ */
+export function applyLine(status, line, now = Date.now()) {
+  const [tag, ...rest] = String(line).split(':');
+  const value = rest.join(':');
+  const next = { ...status };
+  if (tag === 'LINK_STATE') {
+    next.state = value;
+    if (value === 'connected') next.auth = null;
+  } else if (tag === 'LINK_TASK') next.busy = Math.max(0, (next.busy ?? 0) + (value === 'start' ? 1 : -1));
+  else if (tag === 'LINK_AUTH') next.auth = value;
+  else if (tag === 'LINK_MCP_LOGIN') next.mcp = value;
+  else if (tag === 'LINK_BROWSER_SIGN_IN' && value === 'opened') next.signIn = now;
+  else return status;
+  next.at = now;
+  return next;
+}
 
 export const dataDir = (env = process.env) => env.SUPERAGENT_LINK_DATA_DIR || tokenDir(env, 'linux');
 export const configPath = (env = process.env) => join(dataDir(env), 'link-runtime.json');
@@ -141,13 +200,21 @@ export function doctorLines(env = process.env, find = which, browser = findBrows
   return lines;
 }
 
-async function pair(origin) {
+async function pair(origin, { again = false, open = false } = {}) {
+  if (again) await clearToken();
   const existing = await loadToken();
   if (existing) return existing;
   const started = await startPairing(origin, fetch, async () => (await discoverUnixAgents()).filter((item) => item.signedIn).map((item) => item.agent));
   say('');
   say('在任意一台电脑或手机的浏览器里打开下面的地址，用你的 Super Agent 账号登录并点「允许」：');
   say(`  ${started.verifyUrl}`);
+  // The tray reads this line to show the address too, in case no browser opens.
+  say(`LINK_PAIR_URL:${started.verifyUrl}`);
+  if (open && which('xdg-open')) {
+    const child = spawn('xdg-open', [started.verifyUrl], { stdio: 'ignore', detached: true });
+    child.on('error', () => {});
+    child.unref();
+  }
   say('等待授权中…');
   const result = await pollUntilToken(origin, started.deviceCode, fetch, undefined, started.expiresAt);
   if (result.status !== 'allowed' || !result.token) throw new Error(result.status === 'denied' ? '授权被拒绝了。' : '授权超时了，请重新运行 superagent-link setup。');
@@ -164,7 +231,7 @@ async function chooseClient(args) {
   say('这台电脑上的本地客户端：');
   for (const spec of AGENT_SPECS) {
     const item = found.find((entry) => entry.agent === spec.agent);
-    say(`  ${item?.signedIn ? '✓' : item ? '!' : '·'} ${spec.label}（${spec.agent}）：${item?.signedIn ? '已登录' : item ? `已安装，未登录：运行 ${LINUX_CLIENTS[spec.agent].login}` : `未安装：${LINUX_CLIENTS[spec.agent].install}`}`);
+    say(`  ${item?.signedIn ? '✓' : item ? '!' : '·'} ${spec.label}（${spec.agent}）：${item?.signedIn ? '已登录' : item ? `已安装，未登录：运行 ${LINUX_CLIENTS[spec.agent].login}` : `未安装：${installCommand(spec.agent, npmCommand()) ?? '先安装 Node.js'}`}`);
   }
   const ready = found.filter((item) => item.signedIn);
   if (!ready.length) throw new Error('还没有已登录的本地客户端。按上面的命令安装并登录其中一个（推荐 Claude Code 或 Codex），再运行 superagent-link setup。');
@@ -196,6 +263,42 @@ async function installService() {
   if (!linger) say(`! 没能设置“退出登录后继续运行”。请运行一次：sudo loginctl enable-linger ${userInfo().username}`);
 }
 
+/** Link runs with the folders as they are now: set up the service, or restart it so it reads them again. */
+async function applyService() {
+  if (!which('systemctl')) { say('运行 superagent-link run 启动。'); return; }
+  try {
+    if (existsSync(unitPath())) { await systemctl('restart', SERVICE); say('✓ Link 已重新启动。'); } else await installService();
+  } catch (error) {
+    say(`! 没能启动 Link 服务（${String(error.stderr || error.message).trim().split('\n').at(-1)}）。可以手动运行：superagent-link run`);
+  }
+}
+
+function writeConfig(config) {
+  mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
+  const temporary = configPath() + '.tmp';
+  writeFileSync(temporary, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+  renameSync(temporary, configPath());
+}
+
+async function folder(args) {
+  const [action, typed] = args;
+  if (!typed || !['add', 'remove'].includes(action)) throw new Error('用法：superagent-link folder add <文件夹> [--agent codex] | folder remove <文件夹>');
+  const directory = resolve(typed.replace(/^~(?=$|\/)/, homedir()));
+  const previous = readConfig();
+  if (action === 'remove') {
+    writeConfig(withoutProject(previous, directory));
+    say(`✓ 已移除文件夹：${directory}`);
+    return applyService();
+  }
+  if (!previous?.endpoint) throw new Error('还没有连接到 Super Agent：先配对这台电脑。');
+  const client = await chooseClient(args);
+  mkdirSync(directory, { recursive: true });
+  const { config, projectId } = withProject(previous, { endpoint: previous.endpoint, agent: client.agent, executable: client.executable, directory });
+  writeConfig(config);
+  say(`✓ 文件夹已连接：${directory}（${client.agent}，项目 ${projectId}）`);
+  return applyService();
+}
+
 async function setup(args) {
   say(`SuperAgent Link ${version()}（Linux）`);
   for (const line of doctorLines()) say(line);
@@ -210,7 +313,7 @@ async function setup(args) {
   if (!isAbsolute(directory)) throw new Error('请给出完整路径。');
   mkdirSync(directory, { recursive: true });
   const { config, projectId } = withProject(previous, { endpoint: origin, agent: client.agent, executable: client.executable, directory });
-  writeFileSync(configPath(), JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+  writeConfig(config);
   say(`✓ 文件夹已连接：${directory}（项目 ${projectId}）`);
   if (flag(args, 'no-service') === undefined && which('systemctl')) {
     try { await installService(); } catch (error) { say(`! 没能设置开机自动运行（${String(error.stderr || error.message).trim().split('\n').at(-1)}）。可以手动运行：superagent-link run`); }
@@ -241,14 +344,27 @@ async function runLink() {
   } else {
     log('没有虚拟屏幕（运行 superagent-link doctor 查看缺什么）：数字员工只用后台浏览器，不能操作桌面软件。');
   }
+  // What the tray shows: kept in a file it reads, written as Link's own lines come in.
+  const statusFile = join(dataDir(), 'status.json');
+  let current = { state: 'starting', busy: 0, auth: null, mcp: null, signIn: null, at: Date.now(), pid: process.pid, version: version(), endpoint: config.endpoint };
+  const save = () => {
+    try { writeFileSync(statusFile + '.tmp', JSON.stringify(current) + '\n', { mode: 0o600 }); renameSync(statusFile + '.tmp', statusFile); } catch { /* the tray shows the service state instead */ }
+  };
+  save();
   const child = spawn(process.execPath, [join(HERE, 'start.mjs'), configPath()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  const lines = (stream) => createInterface({ input: stream }).on('line', (line) => log(explain(line, config) ?? line));
+  const lines = (stream) => createInterface({ input: stream }).on('line', (line) => {
+    const next = applyLine(current, line);
+    if (next !== current) { current = next; save(); }
+    log(explain(line, config) ?? line);
+  });
   lines(child.stdout);
   lines(child.stderr);
   const stop = () => { try { child.kill('SIGTERM'); } catch { /* already gone */ } };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   const code = await new Promise((done) => child.once('close', (status) => done(status ?? 1)));
+  current = { ...current, state: current.state === 'revoked' ? 'revoked' : 'stopped', busy: 0, at: Date.now() };
+  save();
   display?.stop();
   process.exitCode = code;
 }
@@ -292,14 +408,46 @@ async function main(argv) {
   if (command === 'status') return status();
   if (command === 'view') return view();
   if (command === 'doctor') { for (const line of doctorLines()) say(line); return undefined; }
+  if (command === 'pair') {
+    const previous = readConfig();
+    const origin = serverOrigin(flag(args, 'server') ?? previous?.endpoint ?? DEFAULT_SERVER);
+    await pair(origin, { again: args.includes('--again'), open: args.includes('--open') });
+    if (previous?.endpoint !== origin) writeConfig({ ...(previous ?? {}), endpoint: origin, projects: previous?.projects ?? {} });
+    if (Object.keys(readConfig()?.projects ?? {}).length) await applyService();
+    return undefined;
+  }
+  if (command === 'clients') {
+    const rows = clientRows(await discoverUnixAgents(), npmCommand());
+    if (args.includes('--json')) {
+      const projects = Object.entries(readConfig()?.projects ?? {}).map(([id, project]) => ({ id, directory: project.directory, agent: project.agent }));
+      say(JSON.stringify({ clients: rows, folders: projects, path: shellPath() }));
+    } else for (const row of rows) say(`${row.label}：${{ ready: '已登录', 'signed-out': `未登录（${row.login}）`, missing: `未安装（${row.install ?? '先安装 Node.js'}）` }[row.state]}`);
+    return undefined;
+  }
+  if (command === 'folder') return folder(args);
+  if (command === 'signout') {
+    await systemctl('disable', '--now', SERVICE).catch(() => {});
+    await clearToken();
+    say('已注销：这台电脑不再连接你的账号，Link 已停止。');
+    return undefined;
+  }
+  if (command === 'browser') {
+    // The employees' browser, on this desktop, to sign in to websites with their profile.
+    const child = spawn(process.execPath, [join(HERE, 'browser-mcp.mjs'), '--sign-in', ...(args[0] ? [args[0]] : [])], {
+      env: { ...process.env, SUPERAGENT_LINK_DATA_DIR: dataDir() }, stdio: ['ignore', 'inherit', 'inherit'],
+    });
+    process.exitCode = await new Promise((done) => child.once('close', (status) => done(status ?? 1)));
+    return undefined;
+  }
   if (command === 'logs') { spawn('journalctl', ['--user', '-u', SERVICE, '-n', '100', '-f'], { stdio: 'inherit' }); return undefined; }
   if (command === 'service') {
     if (args[0] === 'install') return installService();
-    if (args[0] === 'restart') { await systemctl('restart', SERVICE); say('已重启。'); return undefined; }
+    if (args[0] === 'restart') return applyService();
     if (args[0] === 'uninstall') { await systemctl('disable', '--now', SERVICE).catch(() => {}); say('已停止，不再开机启动。'); return undefined; }
   }
   if (command === 'version' || command === '--version') { say(version()); return undefined; }
   say('用法：superagent-link setup | run | status | view | doctor | logs | service install|restart|uninstall');
+  say('      superagent-link pair [--again] [--open] | clients [--json] | folder add|remove <文件夹> | browser | signout');
   return undefined;
 }
 

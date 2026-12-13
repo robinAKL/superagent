@@ -212,11 +212,21 @@ jobs:
       - name: Install the employees' screen (Xvfb, window manager, input tools)
         run: |
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth xdotool wmctrl imagemagick xclip openbox x11vnc xterm
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth xdotool wmctrl imagemagick xclip openbox x11vnc xterm \
+            python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 dbus-x11
 
       - name: Desktop tools on a real virtual display
         working-directory: apps/link
         run: node --test desktop-linux.test.mjs cli.test.mjs
+
+      - name: Tray icon
+        working-directory: apps/link
+        run: |
+          python3 -m unittest discover -s linux -p 'test_*.py' -v
+          # The real tray, built on a virtual display with a session bus: its menu, then it exits.
+          SUPERAGENT_LINK_DATA_DIR="$RUNNER_TEMP/tray-data" dbus-run-session -- xvfb-run -a python3 linux/tray.py --smoke --cli /bin/true | tee "$RUNNER_TEMP/tray.json"
+          grep -q '"连接到 Super Agent…"' "$RUNNER_TEMP/tray.json"
+          grep -q '"key": "unpaired"' "$RUNNER_TEMP/tray.json"
 
       - name: Package
         run: bash apps/link/linux/package.sh "${{ steps.ver.outputs.version }}"
@@ -232,6 +242,8 @@ jobs:
           sed 's#^BASE=.*#BASE="http://127.0.0.1:8765/link-latest"#' apps/link/linux/install.sh > "$RUNNER_TEMP/install-local.sh"
           HOME="$RUNNER_TEMP/home" SUPERAGENT_SKIP_PACKAGES=1 bash "$RUNNER_TEMP/install-local.sh"
           test "$("$RUNNER_TEMP/home/.local/bin/superagent-link" version)" = "${{ steps.ver.outputs.version }}"
+          test -f "$RUNNER_TEMP/home/.local/share/superagent-link/app/linux/tray.py"
+          test -f "$RUNNER_TEMP/home/.local/share/superagent-link/app/linux/icons/superagent-link-ok.svg"
           "$RUNNER_TEMP/home/.local/bin/superagent-link" doctor
 
       - uses: actions/upload-artifact@v4

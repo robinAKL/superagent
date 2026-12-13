@@ -14,6 +14,12 @@ BASE="https://github.com/$REPO/releases/download/$TAG"
 DIR="${XDG_DATA_HOME:-$HOME/.local/share}/superagent-link"
 BIN="$HOME/.local/bin"
 PACKAGES="xvfb xauth xdotool wmctrl imagemagick xclip openbox x11vnc"
+# On a computer with a desktop: the tray icon (GTK, AppIndicator), notifications, and a viewer for the employees' screen.
+DESKTOP=0
+if [ -n "${XDG_CURRENT_DESKTOP:-}${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || ls /usr/share/xsessions/*.desktop /usr/share/wayland-sessions/*.desktop >/dev/null 2>&1; then
+  DESKTOP=1
+  PACKAGES="$PACKAGES python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 libnotify-bin tigervnc-viewer"
+fi
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
@@ -87,12 +93,39 @@ WRAPPER
 chmod +x "$BIN/superagent-link"
 
 say "SuperAgent Link $("$BIN/superagent-link" version) is installed."
+
+# 4. The tray icon: in the applications menu, started at every desktop login, and now.
+if [ "$DESKTOP" = "1" ]; then
+  APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+  mkdir -p "$APPS" "$AUTOSTART"
+  ENTRY="[Desktop Entry]
+Type=Application
+Name=SuperAgent Link
+Name[zh_CN]=SuperAgent Link 数字员工
+Comment=Digital employees on this computer
+Comment[zh_CN]=让数字员工使用这台电脑
+Exec=/usr/bin/python3 $DIR/app/linux/tray.py --cli $BIN/superagent-link
+Icon=$DIR/app/linux/icons/superagent-link.svg
+Terminal=false
+Categories=Utility;
+X-GNOME-Autostart-enabled=true"
+  printf '%s\n' "$ENTRY" > "$APPS/superagent-link.desktop"
+  printf '%s\n' "$ENTRY" > "$AUTOSTART/superagent-link-tray.desktop"
+  # An update: the running tray is the old one.
+  pkill -f "superagent-link/app/linux/tray.py" >/dev/null 2>&1 || true
+  if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && /usr/bin/python3 -c 'import gi' >/dev/null 2>&1; then
+    sleep 1
+    setsid /usr/bin/python3 "$DIR/app/linux/tray.py" --cli "$BIN/superagent-link" >/dev/null 2>&1 < /dev/null &
+    say "The SuperAgent Link icon is in the top bar: click it to connect this computer."
+  fi
+fi
 # An update: the running service picks up the new files.
 if command -v systemctl >/dev/null && systemctl --user is-enabled superagent-link >/dev/null 2>&1; then
   "$BIN/superagent-link" service install >/dev/null 2>&1 && say "The service was restarted with the new version."
 else
   say ""
-  say "Next: superagent-link setup"
+  if [ "$DESKTOP" = "1" ]; then say "Next: click the SuperAgent Link icon in the top bar, or run: superagent-link setup"; else say "Next: superagent-link setup"; fi
   case ":$PATH:" in
     *":$BIN:"*) ;;
     *) say "(If the command is not found, use the full path: $BIN/superagent-link setup)" ;;
