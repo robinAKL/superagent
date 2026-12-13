@@ -59,7 +59,7 @@ beforeEach(() => {
   roomState.current = createCommandRoom();
   knowledge = new KnowledgeService({ repo: new MemoryKnowledgeRepository(), organization: createOrganizationSink(() => employeesState.current, () => toolsState.current) });
   ownEmployees.create = (user, input) => knowledge.createOwnEmployee(user, { name: input.name, duty: input.duty, takeOver: input.takeOver });
-  ownEmployees.retire = (user, ids, from) => knowledge.retireEmployees(user, ids, from);
+  ownEmployees.retire = (user, ids, from, clients) => knowledge.retireEmployees(user, ids, from, clients);
   schedules = new MemoryScheduleStore();
   schedulesState.current = new ScheduleService(schedules);
   accounts = new MemoryAccountStore();
@@ -137,5 +137,32 @@ it('only retired employees can be taken over, by whoever answers for them', asyn
   await a.inject({ method: 'POST', url: `/api/v1/workers/${theirs}/remove`, headers: { 'x-test-user': 'user-ops|employee' } });
   const taken = await a.inject({ method: 'POST', url: `/api/v1/workers/${two}/employees`, payload: { name: '新人', duty: 'x', takeOver: [theirEmployee] } });
   expect(taken.json()).toMatchObject({ error: 'forbidden' });
+  await a.close();
+});
+
+it('an employee switches to another client on its computer; a retired one remembers the client it used', async () => {
+  const a = await app();
+  const { worker } = await registerWorker(workersState.registry, {
+    tenantId: TENANT, name: 'ubuntu', kind: 'link', createdBy: 'user-dev',
+    capabilities: { projects: [
+      { id: 'p-claude', name: 'claude-code', agent: 'claude-code', directory: '/home/u/SuperAgent/workspaces/claude-code' },
+      { id: 'p-codex', name: 'codex', agent: 'codex', directory: '/home/u/SuperAgent/workspaces/codex' },
+    ] },
+  }, workersState.now());
+  const created = await a.inject({ method: 'POST', url: `/api/v1/workers/${worker.id}/employees`, payload: { name: '运营', duty: '运营', projectId: 'p-claude' } });
+  const ops = created.json().employee.employeeId as string;
+  const posted = roomState.current.post({ roomId: 'room-1', tenantId: TENANT, authorUserId: 'user-dev', authorRoles: ['employee'], body: '@运营 发推文', clientMessageId: 'm1' });
+  expect(posted.task?.employeeId).toBe(ops);
+
+  const move = (projectId: string, user = 'user-dev|employee') => a.inject({ method: 'POST', url: `/api/v1/workers/${worker.id}/employees/${ops}/client`, headers: { 'x-test-user': user }, payload: { projectId } });
+  expect((await move('p-missing')).statusCode).toBe(409);
+  expect((await move('p-codex', 'user-ops|employee')).statusCode).toBe(404);
+  expect((await move('p-codex')).statusCode).toBe(200);
+  expect((await workersState.registry.get(TENANT, worker.id))?.capabilities.roomAssignments).toEqual([{ employeeId: ops, projectId: 'p-codex' }]);
+  expect(roomState.current.snapshot().tasks.find((task) => task.id === posted.task!.id)?.projectId).toBe('p-codex');
+
+  // Removed later: the retirement says it worked with Codex, so a new employee can carry on with Codex.
+  await a.inject({ method: 'POST', url: `/api/v1/workers/${worker.id}/remove` });
+  expect(roomState.current.roster({ ...DEV }).find((item) => item.id === ops)?.retired).toMatchObject({ from: 'ubuntu', client: 'codex' });
   await a.close();
 });

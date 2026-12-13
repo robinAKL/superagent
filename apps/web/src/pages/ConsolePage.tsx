@@ -8,6 +8,7 @@ import { LocalClients } from './LocalClients';
 import { LinkLinuxInstall } from './LinkLinuxInstall';
 import { agentLabel, clientUsers, lastSeenText, LINK_INSTALLER_URL, projectFolder, removeComputer, type LinkDevice } from './link-devices';
 import { EmployeeRename } from './EmployeeRename';
+import { ClientSwitch } from './ClientSwitch';
 import { OwnEmployeeForm } from './OwnEmployee';
 import { PermissionMode, ToolRules, type PermissionModeName } from './PermissionMode';
 import { WorkerApprovals } from './WorkerApprovals';
@@ -222,6 +223,7 @@ export function ConsolePage() {
                       {project ? <>{agentLabel(project.agent)} · <span className="link-folder-path">{projectFolder(project)}</span></> : t('projectUnavailable')}
                     </small>;
                   })}
+                  <ClientSwitch device={device} employeeId={employeeId} onChanged={() => void load()} />
                   <PermissionMode device={device} employeeId={employeeId} maxMode={maxMode} onChanged={() => void load()} />
                   <ToolRules device={device} employeeId={employeeId} onChanged={() => void load()} />
                 </div>
