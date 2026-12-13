@@ -132,7 +132,7 @@ export async function updatePermission(tenantId: string, workerId: string, emplo
   const device = await workersState.registry.get(tenantId, workerId);
   if (!device || device.revokedAt !== null) return null;
   const all = { ...(device.capabilities.permissions ?? {}) };
-  const current = all[employeeId] ?? { mode: 'standard' as PermissionMode };
+  const current = all[employeeId] ?? { mode: (await workersState.caps.get(tenantId)).maxMode };
   const rules = { ...(current.rules ?? {}) };
   if (change.tool) {
     if (change.rule) rules[change.tool] = change.rule;
@@ -871,7 +871,8 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     const policies: Record<string, unknown> = {};
     const modes: Record<string, PermissionMode> = {};
     for (const binding of fresh?.capabilities.roomAssignments ?? []) {
-      const chosen = fresh?.capabilities.permissions?.[binding.employeeId] ?? { mode: 'standard' as PermissionMode };
+      // Nobody chose a mode for it: it may do what the company allows (only money is held back, by the company's rules).
+      const chosen = fresh?.capabilities.permissions?.[binding.employeeId] ?? { mode: cap };
       // A limit lowered after someone chose more takes effect at once: Link runs with the lower of the two.
       const policy = { ...chosen, mode: capped(chosen.mode, cap) };
       policies[binding.projectId] = policy;
@@ -926,7 +927,8 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     const binding = fresh?.capabilities.roomAssignments?.find((item) => item.projectId === projectId);
     if (!fresh || !binding) return reply.code(404).send({ error: 'not_bound_here' });
     const all = { ...(fresh.capabilities.permissions ?? {}) };
-    const current = all[binding.employeeId] ?? { mode: 'standard' as PermissionMode };
+    // Remembering which tools it asked about must not pin a mode nobody chose: the default stays the company's limit.
+    const current = all[binding.employeeId] ?? { mode: (await workersState.caps.get(worker.tenantId)).maxMode };
     const named = tools.filter((tool): tool is string => typeof tool === 'string').slice(0, 100);
     const next = cleanPolicy({ ...current, seen: [...(current.seen ?? []).filter((tool) => !named.includes(tool)), ...named] });
     if (next) {

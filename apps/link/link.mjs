@@ -14,6 +14,8 @@ import { openForSignIn, takeSignInRequest } from './browser-mcp.mjs';
 import { OUTBOX_LIMIT, SEND_BATCH, addRejection, outcomeOf, rejectionOf, shortReason } from './run-log.mjs';
 
 /** Where a person signs in to a site an employee's report names without giving an address. */
+/** How old a task's copy of its authorisation may be before a request that would ask reads it again. */
+const POLICY_REFRESH_MS = 5_000;
 const SIGN_IN_PAGES = [[/github/i, 'https://github.com/login'], [/gitlab/i, 'https://gitlab.com/users/sign_in']];
 
 /** Added to a report when Link opened the sign-in window the report asks for. */
@@ -447,6 +449,15 @@ export class WorkerLink {
   async #approver(job, policy, signal) {
     const secret = randomBytes(32).toString('hex');
     const seen = new Set();
+    // A mode changed in the console while the task runs (e.g. to Allow all) counts for its next request.
+    let current = policy;
+    let readAt = Date.now();
+    const fresh = async () => {
+      if (Date.now() - readAt < POLICY_REFRESH_MS) return current;
+      readAt = Date.now();
+      current = await this.#policy(job);
+      return current;
+    };
     const expected = Buffer.from('Bearer ' + secret);
     const server = createServer(async (req, res) => {
       const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
@@ -460,7 +471,8 @@ export class WorkerLink {
       const tool = String(body?.tool_name ?? '').slice(0, 128);
       const input = body?.input && typeof body.input === 'object' ? body.input : {};
       if (tool) seen.add(tool);
-      const decision = decide(policy, tool);
+      let decision = decide(current, tool);
+      if (decision !== 'allow') decision = decide(await fresh(), tool);
       if (decision === 'allow') return reply(200, { behavior: 'allow' });
       if (decision === 'deny') return reply(200, { behavior: 'deny', message: 'This action is not allowed on this computer (authorisation settings).' });
       const answer = await this.#approve(job, { tool, input, summary: describe(tool, input) }, signal).catch(() => 'deny');

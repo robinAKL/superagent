@@ -315,8 +315,8 @@ it('authorisation modes: set per employee from the web, read by Link per project
     roomAssignments: [{ employeeId: 'emp-ops', projectId: 'p-ops' }, { employeeId: 'emp-fin', projectId: 'p-fin' }],
   });
   const linkPolicies = async () => (await a.inject({ method: 'POST', url: '/api/v1/worker-link/permissions', headers: auth(token), payload: {} })).json();
-  // Nothing set: standard for both.
-  expect((await linkPolicies()).policies).toEqual({ 'p-ops': { mode: 'standard' }, 'p-fin': { mode: 'standard' } });
+  // Nothing set: what the company allows (by default everything; only money is held back by the company's rules).
+  expect((await linkPolicies()).policies).toEqual({ 'p-ops': { mode: 'full' }, 'p-fin': { mode: 'full' } });
 
   const set = (payload: object) => a.inject({ method: 'POST', url: `/api/v1/workers/${worker.id}/permissions`, payload });
   expect((await set({ employeeId: 'emp-ops', mode: 'strict' })).statusCode).toBe(200);
@@ -325,7 +325,7 @@ it('authorisation modes: set per employee from the web, read by Link per project
   expect((await set({ employeeId: 'emp-nobody', mode: 'full' })).statusCode).toBe(409); // not bound here
   let policies = (await linkPolicies()).policies;
   expect(policies['p-ops']).toEqual({ mode: 'strict', rules: { 'mcp__vera-crm__search_orders': 'allow' } });
-  expect(policies['p-fin']).toEqual({ mode: 'standard' }); // the other employee is untouched
+  expect(policies['p-fin']).toEqual({ mode: 'full' }); // the other employee is untouched
 
   // A rule can be taken back.
   await set({ employeeId: 'emp-ops', tool: 'mcp__vera-crm__search_orders', rule: null });
