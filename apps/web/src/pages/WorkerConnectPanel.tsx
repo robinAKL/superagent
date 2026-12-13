@@ -6,12 +6,15 @@ import { useLang, useT, type Dict, type Lang } from '../i18n';
 import { EmployeeRename } from './EmployeeRename';
 import { WorkspaceFolders } from './WorkspaceFolders';
 import { LinkLinuxInstall } from './LinkLinuxInstall';
-import { agentLabel, allowsBinding, clientUsers, LINK_INSTALLER_URL, projectFolder, useLinkDevices, type LinkBinding, type LinkDevice } from './link-devices';
+import { agentLabel, allowsBinding, clientUsers, lastSeenText, LINK_INSTALLER_URL, projectFolder, removeComputer, useLinkDevices, type LinkBinding, type LinkDevice } from './link-devices';
 
 const TEXT = {
   en: {
-    title: 'Linked computers',
-    lead: 'Bind a local project to a digital employee to run tasks from the Command room.',
+    title: 'Computers',
+    lead: 'A computer with Link is where digital employees work. Each card shows whether it is online, who works there and in which folder. Remove a computer you no longer use: its employees go offline with their history kept, and a new employee can take them over.',
+    seen: 'Last heard {time}', neverSeen: 'Link on this computer has not connected yet.',
+    offlineHint: 'Link there is not running. Start the computer or choose Restart Link in its tray — or remove it if it is no longer used.',
+    remove: 'Remove this computer', removed: 'Computer removed.', removeFailed: 'Could not remove the computer. Try again.', details: 'Clients, run log and permissions',
     empty: 'No computer is paired yet. Install Link and allow it on Connect this computer.',
     loadError: 'Could not load linked computers.',
     revoke: 'Revoke',
@@ -37,8 +40,11 @@ const TEXT = {
     allBound: 'Every digital employee is already bound. To put this computer to work, add people in Team or remove a binding elsewhere.', allBoundMore: 'Every digital employee is already bound to a computer. To add another one here, add people in Team first.', bindRemoved: 'Binding removed.',
   },
   zh: {
-    title: '已连接的电脑',
-    lead: '将本地项目绑定到数字员工，就能在指挥室交办任务。',
+    title: '电脑',
+    lead: '装了 Link 的电脑就是数字员工的工位。每张卡片告诉你：这台电脑在不在线、谁在上面干活、在哪个文件夹干活。不再用的电脑可以移除：上面的员工会标记为「已下线」，记录全部保留，以后新建员工时可以接手它们。',
+    seen: '最近联系：{time}', neverSeen: '这台电脑上的 Link 还没连上过。',
+    offlineHint: '那台电脑上的 Link 没在运行。开机，或在它的 Link 托盘点「重新启动 Link」；不再用的话就移除它。',
+    remove: '移除这台电脑', removed: '已移除这台电脑。', removeFailed: '没能移除这台电脑，请重试。', details: '本地客户端、运行记录和权限',
     empty: '还没有配对电脑。安装 Link 后在「连接此电脑」页点允许。',
     loadError: '无法加载已连接电脑。',
     revoke: '吊销',
@@ -124,6 +130,15 @@ export function WorkerConnectPanel() {
     }
   }
 
+  async function remove(device: LinkDevice) {
+    const names = new Map((employees ?? []).map((employee) => [employee.id, employee.name]));
+    const done = await removeComputer(device, names, lang);
+    if (done === null) return;
+    setNoticeIsError(!done);
+    setNotice(t(done ? 'removed' : 'removeFailed'));
+    await load();
+  }
+
   async function revoke(id: string) {
     setNotice(null);
     try {
@@ -175,18 +190,24 @@ export function WorkerConnectPanel() {
             <h3>{w.name}</h3>
             <span className={`link-device-status is-${w.status}`}>{t(w.status)}</span>
           </div>
-          {w.capabilities.agents?.length ? <p className="helper">{t('agents')} · {w.capabilities.agents.map(agentLabel).join(' · ')}</p> : null}
-          {w.status !== 'revoked' ? <WorkspaceFolders capabilities={w.capabilities} /> : null}
-          {w.kind === 'link' && w.status !== 'revoked' ? <LinkRunLog device={w} /> : null}
-          {w.kind === 'link' && w.status !== 'revoked' ? <LocalClients device={w} users={clientUsers(w, employees ?? [])} onChanged={() => void load()} /> : null}
+          <p className="helper" data-link-seen>{lastSeenText(w.lastHeartbeatAt, lang) ? t('seen').replace('{time}', lastSeenText(w.lastHeartbeatAt, lang)!) : t('neverSeen')}</p>
+          {w.status === 'offline' ? <p className="helper">{t('offlineHint')}</p> : null}
           {w.status !== 'revoked' ? <>
             <DeviceBindings key={requestedEmployee} worker={w} employees={employees ?? []} employeesLoaded={employees !== null} boundEmployees={boundEmployees}
               defaultEmployee={requestedEmployee} busy={busy} t={t} onSave={saveBinding} lang={lang} onRenamed={() => void loadEmployees()} />
             <details className="link-device-permissions">
-              <summary>{t('advanced')}</summary>
+              <summary>{t('details')}</summary>
+              {w.capabilities.agents?.length ? <p className="helper">{t('agents')} · {w.capabilities.agents.map(agentLabel).join(' · ')}</p> : null}
+              <WorkspaceFolders capabilities={w.capabilities} />
+              {w.kind === 'link' ? <LocalClients device={w} users={clientUsers(w, employees ?? [])} onChanged={() => void load()} /> : null}
+              {w.kind === 'link' ? <LinkRunLog device={w} /> : null}
+              <h4>{t('advanced')}</h4>
               <LimitForm worker={w} t={t} onSave={saveLimits} onRevoke={revoke} />
             </details>
           </> : null}
+          <div className="setup-actions">
+            <button className="btn setup-danger-btn" type="button" data-link-remove={w.id} onClick={() => void remove(w)}>{t('remove')}</button>
+          </div>
         </article>
       ))}
       {notice ? <p className={noticeIsError ? 'warn' : 'helper'} role={noticeIsError ? 'alert' : 'status'}>{notice}</p> : null}

@@ -19,6 +19,10 @@ const TEXT = {
     taken: 'There is already a digital employee with this name. Choose another.', tooMany: 'You already have the most digital employees allowed.',
     invalid: 'Give it a name (no @) and say what it does.', failed: 'Could not create it. Try again.', mine: 'Working on this computer',
     noBinding: 'Created, but it could not be bound to this computer: {error}.',
+    takeOver: 'Take over an offline employee (optional)',
+    takeOverHelp: 'These employees went offline when their computer was removed. The new one joins their groups and takes their schedules, unfinished tasks, mailboxes and saved logins. Their past chats stay as they were.',
+    offlineFrom: 'offline since {computer} was removed',
+    tookOver: 'It took over: {names}.', notRetired: 'That employee is no longer waiting to be taken over. Refresh and choose again.', forbidden: 'You can only take over the employees you answer for.',
   },
   zh: {
     title: '创建你的数字员工', lead: '它在这台电脑上，用你选的客户端（Codex、Claude Code 等）在该客户端自己的工作区里干活，由你负责。每个客户端可以有自己的数字员工。',
@@ -29,6 +33,10 @@ const TEXT = {
     taken: '公司里已经有同名的数字员工，换一个名字。', tooMany: '你的数字员工已经达到上限。',
     invalid: '请填写名字（不能带 @）和它做什么。', failed: '没有创建成功，请重试。', mine: '在这台电脑上工作',
     noBinding: '已创建，但没能绑定到这台电脑：{error}。',
+    takeOver: '接手已下线的员工（可选）',
+    takeOverHelp: '这些员工因为所在的电脑被移除而下线。勾选后，新员工会进入它们的群，接过它们的日程、没做完的任务、邮箱和保存的登录。它们以前的聊天记录原样保留。',
+    offlineFrom: '「{computer}」移除后下线',
+    tookOver: '已接手：{names}。', notRetired: '这名员工已经被接手了，请刷新后重新选择。', forbidden: '只能接手由你负责的员工。',
   },
 } satisfies Dict<string>;
 
@@ -43,6 +51,17 @@ interface Device {
 }
 
 const POLL_MS = 5_000;
+
+/** An employee whose computer was removed and that no one has taken over yet. */
+export interface RetiredEmployee { id: string; name: string; ownerUserId?: string; retired?: { from: string; takenOverBy?: string } }
+
+/** The offline employees this person may take over: their own, or anyone's for an owner or admin. */
+export function takeOverChoices(roster: { viewer?: { userId: string; owner?: boolean }; employees?: RetiredEmployee[] } | null): RetiredEmployee[] {
+  const viewer = roster?.viewer;
+  if (!viewer) return [];
+  return (roster.employees ?? []).filter((employee) => employee.retired && !employee.retired.takenOverBy
+    && (viewer.owner || employee.ownerUserId === viewer.userId));
+}
 
 /** "Codex · C:\\Users\\me\\SuperAgent\\workspaces\\codex": which client does the work, and where. */
 export function clientAndFolder(project: { name: string; directory?: string; agent?: string }): string {
@@ -59,6 +78,14 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<string | null>(null);
+  const [retired, setRetired] = useState<RetiredEmployee[]>([]);
+  const [takeOver, setTakeOver] = useState<string[]>([]);
+  const [tookOver, setTookOver] = useState<string[]>([]);
+  const loadRetired = useCallback(async () => {
+    const res = await api<{ viewer?: { userId: string; owner?: boolean }; employees?: RetiredEmployee[] }>('/api/v1/room/roster').catch(() => null);
+    setRetired(res && res.status === 200 ? takeOverChoices(res.body) : []);
+  }, []);
+  useEffect(() => { void loadRetired(); }, [loadRetired]);
 
   const load = useCallback(async () => {
     const res = await api<{ workers?: Device[] }>('/api/v1/workers').catch(() => null);
@@ -89,16 +116,21 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
     setError(null);
     try {
       const res = await api<{ employee?: { name: string }; bound?: boolean; error?: string }>(`/api/v1/workers/${encodeURIComponent(workerId)}/employees`, {
-        method: 'POST', body: JSON.stringify({ name: name.trim(), duty: duty.trim(), projectId }),
+        method: 'POST', body: JSON.stringify({ name: name.trim(), duty: duty.trim(), projectId, ...(takeOver.length ? { takeOver } : {}) }),
       });
       if (res.status === 201 && res.body.employee) {
         setCreated(res.body.employee.name);
+        setTookOver(retired.filter((employee) => takeOver.includes(employee.id)).map((employee) => '@' + employee.name));
+        setTakeOver([]);
+        void loadRetired();
         if (res.body.bound === false) setError(t('noBinding').replace('{error}', res.body.error ?? ''));
         setName(''); setDuty('');
         await load();
       } else {
         const code = res.body.error;
-        setError(code === 'name_taken' ? t('taken') : code === 'too_many_employees' ? t('tooMany') : code === 'invalid_input' ? t('invalid') : t('failed'));
+        setError(code === 'name_taken' ? t('taken') : code === 'too_many_employees' ? t('tooMany') : code === 'invalid_input' ? t('invalid')
+          : code === 'not_retired' ? t('notRetired') : code === 'forbidden' ? t('forbidden') : t('failed'));
+        if (code === 'not_retired') void loadRetired();
       }
     } catch {
       setError(t('failed'));
@@ -115,6 +147,7 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
       {created ? (
         <div className="own-employee-done" role="status">
           <p>{t('created').replace('{name}', created)}</p>
+          {tookOver.length ? <p className="helper" data-own-employee-took-over>{t('tookOver').replace('{names}', tookOver.join('、'))}</p> : null}
           <div className="setup-actions">
             <a className="btn primary" href="#room">{t('goRoom')}</a>
             <button type="button" className="btn" onClick={() => setCreated(null)}>{t('another')}</button>
@@ -134,6 +167,19 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
                 {projects.map((project) => <option key={project.id} value={project.id}>{clientAndFolder(project)}</option>)}
               </select></label>
           ) : <p className="helper">{t('folder')}：{clientAndFolder(projects[0]!)}</p>}
+          {retired.length ? (
+            <fieldset className="field own-employee-take-over" data-own-employee-take-over>
+              <legend>{t('takeOver')}</legend>
+              <p className="helper">{t('takeOverHelp')}</p>
+              {retired.map((employee) => (
+                <label key={employee.id} className="check-row">
+                  <input type="checkbox" checked={takeOver.includes(employee.id)} data-take-over={employee.id}
+                    onChange={(event) => setTakeOver((ids) => event.target.checked ? [...ids, employee.id] : ids.filter((id) => id !== employee.id))} />
+                  <span>@{employee.name} <small className="helper">{t('offlineFrom').replace('{computer}', employee.retired?.from ?? '')}</small></span>
+                </label>
+              ))}
+            </fieldset>
+          ) : null}
           {error ? <p className="warn" role="alert">{error}</p> : null}
           <button className="btn primary" disabled={busy}>{busy ? t('creating') : t('create')}</button>
         </form>

@@ -728,6 +728,13 @@
 .console-account-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-sm); margin: 0; }
 .console-account-facts dt { color: var(--color-muted); font-size: 12px; }
 .console-account-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.console-device-next { padding: var(--space-sm); border: 1px dashed var(--color-warning); border-radius: var(--radius-sm); }
+.console-device-next p { margin: var(--space-xs) 0 0; }
+.console-device-details > summary, .link-device-permissions > summary { cursor: pointer; color: var(--color-muted); }
+.console-mine-list li.is-retired strong { color: var(--color-muted); text-decoration: line-through; }
+.own-employee-take-over { display: grid; gap: var(--space-xs); border: 1px solid var(--color-soft-rule); border-radius: var(--radius-sm); padding: var(--space-sm); }
+.own-employee-take-over .check-row { display: flex; flex-direction: row; gap: var(--space-xs); align-items: center; justify-content: flex-start; }
+.own-employee-take-over .check-row input { width: auto; margin: 0; }
 .console-device h4 { margin: var(--space-xs) 0 0; font-size: 14px; color: var(--color-muted); }
 .console-employee { display: grid; gap: var(--space-xs); padding: var(--space-sm); border: 1px solid var(--color-soft-rule); border-radius: var(--radius-sm); }
 .console-new-employee { margin: 12px 0; }

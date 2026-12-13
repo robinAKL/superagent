@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import type { UserContext } from '@superagent/shared';
 import { InMemorySecretStore, type SecretStore } from '../setup/secrets.js';
 import { roomState } from '../room/index.js';
+import { takeOverHooks } from '../workers/own-employee.js';
 import { AccountError, AccountService, accountView, MemoryAccountStore, type AccountConnection, type AccountProvider, type AccountStore, type Owner } from './accounts.js';
 
 export const ACCOUNT_CALLBACK = '/accounts/oauth/callback';
@@ -33,6 +34,8 @@ function fail(reply: FastifyReply, error: unknown) {
  * /api/v1/accounts. An administrator manages their own account (it controls Super Agent) and, as an administrator,
  * the accounts of digital employees. Nobody sees or changes another administrator's own account.
  */
+takeOverHooks.set('accounts', async (tenantId, from, to) => ({ accounts: await accountsState.current.moveEmployee(tenantId, from, to) }));
+
 export const accountsModule: FastifyPluginAsync = async (app) => {
   const managerOnly = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!req.user || !isManager(req.user)) return reply.code(403).send({ error: 'forbidden' });

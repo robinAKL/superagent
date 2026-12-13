@@ -46,11 +46,16 @@ export interface Recommendation {
   /** Drafts from one group's own knowledge: that group's workflows and ontology, kept apart from the company's. */
   roomId?: string;
 }
+/**
+ * A digital employee whose computer was removed: it no longer works, its history stays. Nothing moves until a member
+ * creates a new employee and chooses to take it over; then takenOverBy names the one that carries on its work.
+ */
+export interface EmployeeRetirement { at: string; from: string; takenOverBy?: string; takenOverAt?: string }
 /** What "Confirm organization" created, keyed by recommendation id so a repeat confirmation creates nothing new. */
 export interface OrganizationRecord {
   confirmedAt: string; confirmedBy: string; revision: number;
   /** owner: the member who answers for the employee, when a manager chose one (else whoever confirmed it). */
-  employees: Record<string, { employeeId: string; name: string; duty: string; prompt: string; owner?: string }>;
+  employees: Record<string, { employeeId: string; name: string; duty: string; prompt: string; owner?: string; retired?: EmployeeRetirement }>;
   /** Every employee this tenant's confirmations created, so cleanup only ever touches this tenant's employees. */
   created?: Record<string, string>;
   tools: Record<string, { toolId: string; name: string; match: 'existing' | 'placeholder'; purpose?: string; consumers?: string[] }>;

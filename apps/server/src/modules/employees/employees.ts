@@ -22,6 +22,8 @@ export interface Employee {
   prompts: PromptVersion[];
   consecutiveFailures: number;
   source: 'recommended' | 'manual';
+  /** Its computer was removed: it takes no work; its history stays (see EmployeeRetirement). */
+  retired?: { at: string; from: string; takenOverBy?: string; takenOverAt?: string };
 }
 
 export interface IdentitySnapshot {
@@ -119,6 +121,14 @@ export class EmployeeService {
   /** A new name for the employee: people @mention it by this name from now on. */
   rename(id: string, name: string): void {
     this.get(id).name = name;
+  }
+
+  /** The employee's computer was removed (or it was taken over), or back at work (null). */
+  setRetired(id: string, retired: Employee['retired'] | null): void {
+    const employee = this.employees.get(id);
+    if (!employee) return;
+    if (retired) employee.retired = { ...retired };
+    else delete employee.retired;
   }
 
   /** The member who answers for this employee (sees and assigns its work in the command room). */

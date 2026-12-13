@@ -6,6 +6,7 @@ import { DEFAULT_ROOM_ID, taskCode } from '../room/room.js';
 import { roomScheduling, type ScheduleAskContext } from '../room/scheduling.js';
 import { formatInTimeZone, pad } from '../sop/zoned-time.js';
 import { queueRoomDispatch, resolveRoomDispatch } from '../workers/index.js';
+import { takeOverHooks } from '../workers/own-employee.js';
 import { describeRule, nextOccurrences, parseRule, type Occurrence, type ScheduleRule } from './rule.js';
 import { MemoryScheduleStore, ScheduleError, ScheduleService, WHOLE_GROUP, isManager, type EmployeeInfo, type Schedule, type ScheduleStore, type SuggestedSchedule } from './schedules.js';
 
@@ -13,6 +14,8 @@ import { MemoryScheduleStore, ScheduleError, ScheduleService, WHOLE_GROUP, isMan
 export const SCHEDULE_ROOM_ID = DEFAULT_ROOM_ID;
 
 export const schedulesState = { current: new ScheduleService(new MemoryScheduleStore()) };
+
+takeOverHooks.set('schedules', async (tenantId, from, to) => ({ schedules: await schedulesState.current.reassignEmployee(tenantId, from, to) }));
 export function bindScheduleStore(store: ScheduleStore, now?: () => number): void {
   schedulesState.current = new ScheduleService(store, now);
 }

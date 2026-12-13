@@ -27,7 +27,7 @@ test.describe('T-30 Link device pairing', () => {
     expect(token).toMatch(/^saw_/);
 
     await page.goto('/#settings');
-    await expect(page.getByRole('heading', { name: '已连接的电脑' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '电脑', exact: true })).toBeVisible();
     // With a computer already paired, the always-latest download stays on the page.
     const download = page.getByRole('link', { name: '下载最新版 Link（Windows）' });
     await expect(download).toHaveAttribute('href', '/download/link');
@@ -40,12 +40,19 @@ test.describe('T-30 Link device pairing', () => {
     await expect(linux.locator('[data-link-linux-command]').nth(1)).toHaveText(/^superagent-link setup --server http/);
     await page.screenshot({ path: path.join(SHOTS, 't30-link-linux-375-zh.png') });
     const card = page.locator('article').filter({ hasText: 'Robin-PC' });
-    await card.locator('summary').filter({ hasText: '设备权限' }).click();
+    // Paired but Link has not reported in yet: the card says so instead of a bare status.
+    await expect(card.locator('[data-link-seen]')).toHaveText('这台电脑上的 Link 还没连上过。');
+    await card.locator('summary').filter({ hasText: '本地客户端、运行记录和权限' }).click();
     await card.getByLabel('允许的员工（留空=全部）').fill('emp-a');
     await card.getByRole('button', { name: '保存限制' }).click();
     await expect(page.getByRole('status').filter({ hasText: '限制已保存' })).toBeVisible();
     await card.getByRole('button', { name: '吊销' }).click();
     await expect(card.getByText('已吊销')).toBeVisible();
+    // A computer no longer used is removed: it leaves the list (its employees, if any, go offline with their history).
+    page.once('dialog', (dialog) => { expect(dialog.message()).toContain('移除「Robin-PC」'); void dialog.accept(); });
+    await card.getByRole('button', { name: '移除这台电脑' }).click();
+    await expect(page.getByRole('status').filter({ hasText: '已移除这台电脑' })).toBeVisible();
+    await expect(page.locator('article').filter({ hasText: 'Robin-PC' })).toHaveCount(0);
 
     const hb = await page.request.post('/api/v1/worker-link/heartbeat', { headers: { authorization: `Bearer ${token}` }, data: {} });
     expect(hb.status()).toBe(401);

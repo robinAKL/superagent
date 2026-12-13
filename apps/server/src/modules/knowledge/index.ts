@@ -8,7 +8,8 @@ export const knowledgeModule: FastifyPluginAsync<{ deps?: KnowledgeDeps }> = asy
   // Link creates digital employees through the workers module; the organization record lives here.
   if (service) {
     const { ownEmployees } = await import('../workers/own-employee.js');
-    ownEmployees.create = (user, input) => service.createOwnEmployee(user, { name: input.name, duty: input.duty });
+    ownEmployees.create = (user, input) => service.createOwnEmployee(user, { name: input.name, duty: input.duty, takeOver: input.takeOver });
+    ownEmployees.retire = (user, employeeIds, from) => service.retireEmployees(user, employeeIds, from);
     ownEmployees.rename = (user, employeeId, name) => service.renameEmployee(user, employeeId, name);
   }
   await app.register(async mcp => { mountKnowledgeMcp(mcp, service); });

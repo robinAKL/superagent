@@ -22,6 +22,8 @@ export interface OrganizationSink {
   setOwner?(employeeId: string, owner: string): void;
   /** The name people call this employee by from now on. */
   rename?(employeeId: string, name: string): void;
+  /** Its computer was removed, or it was taken over; null when it works again. */
+  setRetired?(employeeId: string, retired: { at: string; from: string; takenOverBy?: string; takenOverAt?: string } | null): void;
 }
 
 export const orgEmployeeId = (recId: string) => `emp-org-${recId}`;
@@ -63,6 +65,9 @@ export function createOrganizationSink(employees: () => EmployeeService, tools: 
     },
     rename(employeeId, name) {
       if (employees().has(employeeId)) employees().rename(employeeId, name);
+    },
+    setRetired(employeeId, retired) {
+      employees().setRetired(employeeId, retired);
     },
     forgetEmployee(employeeId) {
       if (hasOpenWork?.(employeeId)) return;

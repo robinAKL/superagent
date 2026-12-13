@@ -117,6 +117,23 @@ export class ScheduleService {
 
   listFor(tenantId: string) { return this.store.list(tenantId); }
 
+  /** A new employee took over a retired one: the old one's schedules (and its part in others) are the new one's. */
+  async reassignEmployee(tenantId: string, from: string, to: string): Promise<number> {
+    let moved = 0;
+    for (const schedule of await this.store.list(tenantId)) {
+      const own = schedule.employeeId === from;
+      const takesPart = schedule.participants?.includes(from);
+      if (!own && !takesPart) continue;
+      await this.store.save({
+        ...schedule,
+        ...(own ? { employeeId: to } : {}),
+        ...(takesPart ? { participants: [...new Set(schedule.participants.map((id) => (id === from ? to : id)))] } : {}),
+      });
+      moved++;
+    }
+    return moved;
+  }
+
   /** Brings analysis suggestions in. Suggestions follow the latest analysis; schedules someone acted on are kept. */
   async sync(tenantId: string, suggestions: SuggestedSchedule[]): Promise<void> {
     const rows = await this.store.list(tenantId);

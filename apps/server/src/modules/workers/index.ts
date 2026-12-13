@@ -8,7 +8,7 @@ import { redactFor } from '../room/secrets.js';
 import { documentBytes, documentStore, DocumentError, findDocument, MAX_DOCUMENT_BYTES, readPage, saveDocument } from '../room/documents.js';
 import { DEFAULT_ROOM_ID, taskCode, type RoomTask } from '../room/room.js';
 import { readScheduleAsk, roomScheduling } from '../room/scheduling.js';
-import { ownEmployees } from './own-employee.js';
+import { ownEmployees, takeOverHooks } from './own-employee.js';
 import { employeesState } from '../employees/index.js';
 import { runtimeState } from '../runtime/index.js';
 import { claimTask, deadLetterTask, heartbeatTask, releaseTask, succeedTask, type Queryable } from '../runtime/pg-queue.js';
@@ -432,7 +432,8 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     const user = req.user;
     if (!user?.tenantId) return reply.code(401).send({ error: 'unauthenticated' });
     const now = workersState.now();
-    const workers = (await workersState.registry.list(user.tenantId)).filter(worker => mayManage(user, worker));
+    // A removed computer is gone from the list; its history stays with its record and its employees.
+    const workers = (await workersState.registry.list(user.tenantId)).filter(worker => mayManage(user, worker) && !worker.capabilities.removed);
     return { workers: workers.map((w) => toView(w, now)) };
   });
 
@@ -620,7 +621,7 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     const user = req.user;
     if (!user?.tenantId) return reply.code(401).send({ error: 'unauthenticated' });
     const { id } = req.params as { id: string };
-    const { name, duty, projectId } = (req.body ?? {}) as { name?: unknown; duty?: unknown; projectId?: unknown };
+    const { name, duty, projectId, takeOver } = (req.body ?? {}) as { name?: unknown; duty?: unknown; projectId?: unknown; takeOver?: unknown };
     if (!UUID_RE.test(id)) return reply.code(404).send({ error: 'not_found' });
     const registry = workersState.registry;
     const device = await registry.get(user.tenantId, id);
@@ -632,7 +633,7 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     if (!ownEmployees.create) return reply.code(503).send({ error: 'employees_unavailable' });
     let created;
     try {
-      created = await ownEmployees.create(user, { name, duty });
+      created = await ownEmployees.create(user, { name, duty, takeOver });
     } catch (error) {
       const code = (error as { code?: unknown }).code, status = (error as { statusCode?: unknown }).statusCode;
       return reply.code(typeof status === 'number' ? status : 500).send({ error: typeof code === 'string' ? code : 'create_failed', message: error instanceof Error ? error.message : '' });
@@ -643,9 +644,21 @@ export const workersModule: FastifyPluginAsync = async (app) => {
       await registry.patchCapabilities(user.tenantId, id, cleanCapabilities({ allowEmployees: [...device.capabilities.allowEmployees, created.employeeId] }));
     }
     const outcome = await registry.bindRoom(user.tenantId, id, { ...pair, remove: false });
-    if (!outcome.ok) return reply.code(201).send({ employee: created, bound: false, error: outcome.error });
+    // The retired employees it takes over: their groups, schedules, unfinished tasks, mail accounts and credentials.
+    const moved: Record<string, number> = {};
+    for (const from of created.takenOver ?? []) {
+      for (const [what, hook] of takeOverHooks) {
+        try {
+          for (const [key, count] of Object.entries(await hook(user.tenantId, from, created.employeeId, user.userId))) moved[key] = (moved[key] ?? 0) + count;
+        } catch (error) {
+          req.log.warn({ err: error, what }, 'take over failed');
+        }
+      }
+    }
+    if (created.takenOver?.length) await dispatchWaitingRoomTasks(user.tenantId, created.employeeId);
+    if (!outcome.ok) return reply.code(201).send({ employee: created, bound: false, error: outcome.error, moved });
     if (workerStatus(outcome.worker, workersState.now()) !== 'offline') markLinkPresence([created.employeeId], workersState.now());
-    return reply.code(201).send({ employee: created, bound: true, worker: toView(outcome.worker, workersState.now()) });
+    return reply.code(201).send({ employee: created, bound: true, worker: toView(outcome.worker, workersState.now()), moved });
   });
 
   /**
@@ -733,8 +746,44 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     return { id, status: 'revoked' };
   });
 
+  /**
+   * Removes a computer from the console: it is disconnected and no longer listed. The digital employees that worked
+   * only on it are marked retired (no new work, history kept). Nothing moves until someone creates a new employee and
+   * chooses to take them over.
+   */
+  app.post('/:id/remove', SELF, async (req, reply) => {
+    const user = req.user;
+    const tenantId = user?.tenantId;
+    if (!user || !tenantId) return reply.code(401).send({ error: 'unauthenticated' });
+    const { id } = req.params as { id: string };
+    if (!UUID_RE.test(id)) return reply.code(404).send({ error: 'not_found' });
+    const registry = workersState.registry;
+    const device = await registry.get(tenantId, id);
+    if (!device || device.capabilities.removed || !mayManage(user, device)) return reply.code(404).send({ error: 'not_found' });
+    if (!(await registry.remove(tenantId, id, workersState.now()))) return reply.code(404).send({ error: 'not_found' });
+    workSignal.notify(workerKey(id));
+    const others = (await registry.list(tenantId)).filter((worker) => worker.id !== id && worker.revokedAt === null);
+    const bound = [...new Set((device.capabilities.roomAssignments ?? []).map((binding) => binding.employeeId))];
+    // One also bound on another live computer keeps working there.
+    const orphaned = bound.filter((employeeId) => !others.some((worker) => worker.capabilities.roomAssignments?.some((binding) => binding.employeeId === employeeId)));
+    let retired: string[] = [];
+    try {
+      retired = (await ownEmployees.retire?.(user, orphaned, device.name)) ?? [];
+    } catch (error) {
+      req.log.warn({ err: error }, 'retiring employees failed');
+    }
+    return { id, removed: true, retired };
+  });
+
   registerApprovalAdminRoutes(app, approvalDeps);
 };
+
+/** The room's part of a takeover: groups and unfinished tasks (see CommandRoom.takeOver). */
+takeOverHooks.set('room', async (_tenantId, from, to, ownerUserId) => {
+  const moved = roomState.current.takeOver(from, to, ownerUserId);
+  if (moved.groups || moved.tasks) await flushRoom();
+  return moved;
+});
 
 declare module 'fastify' {
   interface FastifyContextConfig {

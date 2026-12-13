@@ -6,7 +6,7 @@ import { IncomingNotice } from './direct-unread';
 import { LinkRunLog } from './LinkRunLog';
 import { LocalClients } from './LocalClients';
 import { LinkLinuxInstall } from './LinkLinuxInstall';
-import { agentLabel, clientUsers, LINK_INSTALLER_URL, projectFolder, type LinkDevice } from './link-devices';
+import { agentLabel, clientUsers, lastSeenText, LINK_INSTALLER_URL, projectFolder, removeComputer, type LinkDevice } from './link-devices';
 import { EmployeeRename } from './EmployeeRename';
 import { OwnEmployeeForm } from './OwnEmployee';
 import { PermissionMode, ToolRules, type PermissionModeName } from './PermissionMode';
@@ -27,7 +27,13 @@ const TEXT = {
     approvals: 'Waiting for your decision', limit: 'Company limit', limitHelp: 'The most a digital employee may do without asking, on any computer in the company.',
     computers: 'My computers', none: 'You have not connected a computer yet.', download: 'Download Link (Windows)', connect: 'Connect a computer',
     employees: 'Digital employees on this computer', noEmployees: 'No digital employee works here yet.', newEmployee: 'Create a digital employee here',
-    projectUnavailable: 'Project unavailable', revoke: 'Disconnect this computer', revokeAsk: 'Disconnect “{name}”? Link on it stops taking work until it is paired again.', failed: 'Could not save. Try again.',
+    projectUnavailable: 'Project unavailable', remove: 'Remove this computer', failed: 'Could not save. Try again.',
+    what: 'A computer with Link is where digital employees work: they use the local clients on it (Codex, Claude Code, …) in its work folders.',
+    seen: 'Last heard {time}', neverSeen: 'Link on this computer has not connected yet.',
+    offlineHint: 'Link on this computer is not running. Start the computer, or open the Link tray there and choose Restart Link. If you no longer use it, remove it below.',
+    setupTitle: 'This computer cannot work yet', setupSteps: 'On this computer, open the Link tray → “Local clients and work folders” → install and sign in to a client → “Connect default workspace”. On Linux without a desktop run: superagent-link setup',
+    details: 'Folders, clients and run log',
+    retiredFrom: 'Offline (its computer {computer} was removed)', takenOverBy: 'Taken over by @{name}',
     st_registered: 'Online', st_live: 'Working', st_waiting_auth: 'Needs sign-in', st_offline: 'Offline', st_revoked: 'Disconnected',
     strict: 'Strict', standard: 'Standard', full: 'Allow all',
     mine: 'My digital employees', mineHelp: 'The digital employees you answer for. Their work comes to you.',
@@ -42,7 +48,13 @@ const TEXT = {
     approvals: '等你决定的请求', limit: '公司权限上限', limitHelp: '公司里任何电脑上，数字员工不经询问最多能做到哪一步。',
     computers: '我的电脑', none: '你还没有连接电脑。', download: '下载 Link（Windows）', connect: '连接电脑',
     employees: '在这台电脑上的数字员工', noEmployees: '这台电脑上还没有数字员工。', newEmployee: '在这台电脑上创建数字员工',
-    projectUnavailable: '项目不可用', revoke: '断开这台电脑', revokeAsk: '断开「{name}」？断开后这台电脑上的 Link 不再接活；要再用，在 Link 托盘点「重新绑定」。', failed: '没有保存成功，请重试。',
+    projectUnavailable: '项目不可用', remove: '移除这台电脑', failed: '没有保存成功，请重试。',
+    what: '装了 Link 的电脑就是数字员工的工位：员工用这台电脑上的本地客户端（Codex、Claude Code 等）在它的工作文件夹里干活。',
+    seen: '最近联系：{time}', neverSeen: '这台电脑上的 Link 还没连上过。',
+    offlineHint: '这台电脑上的 Link 没在运行。开机，或在那台电脑的 Link 托盘点「重新启动 Link」。如果不再用这台电脑，可以在下面移除它。',
+    setupTitle: '这台电脑还不能干活', setupSteps: '在这台电脑上打开 Link 托盘 →「本地客户端和工作文件夹」→ 安装并登录一个客户端 →「连接默认工作区」。没有桌面的 Linux 运行：superagent-link setup',
+    details: '工作文件夹、本地客户端和运行记录',
+    retiredFrom: '已下线（所在电脑「{computer}」已移除）', takenOverBy: '已由 @{name} 接手',
     st_registered: '在线', st_live: '工作中', st_waiting_auth: '需要登录', st_offline: '离线', st_revoked: '已断开',
     strict: '严格', standard: '标准', full: '全部放行',
     mine: '我负责的数字员工', mineHelp: '由你负责的数字员工，它们的工作向你汇报。',
@@ -52,7 +64,7 @@ const TEXT = {
 } satisfies Dict<string>;
 
 type Device = LinkDevice & { createdBy?: string; revokedAt?: number | null };
-interface Roster { viewer?: { userId: string }; employees?: Array<{ id: string; name: string; duty: string; status?: string; ownerUserId?: string }> }
+interface Roster { viewer?: { userId: string }; employees?: Array<{ id: string; name: string; duty: string; status?: string; ownerUserId?: string; retired?: { from: string; takenOverBy?: string } }> }
 interface Policy { policy: { maxMode: PermissionModeName }; canSet: boolean }
 
 export function ConsolePage() {
@@ -90,16 +102,19 @@ export function ConsolePage() {
     await load();
   }
 
-  async function revoke(device: Device) {
-    if (!window.confirm(t('revokeAsk').replace('{name}', device.name))) return;
-    const res = await api(`/api/v1/workers/${encodeURIComponent(device.id)}/revoke`, { method: 'POST', body: '{}' }).catch(() => null);
-    setError(!res || res.status >= 300 ? t('failed') : null);
+  async function remove(device: Device) {
+    const done = await removeComputer(device, names, lang);
+    if (done === null) return;
+    setError(done ? null : t('failed'));
     await load();
   }
 
   const maxMode = policy?.policy.maxMode ?? 'full';
   const employees = roster?.employees ?? [];
   const names = new Map(employees.map((employee) => [employee.id, employee.name]));
+  const retiredText = (employee: Roster['employees'] extends Array<infer E> | undefined ? E : never) => !employee.retired ? null
+    : employee.retired.takenOverBy ? t('takenOverBy').replace('{name}', names.get(employee.retired.takenOverBy) ?? '…')
+      : t('retiredFrom').replace('{computer}', employee.retired.from);
   // An owner's roster has every employee: here only the ones this person answers for.
   const mine = employees.filter((employee) => employee.ownerUserId === roster?.viewer?.userId);
   return (
@@ -136,10 +151,11 @@ export function ConsolePage() {
             {mine.map((employee) => {
               const on = (devices ?? []).filter((device) => (device.capabilities.roomAssignments ?? []).some((binding) => binding.employeeId === employee.id));
               return (
-                <li key={employee.id} data-console-mine-employee={employee.id}>
+                <li key={employee.id} data-console-mine-employee={employee.id} className={employee.retired ? 'is-retired' : undefined}>
                   <strong>@{employee.name}</strong>
                   {employee.duty ? <span className="helper"> · {employee.duty}</span> : null}
-                  <span className="helper"> · {employee.status === 'paused' ? t('paused') : on.length ? on.map((device) => t('onComputer').replace('{name}', device.name)).join('、') : t('notOnComputer')}</span>
+                  {employee.retired ? <> <span className="tag is-muted" data-console-retired={employee.id}>{retiredText(employee)}</span></>
+                    : <span className="helper"> · {employee.status === 'paused' ? t('paused') : on.length ? on.map((device) => t('onComputer').replace('{name}', device.name)).join('、') : t('notOnComputer')}</span>}
                   {' '}<EmployeeRename employeeId={employee.id} name={employee.name} lang={lang} onRenamed={() => void load()} />
                 </li>
               );
@@ -166,6 +182,7 @@ export function ConsolePage() {
 
       <section className="console-section" aria-labelledby="console-computers">
         <h2 id="console-computers" className="h2">{t('computers')}</h2>
+        <p className="helper">{t('what')}</p>
         {devices === null ? <p className="helper">…</p> : devices.length === 0 ? (
           <div className="panel state-empty">
             <p>{t('none')}</p>
@@ -178,13 +195,21 @@ export function ConsolePage() {
         ) : devices.map((device) => {
           const { projects = [], roomAssignments = [] } = device.capabilities;
           const bound = [...new Set(roomAssignments.map((binding) => binding.employeeId))];
+          const seen = lastSeenText(device.lastHeartbeatAt, lang);
           return (
             <article key={device.id} className="panel console-device" data-console-device={device.id}>
               <div className="link-device-head">
                 <h3>{device.name}</h3>
                 <span className={`link-device-status is-${device.status}`}>{t(`st_${device.status}` as 'st_offline')}</span>
               </div>
-              <WorkspaceFolders capabilities={device.capabilities} />
+              <p className="helper" data-console-seen>{seen ? t('seen').replace('{time}', seen) : t('neverSeen')}</p>
+              {device.status === 'offline' ? <p className="helper">{t('offlineHint')}</p> : null}
+              {projects.length === 0 && device.status !== 'offline' ? (
+                <div className="console-device-next" data-console-setup={device.id}>
+                  <strong>{t('setupTitle')}</strong>
+                  <p className="helper">{t('setupSteps')}</p>
+                </div>
+              ) : null}
               <h4>{t('employees')}</h4>
               {bound.length === 0 ? <p className="helper">{t('noEmployees')}</p> : bound.map((employeeId) => (
                 <div key={employeeId} className="console-employee" data-console-employee={employeeId}>
@@ -214,9 +239,15 @@ export function ConsolePage() {
                   </button>
                 )}
               </div>
-              <LocalClients device={device} users={clientUsers(device, employees)} onChanged={() => void load()} />
-              <LinkRunLog device={device} />
-              <button type="button" className="btn" onClick={() => void revoke(device)}>{t('revoke')}</button>
+              <details className="console-device-details">
+                <summary>{t('details')}</summary>
+                <WorkspaceFolders capabilities={device.capabilities} />
+                <LocalClients device={device} users={clientUsers(device, employees)} onChanged={() => void load()} />
+                <LinkRunLog device={device} />
+              </details>
+              <div className="setup-actions">
+                <button type="button" className="btn setup-danger-btn" data-console-remove={device.id} onClick={() => void remove(device)}>{t('remove')}</button>
+              </div>
             </article>
           );
         })}
