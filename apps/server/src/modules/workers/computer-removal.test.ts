@@ -5,7 +5,7 @@ import { resetRuntime } from '../runtime/index.js';
 import { resetWorkers, workersModule, workersState } from './index.js';
 import { registerWorker } from './registry.js';
 import { ownEmployees } from './own-employee.js';
-import { createCommandRoom, roomState } from '../room/index.js';
+import { createCommandRoom, roomModule, roomState } from '../room/index.js';
 import { employeesState } from '../employees/index.js';
 import { toolsState } from '../tools/index.js';
 import { EmployeeService } from '../employees/employees.js';
@@ -36,6 +36,7 @@ async function app(): Promise<FastifyInstance> {
     req.user = { userId: userId!, roles: [role as Role], tenantId: TENANT, projectScopes: [] };
   });
   await a.register(workersModule, { prefix: '/api/v1/workers' });
+  await a.register(roomModule, { prefix: '/api/v1/room' });
   return a;
 }
 
@@ -88,6 +89,11 @@ it('removing a computer retires its employees and keeps everything they had unti
   expect(retired.retired).toMatchObject({ from: 'old-pc' });
   expect(retired.retired?.takenOverBy).toBeUndefined();
   expect(roomState.current.roomEmployees(group.id).map((item) => item.id)).toEqual([ops]);
+  // Gone from the command room: not in the chat list, not among the group's members or the @ list.
+  const direct = (await a.inject({ method: 'GET', url: '/api/v1/room/direct' })).json() as { chats: Array<{ employee: { id: string } }> };
+  expect(direct.chats.map((chat) => chat.employee.id)).not.toContain(ops);
+  const members = (await a.inject({ method: 'GET', url: `/api/v1/room/roster?roomId=${group.id}` })).json() as { employees: Array<{ id: string }> };
+  expect(members.employees.map((item) => item.id)).not.toContain(ops);
   expect((await schedules.list(TENANT))[0]!.employeeId).toBe(ops);
   expect((await a.inject({ method: 'POST', url: `/api/v1/workers/${old}/remove` })).statusCode).toBe(404);
 
