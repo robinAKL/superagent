@@ -30,8 +30,9 @@ const TEXT = {
   },
 } satisfies Dict<string>;
 
-export function policyOf(device: LinkDevice | undefined, employeeId: string) {
-  return device?.capabilities.permissions?.[employeeId] ?? { mode: 'standard' as PermissionModeName };
+/** What an employee may do on a computer; nobody chose yet: the company's limit, as the server runs it. */
+export function policyOf(device: LinkDevice | undefined, employeeId: string, maxMode: PermissionModeName = 'full') {
+  return device?.capabilities.permissions?.[employeeId] ?? { mode: maxMode };
 }
 
 const RANK: Record<PermissionModeName, number> = { strict: 0, standard: 1, full: 2 };
@@ -39,7 +40,7 @@ const RANK: Record<PermissionModeName, number> = { strict: 0, standard: 1, full:
 /** maxMode: the company's limit (P4); modes above it cannot be chosen, and Link runs with the limit when lower. */
 export function PermissionMode({ device, employeeId, onChanged, maxMode = 'full' }: { device: LinkDevice; employeeId: string; onChanged: () => void; maxMode?: PermissionModeName }) {
   const t = useT(TEXT);
-  const policy = policyOf(device, employeeId);
+  const policy = policyOf(device, employeeId, maxMode);
   const [mode, setMode] = useState<PermissionModeName>(policy.mode);
   const [askEmail, setAskEmail] = useState(policy.askEmail !== false);
   const [busy, setBusy] = useState(false);

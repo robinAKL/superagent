@@ -62,6 +62,8 @@ export function decide(policy, toolName) {
   const rule = rules[toolName] ?? (parts ? rules['mcp__' + parts.server] : group);
   if (rule) return rule;
   if (READ_TOOLS.has(toolName)) return 'allow';
+  // Super Agent's own room tools (the group's documents, knowledge, saved logins, messages) never wait for a person.
+  if (parts?.server === 'superagent_room') return 'allow';
   if (isSendingMail(toolName)) return askEmail || mode !== 'full' ? 'ask' : 'allow';
   if (mode === 'full') return 'allow';
   if (mode === 'strict') return 'ask';
