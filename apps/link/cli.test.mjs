@@ -83,3 +83,20 @@ test('clients are installed without sudo and listed with what each needs next', 
   assert.deepEqual(Object.keys(withoutProject(config, '/home/u/a/').projects), ['b']);
   assert.equal(withoutProject(config, '/home/u/a').endpoint, 'https://s');
 });
+
+test('after pairing, each signed-in client without a folder gets its own default workspace', async () => {
+  const { defaultConnections, defaultFolder } = await import('./cli.mjs');
+  const norm = (path) => path.replace(/\\/g, '/');
+  assert.equal(norm(defaultFolder('codex', null, '/home/u')), '/home/u/SuperAgent/workspaces/codex');
+  assert.equal(norm(defaultFolder('codex', { workspaceRoot: '/data/sa' }, '/home/u')), '/data/sa/workspaces/codex');
+  const found = [
+    { agent: 'claude-code', executable: '/home/u/.local/bin/claude', signedIn: true },
+    { agent: 'codex', executable: '/x/codex.js', signedIn: true },
+    { agent: 'qwen', executable: '/x/qwen', signedIn: false },
+  ];
+  assert.deepEqual(defaultConnections({}, found, '/home/u').map((item) => [item.agent, norm(item.directory)]), [
+    ['claude-code', '/home/u/SuperAgent/workspaces/claude-code'], ['codex', '/home/u/SuperAgent/workspaces/codex'],
+  ]);
+  const one = { projects: { p: { agent: 'codex', directory: '/w' } } };
+  assert.deepEqual(defaultConnections(one, found, '/home/u').map((item) => item.agent), ['claude-code']);
+});

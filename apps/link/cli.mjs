@@ -282,9 +282,15 @@ function writeConfig(config) {
 
 async function folder(args) {
   const [action, typed] = args;
-  if (!typed || !['add', 'remove'].includes(action)) throw new Error('用法：superagent-link folder add <文件夹> [--agent codex] | folder remove <文件夹>');
-  const directory = resolve(typed.replace(/^~(?=$|\/)/, homedir()));
+  const given = typed && !typed.startsWith('--') ? typed : null;
+  if (!['add', 'remove'].includes(action) || (action === 'remove' && !given)) throw new Error('用法：superagent-link folder add [文件夹] [--agent codex] | folder remove <文件夹>');
   const previous = readConfig();
+  if (action === 'add' && !given) {
+    // No folder named: the client's own default workspace.
+    const client = await chooseClient(args);
+    return folder(['add', defaultFolder(client.agent, previous), '--agent', client.agent]);
+  }
+  const directory = resolve(given.replace(/^~(?=$|\/)/, homedir()));
   if (action === 'remove') {
     writeConfig(withoutProject(previous, directory));
     say(`✓ 已移除文件夹：${directory}`);
@@ -299,6 +305,43 @@ async function folder(args) {
   return applyService();
 }
 
+/**
+ * Each client's own default workspace, as on Windows: "workspaces/<client>" under Link's workspace root (SuperAgent in
+ * the home folder unless configured), so employees on different clients do not work in each other's files. Groups'
+ * folders sit beside it, under "groups".
+ */
+export function defaultFolder(agent, config = null, home = homedir()) {
+  const root = typeof config?.workspaceRoot === 'string' && isAbsolute(config.workspaceRoot) ? config.workspaceRoot : join(home, 'SuperAgent');
+  return join(root, 'workspaces', agent);
+}
+
+/** The signed-in clients that have no folder yet: each is connected to its default workspace, as the Windows tray does. */
+export function defaultConnections(config, found, home = homedir()) {
+  const used = new Set(Object.values(config?.projects ?? {}).map((project) => project.agent));
+  return found.filter((item) => item.signedIn && !used.has(item.agent)).map((item) => ({ agent: item.agent, executable: item.executable, directory: defaultFolder(item.agent, config, home) }));
+}
+
+/**
+ * After pairing: Link goes online at once (the computer shows as online and reports its clients, with no folder yet),
+ * and a computer with no folders gets every signed-in client connected to its default workspace.
+ */
+async function connectAfterPairing(origin) {
+  let config = readConfig() ?? {};
+  config = { ...config, endpoint: origin, projects: config.projects ?? {} };
+  const connected = [];
+  if (!Object.keys(config.projects).length) {
+    for (const item of defaultConnections(config, await discoverUnixAgents())) {
+      mkdirSync(item.directory, { recursive: true });
+      config = withProject(config, item).config;
+      connected.push(item);
+    }
+  }
+  writeConfig(config);
+  for (const item of connected) say(`✓ ${AGENT_SPECS.find((spec) => spec.agent === item.agent)?.label ?? item.agent} 已连接到默认工作区：${item.directory}`);
+  await applyService();
+  return config;
+}
+
 async function setup(args) {
   say(`SuperAgent Link ${version()}（Linux）`);
   for (const line of doctorLines()) say(line);
@@ -306,22 +349,18 @@ async function setup(args) {
   const origin = serverOrigin(flag(args, 'server') ?? previous?.endpoint ?? await ask('Super Agent 的地址？', DEFAULT_SERVER));
   mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
   await pair(origin);
-  const client = await chooseClient(args);
-  const fallback = join(homedir(), 'SuperAgent', 'work');
-  const typed = flag(args, 'folder') ?? await ask('数字员工在哪个文件夹里工作？（建议用一个专门的文件夹）', Object.values(previous?.projects ?? {})[0]?.directory ?? fallback);
-  const directory = resolve(typed.replace(/^~(?=$|\/)/, homedir()));
-  if (!isAbsolute(directory)) throw new Error('请给出完整路径。');
-  mkdirSync(directory, { recursive: true });
-  const { config, projectId } = withProject(previous, { endpoint: origin, agent: client.agent, executable: client.executable, directory });
-  writeConfig(config);
-  say(`✓ 文件夹已连接：${directory}（项目 ${projectId}）`);
-  if (flag(args, 'no-service') === undefined && which('systemctl')) {
-    try { await installService(); } catch (error) { say(`! 没能设置开机自动运行（${String(error.stderr || error.message).trim().split('\n').at(-1)}）。可以手动运行：superagent-link run`); }
-  } else {
-    say('运行 superagent-link run 启动。');
-  }
+  const config = await connectAfterPairing(origin);
+  if (flag(args, 'folder') !== undefined) await folder(['add', flag(args, 'folder'), ...args]);
   say('');
-  say(`下一步：打开 ${origin}，在「我的控制台」里把一位数字员工绑定到这台电脑（${hostname()}）的这个文件夹，然后在群里 @ 它派活。`);
+  if (!Object.keys(readConfig()?.projects ?? {}).length) {
+    say('这台电脑已经在线，但还没有已登录的本地客户端，数字员工暂时没法在这里干活：');
+    for (const row of clientRows(await discoverUnixAgents(), npmCommand())) {
+      say(`  · ${row.label}：${row.state === 'signed-out' ? `登录：${row.login}` : `安装：${row.install ?? '先安装 Node.js'}，再登录：${row.login}`}`);
+    }
+    say('装好并登录一个（推荐 Claude Code 或 Codex）后，再运行 superagent-link setup，或点托盘图标里的「本地客户端和工作文件夹」。');
+    return;
+  }
+  say(`下一步：打开 ${config.endpoint}，在「我的控制台」里为这台电脑（${hostname()}）创建或绑定一位数字员工，然后在群里 @ 它派活。`);
   say('想看数字员工的屏幕：superagent-link view');
 }
 
@@ -412,14 +451,15 @@ async function main(argv) {
     const previous = readConfig();
     const origin = serverOrigin(flag(args, 'server') ?? previous?.endpoint ?? DEFAULT_SERVER);
     await pair(origin, { again: args.includes('--again'), open: args.includes('--open') });
-    if (previous?.endpoint !== origin) writeConfig({ ...(previous ?? {}), endpoint: origin, projects: previous?.projects ?? {} });
-    if (Object.keys(readConfig()?.projects ?? {}).length) await applyService();
+    await connectAfterPairing(origin);
     return undefined;
   }
   if (command === 'clients') {
     const rows = clientRows(await discoverUnixAgents(), npmCommand());
     if (args.includes('--json')) {
-      const projects = Object.entries(readConfig()?.projects ?? {}).map(([id, project]) => ({ id, directory: project.directory, agent: project.agent }));
+      const config = readConfig();
+      const projects = Object.entries(config?.projects ?? {}).map(([id, project]) => ({ id, directory: project.directory, agent: project.agent }));
+      for (const row of rows) row.defaultFolder = defaultFolder(row.agent, config);
       say(JSON.stringify({ clients: rows, folders: projects, path: shellPath() }));
     } else for (const row of rows) say(`${row.label}：${{ ready: '已登录', 'signed-out': `未登录（${row.login}）`, missing: `未安装（${row.install ?? '先安装 Node.js'}）` }[row.state]}`);
     return undefined;
@@ -447,7 +487,7 @@ async function main(argv) {
   }
   if (command === 'version' || command === '--version') { say(version()); return undefined; }
   say('用法：superagent-link setup | run | status | view | doctor | logs | service install|restart|uninstall');
-  say('      superagent-link pair [--again] [--open] | clients [--json] | folder add|remove <文件夹> | browser | signout');
+  say('      superagent-link pair [--again] [--open] | clients [--json] | folder add [文件夹] | folder remove <文件夹> | browser | signout');
   return undefined;
 }
 
