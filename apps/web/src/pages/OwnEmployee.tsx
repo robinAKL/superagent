@@ -17,7 +17,7 @@ const TEXT = {
     folder: 'Client and workspace', create: 'Create', creating: 'Creating…',
     created: '@{name} is ready. Mention it in the Command room to hand it work.', goRoom: 'Open the Command room', another: 'Create another',
     taken: 'There is already a digital employee with this name. Choose another.', tooMany: 'You already have the most digital employees allowed.',
-    invalid: 'Give it a name (no @) and say what it does.', failed: 'Could not create it. Try again.', mine: 'Working on this computer',
+    invalid: 'Give it a name (no @) and say what it does.', needName: 'Give it a name (no @).', needDuty: 'Say what it does — one line is enough.', failed: 'Could not create it. Try again.', mine: 'Working on this computer',
     noBinding: 'Created, but it could not be bound to this computer: {error}.',
     takeOver: 'Take over an offline employee (optional)',
     takeOverHelp: 'These employees went offline when their computer was removed. The new one joins their groups and takes their schedules, unfinished tasks, mailboxes and saved logins. Their past chats stay as they were.',
@@ -31,7 +31,7 @@ const TEXT = {
     folder: '客户端和工作区', create: '创建', creating: '创建中…',
     created: '@{name} 已就绪。在指挥室 @ 它就能交办工作。', goRoom: '打开指挥室', another: '再创建一个',
     taken: '公司里已经有同名的数字员工，换一个名字。', tooMany: '你的数字员工已经达到上限。',
-    invalid: '请填写名字（不能带 @）和它做什么。', failed: '没有创建成功，请重试。', mine: '在这台电脑上工作',
+    invalid: '请填写名字（不能带 @）和它做什么。', needName: '请填写名字（不能带 @）。', needDuty: '请写一句它做什么。', failed: '没有创建成功，请重试。', mine: '在这台电脑上工作',
     noBinding: '已创建，但没能绑定到这台电脑：{error}。',
     takeOver: '接手已下线的员工（可选）',
     takeOverHelp: '这些员工因为所在的电脑被移除而下线。勾选后，新员工会进入它们的群，接过它们的日程、没做完的任务、邮箱和保存的登录。它们以前的聊天记录原样保留。',
@@ -53,7 +53,7 @@ interface Device {
 const POLL_MS = 5_000;
 
 /** An employee whose computer was removed and that no one has taken over yet. */
-export interface RetiredEmployee { id: string; name: string; ownerUserId?: string; retired?: { from: string; takenOverBy?: string } }
+export interface RetiredEmployee { id: string; name: string; duty?: string; ownerUserId?: string; retired?: { from: string; takenOverBy?: string } }
 
 /** The offline employees this person may take over: their own, or anyone's for an owner or admin. */
 export function takeOverChoices(roster: { viewer?: { userId: string; owner?: boolean }; employees?: RetiredEmployee[] } | null): RetiredEmployee[] {
@@ -77,6 +77,8 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
   const [projectId, setProjectId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Which field is missing after a click on Create: marked where it is, not only in a line above the button.
+  const [missing, setMissing] = useState<{ name: boolean; duty: boolean }>({ name: false, duty: false });
   const [created, setCreated] = useState<string | null>(null);
   const [retired, setRetired] = useState<RetiredEmployee[]>([]);
   const [takeOver, setTakeOver] = useState<string[]>([]);
@@ -111,7 +113,13 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!name.trim() || name.includes('@') || !duty.trim()) { setError(t('invalid')); return; }
+    const lacks = { name: !name.trim() || name.includes('@'), duty: !duty.trim() };
+    setMissing(lacks);
+    if (lacks.name || lacks.duty) {
+      setError(null);
+      document.querySelector<HTMLElement>(`[data-own-employee="${workerId}"] [data-field="${lacks.name ? 'name' : 'duty'}"]`)?.focus();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -158,9 +166,13 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
       ) : (
         <form className="stack" onSubmit={(event) => void submit(event)}>
           <label className="field"><span>{t('name')}</span>
-            <input value={name} maxLength={40} placeholder={t('namePh')} onChange={(event) => setName(event.target.value)} /></label>
+            <input data-field="name" value={name} maxLength={40} placeholder={t('namePh')} aria-invalid={missing.name || undefined}
+              onChange={(event) => { setName(event.target.value); setMissing((m) => ({ ...m, name: false })); }} />
+            {missing.name ? <small className="warn" role="alert">{t('needName')}</small> : null}</label>
           <label className="field"><span>{t('duty')}</span>
-            <textarea rows={3} value={duty} maxLength={2000} placeholder={t('dutyPh')} onChange={(event) => setDuty(event.target.value)} /></label>
+            <textarea data-field="duty" rows={3} value={duty} maxLength={2000} placeholder={t('dutyPh')} aria-invalid={missing.duty || undefined}
+              onChange={(event) => { setDuty(event.target.value); setMissing((m) => ({ ...m, duty: false })); }} />
+            {missing.duty ? <small className="warn" role="alert">{t('needDuty')}</small> : null}</label>
           {projects.length > 1 ? (
             <label className="field"><span>{t('folder')}</span>
               <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
@@ -174,7 +186,14 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
               {retired.map((employee) => (
                 <label key={employee.id} className="check-row">
                   <input type="checkbox" checked={takeOver.includes(employee.id)} data-take-over={employee.id}
-                    onChange={(event) => setTakeOver((ids) => event.target.checked ? [...ids, employee.id] : ids.filter((id) => id !== employee.id))} />
+                    onChange={(event) => {
+                      const on = event.target.checked;
+                      setTakeOver((ids) => on ? [...ids, employee.id] : ids.filter((id) => id !== employee.id));
+                      // Carrying on its work: its name and duty are the natural start, still editable.
+                      if (on && !name.trim()) setName(employee.name);
+                      if (on && !duty.trim() && employee.duty) setDuty(employee.duty);
+                      if (on) setMissing({ name: false, duty: false });
+                    }} />
                   <span>@{employee.name} <small className="helper">{t('offlineFrom').replace('{computer}', employee.retired?.from ?? '')}</small></span>
                 </label>
               ))}
