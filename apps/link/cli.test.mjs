@@ -100,3 +100,18 @@ test('after pairing, each signed-in client without a folder gets its own default
   const one = { projects: { p: { agent: 'codex', directory: '/w' } } };
   assert.deepEqual(defaultConnections(one, found, '/home/u').map((item) => item.agent), ['claude-code']);
 });
+
+test('a client signed in later is connected by itself, unless the person removed its folder', async () => {
+  const { autoConnections } = await import('./cli.mjs');
+  const found = [
+    { agent: 'claude-code', executable: '/home/u/.local/bin/claude', signedIn: true },
+    { agent: 'codex', executable: '/x/codex.js', signedIn: true },
+    { agent: 'gemini', executable: '/x/gemini', signedIn: false },
+  ];
+  assert.deepEqual(autoConnections({ endpoint: 'https://x' }, found, '/home/u').map((item) => item.agent), ['claude-code', 'codex']);
+  // Codex's folder was removed on purpose: Link leaves it alone.
+  assert.deepEqual(autoConnections({ endpoint: 'https://x', autoSkip: ['codex'] }, found, '/home/u').map((item) => item.agent), ['claude-code']);
+  // Already working somewhere: nothing to connect.
+  const both = { projects: { a: { agent: 'codex', directory: '/a' }, b: { agent: 'claude-code', directory: '/b' } } };
+  assert.deepEqual(autoConnections(both, found, '/home/u'), []);
+});

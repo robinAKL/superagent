@@ -292,7 +292,12 @@ async function folder(args) {
   }
   const directory = resolve(given.replace(/^~(?=$|\/)/, homedir()));
   if (action === 'remove') {
-    writeConfig(withoutProject(previous, directory));
+    // Removed on purpose: Link does not connect this client's default workspace again by itself.
+    const gone = Object.values(previous?.projects ?? {}).filter((project) => resolve(project.directory) === directory).map((project) => project.agent);
+    const left = withoutProject(previous, directory);
+    const stillUsed = new Set(Object.values(left.projects).map((project) => project.agent));
+    const autoSkip = [...new Set([...(previous?.autoSkip ?? []), ...gone.filter((agent) => !stillUsed.has(agent))])];
+    writeConfig({ ...left, ...(autoSkip.length ? { autoSkip } : {}) });
     say(`✓ 已移除文件夹：${directory}`);
     return applyService();
   }
@@ -300,7 +305,8 @@ async function folder(args) {
   const client = await chooseClient(args);
   mkdirSync(directory, { recursive: true });
   const { config, projectId } = withProject(previous, { endpoint: previous.endpoint, agent: client.agent, executable: client.executable, directory });
-  writeConfig(config);
+  const autoSkip = (previous.autoSkip ?? []).filter((agent) => agent !== client.agent);
+  writeConfig({ ...config, autoSkip });
   say(`✓ 文件夹已连接：${directory}（${client.agent}，项目 ${projectId}）`);
   return applyService();
 }
@@ -313,6 +319,30 @@ async function folder(args) {
 export function defaultFolder(agent, config = null, home = homedir()) {
   const root = typeof config?.workspaceRoot === 'string' && isAbsolute(config.workspaceRoot) ? config.workspaceRoot : join(home, 'SuperAgent');
   return join(root, 'workspaces', agent);
+}
+
+/**
+ * What Link connects by itself: every signed-in client without a folder gets its default workspace, except a client
+ * whose folder the person removed (config.autoSkip) — Link does not put that one back.
+ */
+export function autoConnections(config, found, home = homedir()) {
+  const skip = new Set(Array.isArray(config?.autoSkip) ? config.autoSkip : []);
+  return defaultConnections(config, found, home).filter((item) => !skip.has(item.agent));
+}
+
+/** Connects the signed-in clients that have no folder yet (see autoConnections). Returns what it connected. */
+async function connectSignedInClients(log = say) {
+  let config = readConfig();
+  if (!config?.endpoint) return [];
+  const connected = autoConnections(config, await discoverUnixAgents());
+  if (!connected.length) return [];
+  for (const item of connected) {
+    mkdirSync(item.directory, { recursive: true });
+    config = withProject(config, { ...item, endpoint: config.endpoint }).config;
+  }
+  writeConfig(config);
+  for (const item of connected) log(`✓ ${AGENT_SPECS.find((spec) => spec.agent === item.agent)?.label ?? item.agent} 已自动连接到默认工作区：${item.directory}`);
+  return connected;
 }
 
 /** The signed-in clients that have no folder yet: each is connected to its default workspace, as the Windows tray does. */
@@ -364,9 +394,15 @@ async function setup(args) {
   say('想看数字员工的屏幕：superagent-link view');
 }
 
+/** How often the running Link looks for a client that was just installed and signed in. */
+const CLIENT_CHECK_MS = 30_000;
+
 async function runLink() {
+  if (!readConfig()?.endpoint) throw new Error('还没有设置。先运行：superagent-link setup');
+  const early = (text) => say(`${new Date().toISOString()} ${text}`);
+  // A client installed and signed in since the last start works in its default workspace right away.
+  await connectSignedInClients(early).catch((error) => early(`没能检查本地客户端：${error.message}`));
   const config = readConfig();
-  if (!config?.endpoint) throw new Error('还没有设置。先运行：superagent-link setup');
   const env = { ...process.env, SUPERAGENT_LINK_DATA_DIR: dataDir(), SUPERAGENT_LINK_VERSION: version() };
   const log = (text) => say(`${new Date().toISOString()} ${text}`);
   let display = null;
@@ -390,18 +426,40 @@ async function runLink() {
     try { writeFileSync(statusFile + '.tmp', JSON.stringify(current) + '\n', { mode: 0o600 }); renameSync(statusFile + '.tmp', statusFile); } catch { /* the tray shows the service state instead */ }
   };
   save();
-  const child = spawn(process.execPath, [join(HERE, 'start.mjs'), configPath()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  const lines = (stream) => createInterface({ input: stream }).on('line', (line) => {
-    const next = applyLine(current, line);
-    if (next !== current) { current = next; save(); }
-    log(explain(line, config) ?? line);
-  });
-  lines(child.stdout);
-  lines(child.stderr);
-  const stop = () => { try { child.kill('SIGTERM'); } catch { /* already gone */ } };
+  let child = null;
+  let stopping = false;
+  let reload = false;
+  const stop = () => { stopping = true; try { child?.kill('SIGTERM'); } catch { /* already gone */ } };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  const code = await new Promise((done) => child.once('close', (status) => done(status ?? 1)));
+  // While Link runs, a client signed in from the tray or a terminal gets its default workspace within half a minute;
+  // Link then starts again with it, so the new employee's computer is ready without anyone choosing a folder.
+  let checking = false;
+  const watch = setInterval(async () => {
+    if (checking || stopping) return;
+    checking = true;
+    try {
+      if ((await connectSignedInClients(log)).length && !stopping) { reload = true; try { child?.kill('SIGTERM'); } catch { /* gone */ } }
+    } catch { /* checked again next time */ } finally { checking = false; }
+  }, CLIENT_CHECK_MS);
+  watch.unref?.();
+  let code = 0;
+  for (;;) {
+    const settings = readConfig() ?? config;
+    child = spawn(process.execPath, [join(HERE, 'start.mjs'), configPath()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const lines = (stream) => createInterface({ input: stream }).on('line', (line) => {
+      const next = applyLine(current, line);
+      if (next !== current) { current = next; save(); }
+      log(explain(line, settings) ?? line);
+    });
+    lines(child.stdout);
+    lines(child.stderr);
+    code = await new Promise((done) => child.once('close', (status) => done(status ?? 1)));
+    if (!reload || stopping) break;
+    reload = false;
+    log('工作文件夹变了：Link 重新启动以使用它。');
+  }
+  clearInterval(watch);
   current = { ...current, state: current.state === 'revoked' ? 'revoked' : 'stopped', busy: 0, at: Date.now() };
   save();
   display?.stop();
