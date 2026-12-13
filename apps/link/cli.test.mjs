@@ -48,3 +48,38 @@ test('doctor names what is missing and the one command that installs it', () => 
   assert.ok(none.some((line) => line.includes('Chrome')));
   assert.equal(none.at(-1), '一次装齐：sudo apt install -y xvfb xauth xdotool wmctrl imagemagick xclip openbox x11vnc');
 });
+
+test('what the tray shows follows Link\'s own lines', async () => {
+  const { applyLine } = await import('./cli.mjs');
+  let status = { state: 'starting', busy: 0, auth: null };
+  status = applyLine(status, 'LINK_STATE:connected', 1);
+  assert.deepEqual(status, { state: 'connected', busy: 0, auth: null, at: 1 });
+  status = applyLine(applyLine(status, 'LINK_TASK:start', 2), 'LINK_TASK:start', 3);
+  assert.equal(status.busy, 2);
+  status = applyLine(applyLine(applyLine(status, 'LINK_TASK:end', 4), 'LINK_TASK:end', 5), 'LINK_TASK:end', 6);
+  assert.equal(status.busy, 0);
+  status = applyLine(status, 'LINK_AUTH:codex', 7);
+  assert.equal(status.auth, 'codex');
+  assert.equal(applyLine(status, 'LINK_STATE:connected', 8).auth, null, 'signed in again once Link connects');
+  assert.equal(applyLine(status, 'LINK_BROWSER_SIGN_IN:opened', 9).signIn, 9);
+  const same = applyLine(status, '{"run":"x"}');
+  assert.equal(same, status, 'other lines change nothing');
+});
+
+test('clients are installed without sudo and listed with what each needs next', async () => {
+  const { clientRows, installCommand, npmCommand, shellPath, withoutProject } = await import('./cli.mjs');
+  assert.equal(installCommand('codex', '/opt/node/bin/npm'), '"/opt/node/bin/npm" install -g --prefix "$HOME/.local" @openai/codex');
+  assert.equal(installCommand('codex', null), null);
+  assert.equal(installCommand('claude-code', null), 'curl -fsSL https://claude.ai/install.sh | bash');
+  assert.equal(npmCommand({}, () => null, '/opt/link/node/bin/node', (path) => path.replace(/\\/g, '/') === '/opt/link/node/bin/npm').replace(/\\/g, '/'), '/opt/link/node/bin/npm');
+  assert.equal(npmCommand({}, () => '/usr/bin/npm'), '/usr/bin/npm');
+  assert.match(shellPath('/opt/link/node/bin/node'), /^export PATH="\$HOME\/\.local\/bin:.*node.bin:\$PATH"$/);
+  const rows = clientRows([{ agent: 'codex', executable: '/x/codex.js', signedIn: true }, { agent: 'qwen', executable: '/x/qwen', signedIn: false }], '/usr/bin/npm');
+  const by = Object.fromEntries(rows.map((row) => [row.agent, row]));
+  assert.deepEqual([by.codex.state, by.qwen.state, by['claude-code'].state], ['ready', 'signed-out', 'missing']);
+  assert.equal(by.qwen.login, 'qwen');
+  assert.equal(by.codex.executable, '/x/codex.js');
+  const config = { endpoint: 'https://s', projects: { a: { directory: '/home/u/a' }, b: { directory: '/home/u/b' } } };
+  assert.deepEqual(Object.keys(withoutProject(config, '/home/u/a/').projects), ['b']);
+  assert.equal(withoutProject(config, '/home/u/a').endpoint, 'https://s');
+});

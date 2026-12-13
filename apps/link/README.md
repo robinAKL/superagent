@@ -54,6 +54,15 @@ lists the local clients (install and sign in to one first: `claude auth login`, 
 the employee works in, and starts Link at boot (`systemctl --user`, with lingering so it runs with nobody logged in).
 Other commands: `status`, `view`, `doctor`, `logs`, `service install|restart|uninstall`, `run`.
 
+**The tray icon.** On a computer with a desktop, the installer also adds a SuperAgent Link icon to the top bar
+(`linux/tray.py`, GTK 3 with Ayatana AppIndicator), started at every desktop login and listed in the applications
+menu. Its menu does what the Windows tray does: connect the computer (the allow page opens in the browser), choose
+local clients and work folders, open the command room, look at the employees' screen (TigerVNC viewer, password
+filled in), open the employees' browser to sign in to websites, re-sign in a client, restart Link, view logs, update,
+switch account and sign out. It changes nothing itself: every action is a `superagent-link` command (`pair`,
+`clients --json`, `folder add|remove`, `browser`, `signout`), and it reads `status.json`, which `superagent-link run`
+keeps current. Link keeps running when the tray is closed.
+
 **The employees' screen is Link's own.** On Linux the desktop tools (`superagent_desktop`) work on a virtual display
 that Link starts (Xvfb with a window manager, readable only with its own X cookie). It exists whether or not anyone
 is looking, so a closed remote desktop, a locked screen or a logged-out console do not stop an employee from seeing

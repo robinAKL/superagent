@@ -100,7 +100,7 @@ export async function startDisplay({
       }
       const port = Number(env.SUPERAGENT_VNC_PORT) || 5900 + number;
       launch('x11vnc', ['-display', display, '-auth', xauthority, '-rfbauth', secret, '-localhost', '-rfbport', String(port), '-forever', '-shared', '-quiet', '-noxdamage']);
-      vnc = { port, passwordFile: plain };
+      vnc = { port, passwordFile: plain, secretFile: secret };
     } catch (error) {
       log(`VNC was not started: ${error.message}`);
     }

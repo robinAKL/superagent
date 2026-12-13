@@ -13,6 +13,10 @@ for file in "$HERE"/*.mjs; do
   cp "$file" "$STAGE/app/"
 done
 cp "$HERE/README.md" "$STAGE/app/"
+# The tray icon for desktops (linux/tray.py and its icons).
+mkdir -p "$STAGE/app/linux/icons"
+cp "$HERE/linux/tray.py" "$STAGE/app/linux/"
+cp "$HERE"/linux/icons/*.svg "$STAGE/app/linux/icons/"
 printf '%s\n' "$VERSION" > "$STAGE/app/VERSION"
 tar -C "$STAGE" -czf "$OUT/SuperAgentLink-linux.tar.gz" app
 cp "$HERE/linux/install.sh" "$OUT/install.sh"
