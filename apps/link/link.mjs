@@ -669,14 +669,14 @@ export class WorkerLink {
    * The client kept running for this job's conversation, started when there is none. A client running for another
    * conversation, or under settings that no longer hold, is let go first. Null when this client has no such mode.
    */
-  async #liveFor(job, project, { policy, mode }, session, visible) {
+  async #liveFor(job, project, { policy, mode, model = null }, session, visible) {
     const key = WorkerLink.#chatKey(job);
     // Claude Code (asks through Link's permission tool) and Codex under the employee's own authorisation.
     const claude = project.agent === 'claude-code' && Boolean(policy);
     const codex = project.agent === 'codex' && project.approvals !== 'room' && Boolean(mode);
     if (!this.#launchLive || !key || !(claude || codex) || this.#noLive.has(project.agent)) { this.#closeLive(job.projectId); return null; }
     let live = this.#lives.get(job.projectId);
-    if (live && (live.key !== key || live.mode !== (mode ?? null) || !live.process.alive || live.visible !== visible || live.directory !== project.directory || live.executable !== project.executable)) {
+    if (live && (live.key !== key || live.mode !== (mode ?? null) || live.model !== model || !live.process.alive || live.visible !== visible || live.directory !== project.directory || live.executable !== project.executable)) {
       this.#closeLive(job.projectId);
       live = null;
     }
@@ -690,7 +690,7 @@ export class WorkerLink {
       const roomDocs = globalThis.process.env.SUPERAGENT_ROOM_DOCS_DISABLED === '1' ? null : await this.#roomDocsBridge(current).catch(() => null);
       let started = null;
       try {
-        started = this.#launchLive(project, session, approver, { visible, ...(mode ? { mode } : {}), ...(roomDocs ? { roomDocs: { url: roomDocs.url, secret: roomDocs.secret } } : {}) });
+        started = this.#launchLive(project, session, approver, { visible, ...(mode ? { mode } : {}), ...(model ? { model } : {}), ...(roomDocs ? { roomDocs: { url: roomDocs.url, secret: roomDocs.secret } } : {}) });
       } catch { /* started the usual way below */ }
       if (!started) {
         approvals.abort();
@@ -698,7 +698,7 @@ export class WorkerLink {
         roomDocs?.close();
         return null;
       }
-      live = { key, mode: mode ?? null, holder, policy: kept, approvals, approver, roomDocs, process: started, visible, directory: project.directory, executable: project.executable, idle: null };
+      live = { key, mode: mode ?? null, model, holder, policy: kept, approvals, approver, roomDocs, process: started, visible, directory: project.directory, executable: project.executable, idle: null };
       this.#lives.set(job.projectId, live);
     }
     clearTimeout(live.idle);
@@ -974,8 +974,11 @@ export class WorkerLink {
         // Codex set to ask the room for approvals keeps doing that instead.
         let mode;
         let policy = null;
-        if (project.agent === 'claude-code') policy = await this.#policy(job);
-        else if (!(project.agent === 'codex' && project.approvals === 'room')) mode = (await this.#policy(job)).mode;
+        const read = await this.#policy(job);
+        // The model chosen for this employee in the console; none: the client's own default.
+        const model = read.model ?? null;
+        if (project.agent === 'claude-code') policy = read;
+        else if (!(project.agent === 'codex' && project.approvals === 'room')) mode = read.mode;
         const session = this.#sessionOf(job, project);
         resumed = Boolean(session);
         // A locked or disconnected screen is said up front: the room hears why, the client does not try the screen.
@@ -988,7 +991,7 @@ export class WorkerLink {
         // Claude Code and Codex get the room's shared documents as a tool (agent.mjs adds it to their MCP servers).
         const appServer = project.agent === 'codex' && project.approvals === 'room';
         // Claude Code and Codex stay running for the conversation: this message goes to the client already there.
-        live = await this.#liveFor(job, project, { policy, mode }, session, visible);
+        live = await this.#liveFor(job, project, { policy, mode, model }, session, visible);
         if (!live && !appServer && (project.agent === 'claude-code' || project.agent === 'codex') && globalThis.process.env.SUPERAGENT_ROOM_DOCS_DISABLED !== '1') {
           roomDocs = await this.#roomDocsBridge(job).catch(() => null);
         }
@@ -1000,8 +1003,8 @@ export class WorkerLink {
         const process = live ? live.process.send(prompt, notify)
           : appServer
             ? this.#launchWithApprovals(project, prompt, session, notify, (request, signal) => this.#approve(job, request, signal))
-            : mode ? this.#launch(project, prompt, session, notify, null, { mode, visible, ...room })
-              : this.#launch(project, prompt, session, notify, approver, { visible, ...room });
+            : mode ? this.#launch(project, prompt, session, notify, null, { mode, visible, ...(model ? { model } : {}), ...room })
+              : this.#launch(project, prompt, session, notify, approver, { visible, ...(model ? { model } : {}), ...room });
         slot.process = process;
         if (job.status === 'cancelled') process.cancel(); // stopped while it was starting
         this.#onTask(true);

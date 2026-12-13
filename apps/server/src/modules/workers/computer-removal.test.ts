@@ -166,3 +166,23 @@ it('an employee switches to another client on its computer; a retired one rememb
   expect(roomState.current.roster({ ...DEV }).find((item) => item.id === ops)?.retired).toMatchObject({ from: 'ubuntu', client: 'codex' });
   await a.close();
 });
+
+it('the console sets and clears the model an employee runs, and Link reads it with the policy', async () => {
+  const a = await app();
+  const { worker } = await registerWorker(workersState.registry, {
+    tenantId: TENANT, name: 'ubuntu2', kind: 'link', createdBy: 'user-dev',
+    capabilities: { projects: [{ id: 'p-codex', name: 'codex', agent: 'codex', directory: '/home/u/SuperAgent/workspaces/codex' }] },
+  }, workersState.now());
+  const created = await a.inject({ method: 'POST', url: `/api/v1/workers/${worker.id}/employees`, payload: { name: '模型员工', duty: '测试', projectId: 'p-codex' } });
+  const id = created.json().employee.employeeId as string;
+  const set = (model: unknown) => a.inject({ method: 'POST', url: `/api/v1/workers/${worker.id}/permissions`, payload: { employeeId: id, model } });
+  expect((await set('gpt 6; rm')).statusCode).toBe(400);
+  expect((await set('gpt-6.3')).statusCode).toBe(200);
+  expect((await workersState.registry.get(TENANT, worker.id))?.capabilities.permissions?.[id]).toMatchObject({ mode: 'full', model: 'gpt-6.3' });
+  // Changing the mode keeps the model.
+  await a.inject({ method: 'POST', url: `/api/v1/workers/${worker.id}/permissions`, payload: { employeeId: id, mode: 'standard' } });
+  expect((await workersState.registry.get(TENANT, worker.id))?.capabilities.permissions?.[id]).toMatchObject({ mode: 'standard', model: 'gpt-6.3' });
+  expect((await set(null)).statusCode).toBe(200);
+  expect((await workersState.registry.get(TENANT, worker.id))?.capabilities.permissions?.[id]?.model).toBeUndefined();
+  await a.close();
+});
