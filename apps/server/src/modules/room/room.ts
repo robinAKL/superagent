@@ -26,6 +26,8 @@ export interface EmployeeRef {
   /** The person responsible for this digital employee. Tasks given to it are theirs to see and report on. */
   ownerUserId: string;
   status: 'active' | 'paused' | 'offline' | 'unconnected';
+  /** Its computer was removed: it takes no new work; takenOverBy is the employee that carries on (see knowledge). */
+  retired?: { at: string; from: string; takenOverBy?: string; takenOverAt?: string };
   duty?: string;
   promptVersion?: number;
   modelTier?: string;
@@ -1104,6 +1106,31 @@ export class CommandRoom {
   }
 
 
+  /**
+   * A new employee takes over a retired one: it joins the retired one's groups in its place (the one-to-one chats stay
+   * the old one's history), and the old one's unfinished tasks become the new one's, for its owner, to be sent to
+   * the new employee's computer. Finished history stays with the old employee. Returns what moved.
+   */
+  takeOver(from: string, to: string, ownerUserId: string): { groups: number; tasks: number } {
+    let groups = 0, tasks = 0;
+    for (const room of this.rooms.values()) {
+      if (room.direct || !room.employeeIds?.includes(from)) continue;
+      room.employeeIds = [...new Set(room.employeeIds.map((id) => (id === from ? to : id)))];
+      groups++;
+    }
+    for (const task of this.tasks) {
+      if (task.employeeId !== from || !OPEN.has(task.status)) continue;
+      // One that was running on the removed computer never finished there: it starts again on the new one.
+      if (task.status === 'running') { task.status = 'waiting'; task.waitingReason = WAITING_CONNECTION; }
+      task.employeeId = to;
+      task.assigneeUserId = ownerUserId;
+      // The old computer's folder is gone: the new employee's own binding decides where it runs.
+      task.projectId = null;
+      tasks++;
+    }
+    return { groups, tasks };
+  }
+
   hasOpenWork(employeeId: string): boolean {
     return this.tasks.some(task => task.employeeId === employeeId && OPEN.has(task.status));
   }
@@ -1443,7 +1470,8 @@ export class CommandRoom {
       const employee = doable[index]!.employee;
       const before = tasks.find((other) => other.id === task.after);
       const away = before ? `（等 @${doable[tasks.indexOf(before)]!.employee.name} 的 ${taskCode(before)} 完成后自动开始）`
-        : employee.status === 'paused' ? '（已暂停，等待连接）' : employee.status === 'offline' || employee.status === 'unconnected' ? '（不在线，等待连接）' : '';
+        : employee.retired ? '（已下线：它的电脑已移除，等新员工接手）'
+          : employee.status === 'paused' ? '（已暂停，等待连接）' : employee.status === 'offline' || employee.status === 'unconnected' ? '（不在线，等待连接）' : '';
       return `- @${employee.name}：${task.title}${away}`;
     });
     const reply = say(
@@ -2978,7 +3006,7 @@ export class CommandRoom {
   private employeeState(employee: EmployeeRef, viewer: Viewer): string {
     const now = this.now();
     const online = ACTIVE(employee) || (employee.status !== 'paused' && roomHooks.linkMayBeOnline(employee.id));
-    const where = employee.status === 'paused' ? '已暂停'
+    const where = employee.retired ? '已下线（电脑已移除）' : employee.status === 'paused' ? '已暂停'
       : online ? '在线'
         : employee.status === 'unconnected' ? '还没有连接电脑' : '的电脑现在不在线';
     const open = this.tasks.filter((task) => task.employeeId === employee.id && OPEN.has(task.status) && !isTurn(task) && this.canSeeTask(task, viewer));

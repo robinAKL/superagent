@@ -655,8 +655,10 @@ export class KnowledgeService {
     }
     let restored = 0;
     for (const [recId, e] of Object.entries(org.employees)) {
-      if (sink.present('employee', e.employeeId)) continue;
+      // Retirement can change on another process: always carried over.
+      if (sink.present('employee', e.employeeId)) { sink.setRetired?.(e.employeeId, e.retired ?? null); continue; }
       sink.ensureEmployee({ recId, name: e.name, duty: e.duty, prompt: e.prompt, owner: e.owner ?? org.confirmedBy, manual: false });
+      sink.setRetired?.(e.employeeId, e.retired ?? null);
       restored++;
     }
     for (const [recId, t] of Object.entries(org.tools)) {
@@ -777,16 +779,59 @@ export class KnowledgeService {
     const name = bounded(input.name, 40, '员工名称').replace(/\s+/g, ' ').trim();
     const description = bounded(input.duty, 2000, '职责').trim();
     if (/[@\x00-\x1f]/.test(name)) throw new KnowledgeError('invalid_input', '员工名称不能包含 @ 或控制字符。');
+    const takeOver = Array.isArray(input.takeOver) ? [...new Set(input.takeOver.filter((value): value is string => typeof value === 'string' && value.length > 0 && value.length <= 128))].slice(0, 20) : [];
+    const manager = ctx.roles.includes('owner') || ctx.roles.includes('admin');
     return this.deps.repo.transact(ctx, s => {
-      const employees = Object.values(s.organization?.employees ?? {});
-      if (employees.filter(e => e.owner === ctx.userId).length >= MAX_OWN_EMPLOYEES) throw new KnowledgeError('too_many_employees', `每人最多 ${MAX_OWN_EMPLOYEES} 名数字员工。`, 409);
-      if (employees.some(e => e.name.trim().toLowerCase() === name.toLowerCase())) throw new KnowledgeError('name_taken', '公司里已经有同名的数字员工，换一个名字。', 409);
+      const entries = Object.entries(s.organization?.employees ?? {});
+      // Employees taken over here: retired, not yet taken over, and this member's (or any, for a manager).
+      const taken = takeOver.map((employeeId) => {
+        const found = entries.find(([, e]) => e.employeeId === employeeId);
+        if (!found || !found[1].retired || found[1].retired.takenOverBy) throw new KnowledgeError('not_retired', '只能接手已下线、还没有被接手的数字员工。', 409);
+        if (!manager && found[1].owner !== ctx.userId) throw new KnowledgeError('forbidden', '只能接手你负责的数字员工。', 403);
+        return found;
+      });
+      const employees = entries.map(([, e]) => e);
+      // Retired employees no longer count against the member's limit.
+      if (employees.filter(e => e.owner === ctx.userId && !e.retired).length >= MAX_OWN_EMPLOYEES) throw new KnowledgeError('too_many_employees', `每人最多 ${MAX_OWN_EMPLOYEES} 名数字员工。`, 409);
+      // The new employee may keep the name of one it takes over: that one is renamed "…（已交接）".
+      const sameName = (e: { name: string }) => e.name.trim().toLowerCase() === name.toLowerCase();
+      const handedOver = taken.filter(([, e]) => sameName(e));
+      if (employees.some(e => sameName(e) && !handedOver.some(([, h]) => h === e))) throw new KnowledgeError('name_taken', '公司里已经有同名的数字员工，换一个名字。', 409);
+      for (const [recId, e] of handedOver) {
+        e.name = `${e.name.slice(0, 34)}（已交接）`;
+        const role = s.recommendations.find(r => r.id === recId);
+        if (role) role.name = e.name;
+        this.deps.organization!.rename?.(e.employeeId, e.name);
+      }
       const role = { id: id(), key: `link-${id()}`, kind: 'employee' as const, origin: 'manual' as const, name, description, evidence: [], humanLocked: true, deleted: false };
       s.recommendations.push(role);
       const published = this.publishRoles(s, ctx, [role.id]).published[0]!;
       s.organization!.employees[role.id]!.owner = ctx.userId;
       this.deps.organization!.setOwner?.(published.employeeId, ctx.userId);
-      return { employeeId: published.employeeId, name, duty: description };
+      const at = new Date().toISOString();
+      for (const [, e] of taken) {
+        e.retired = { ...e.retired!, takenOverBy: published.employeeId, takenOverAt: at };
+        this.deps.organization!.setRetired?.(e.employeeId, e.retired);
+      }
+      return { employeeId: published.employeeId, name, duty: description, takenOver: taken.map(([, e]) => e.employeeId) };
+    });
+  }
+  /**
+   * The computer these employees worked on was removed: they are marked retired (no more work, history kept). An
+   * employee already retired keeps the first record. Returns the ids newly marked.
+   */
+  async retireEmployees(ctx: UserContext, employeeIds: string[], from: string) {
+    if (!this.deps.organization || !employeeIds.length) return [];
+    return this.deps.repo.transact(ctx, s => {
+      const at = new Date().toISOString();
+      const marked: string[] = [];
+      for (const e of Object.values(s.organization?.employees ?? {})) {
+        if (!employeeIds.includes(e.employeeId) || e.retired) continue;
+        e.retired = { at, from: from.slice(0, 200) };
+        this.deps.organization!.setRetired?.(e.employeeId, e.retired);
+        marked.push(e.employeeId);
+      }
+      return marked;
     });
   }
   /**

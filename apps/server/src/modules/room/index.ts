@@ -19,6 +19,7 @@ import {
   bindSecretStore, cleanLabel, cleanNote, cleanUsername, cleanValue, countOpenRequests, employeeView, isKind, MAX_OPEN_REQUESTS, newSecret,
   personView, revoke, seal, secretStatus, secretStore, unseal, type RoomSecret, type SecretKind,
 } from './secrets.js';
+import { takeOverHooks } from '../workers/own-employee.js';
 import {
   CommandRoom, DEFAULT_ROOM_ID, roomHooks, stateText, taskCode, taskForViewer,
   type EmployeeRef, type EmployeeSource, type KnowledgeNote, type RoomInfo, type RoomSnapshot, type Viewer,
@@ -62,6 +63,7 @@ export function registryEmployees(): EmployeeRef[] {
       : employee.status === 'online' || employee.status === 'busy' || linkOnline(employee.id, workersState.now())
         ? 'active'
         : employee.status === 'unconnected' ? 'unconnected' : 'offline',
+    ...(employee.retired ? { retired: { ...employee.retired } } : {}),
     promptVersion: registry.currentPrompt(employee.id).version,
     modelTier: employee.modelTier,
   }));
@@ -336,6 +338,8 @@ export function messageCursor(value: string | undefined): number | null {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
+
+takeOverHooks.set('credentials', async (tenantId, from, to) => ({ credentials: await secretStore().moveEmployee(tenantId, from, to) }));
 
 export async function flushRoom(): Promise<void> {
   if (roomStore) await saveRoomRows(roomStore, roomState.current.snapshot(), currentTenant(), writtenFor(currentTenant()));
@@ -700,7 +704,8 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
         roomScheduling.list ? routingDeadline(roomScheduling.list(tenantId, roomId).catch(() => [])).then((value) => value ?? []) : [],
       ]);
       const ask = (body: string) => roomBrain!.understand({
-        tenantId, body, room: roomContext(roomId), roster, sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
+        // Employees whose computer was removed take no new work.
+        tenantId, body, room: roomContext(roomId), roster: roster.filter((employee) => !employee.retired), sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
         named, schedules, routingOnly, divide,
       });
       let decision = await routingDeadline(ask(text));
@@ -899,6 +904,7 @@ export const roomModule: FastifyPluginAsync = async (app) => {
         duty: employee.duty ?? '',
         status: employee.status,
         ownerUserId: employee.ownerUserId,
+        ...(employee.retired ? { retired: employee.retired } : {}),
       })),
     };
   });
@@ -1169,6 +1175,7 @@ export function roomView(info: RoomInfo, viewer: Viewer) {
     allEmployees: info.employeeIds === null,
     employees: room.roomEmployees(info.id).map((employee) => ({
       id: employee.id, name: employee.name, status: employee.status, ownerUserId: employee.ownerUserId,
+      ...(employee.retired ? { retired: employee.retired } : {}),
     })),
     memberUserIds: room.roomMembers(info.id),
     createdByUserId: info.createdByUserId,

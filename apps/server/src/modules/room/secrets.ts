@@ -115,6 +115,8 @@ export interface RoomSecretStore {
   /** Newest first, at most 200. */
   listEmployee(tenantId: string, employeeId: string): Promise<RoomSecret[]>;
   update(secret: RoomSecret): Promise<void>;
+  /** A new employee took over a retired one: the credentials given to the old one are the new one's. Returns how many. */
+  moveEmployee(tenantId: string, from: string, to: string): Promise<number>;
 }
 
 export class MemoryRoomSecretStore implements RoomSecretStore {
@@ -131,6 +133,11 @@ export class MemoryRoomSecretStore implements RoomSecretStore {
   async listRoom(tenantId: string, roomId: string) { return this.list((row) => row.tenantId === tenantId && row.roomId === roomId); }
   async listEmployee(tenantId: string, employeeId: string) { return this.list((row) => row.tenantId === tenantId && row.employeeId === employeeId); }
   async update(secret: RoomSecret) { this.rows.set(this.key(secret.tenantId, secret.id), structuredClone(secret)); }
+  async moveEmployee(tenantId: string, from: string, to: string) {
+    let moved = 0;
+    for (const row of this.rows.values()) if (row.tenantId === tenantId && row.employeeId === from) { row.employeeId = to; moved++; }
+    return moved;
+  }
 }
 
 interface SecretRow {
@@ -172,6 +179,10 @@ export class PgRoomSecretStore implements RoomSecretStore {
   async listEmployee(tenantId: string, employeeId: string) {
     const { rows } = await this.db.query<SecretRow>(`SELECT ${COLUMNS} FROM room_secrets WHERE tenant_id = $1 AND employee_id = $2 ORDER BY created_at DESC, id LIMIT 200`, [tenantId, employeeId]);
     return rows.map(fromRow);
+  }
+  async moveEmployee(tenantId: string, from: string, to: string) {
+    const result = await this.db.query('UPDATE room_secrets SET employee_id = $3 WHERE tenant_id = $1 AND employee_id = $2 RETURNING id', [tenantId, from, to]);
+    return result.rows.length;
   }
   async update(s: RoomSecret) {
     await this.db.query(

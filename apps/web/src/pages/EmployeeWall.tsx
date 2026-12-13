@@ -7,7 +7,11 @@ import { agentLabel, getEmployeeLink, useLinkDevices } from './link-devices';
  * The digital employee card wall (prototype v12): one card per employee in the registry with status, duty, owner,
  * the tools it can use and how it is connected. Suggested employees (duties, prompts, team size) are reviewed in the draft.
  */
-export interface WallEmployee { id: string; name: string; duty: string; status: string; owner?: string; source?: string }
+export interface WallEmployee {
+  id: string; name: string; duty: string; status: string; owner?: string; source?: string;
+  /** Its computer was removed: it takes no new work; takenOverBy is the new employee that carries on. */
+  retired?: { at: string; from: string; takenOverBy?: string };
+}
 
 const TEXT = {
   en: {
@@ -20,13 +24,14 @@ const TEXT = {
     localLink: 'Local agent', manageLink: 'Manage Link', bindLink: 'Bind a computer', unbound: 'Not bound', ambiguous: 'Multiple bindings',
     restricted: 'Blocked by device permissions', offline: 'Device offline', waitingAuth: 'Sign in on the device',
     missingProject: 'Project not found on the device', busy: 'Running a task', ready: 'Ready for tasks',
-    status_offline: 'Offline',
+    status_offline: 'Offline', status_retired: 'Offline for good', retiredFrom: '{computer} was removed', takenOverBy: 'Taken over by {name}',
     employee: 'Employee', state: 'Status', bindComputer: 'Bind a computer', toolsPage: 'Employee tools', workflowsPage: 'Workflows',
     all: 'All', filterAria: 'Filter by status', noneMatch: 'No employee has this status.',
   },
   zh: {
     addEmployee: '新增数字员工', suggestRoles: '根据企业知识推荐员工', reviewDraft: '查看推荐的员工',
     owner: '负责人', tools: '可用工具', toolsValue: '{n} 个工具', connection: '连接', manage: '管理', manageTools: '工具',
+    status_retired: '已下线', retiredFrom: '所在电脑「{computer}」已移除', takenOverBy: '已由 {name} 接手',
     status_online: '在线', status_busy: '忙碌', status_unconnected: '未连接', status_waiting_auth: '等待授权', status_paused: '已暂停', status_fault: '故障',
     conn_online: '受管 worker 已连接', conn_busy: '受管 worker 已连接', conn_unconnected: '还没有连接 worker', conn_waiting_auth: 'worker 等待授权',
     conn_paused: 'worker 已暂停', conn_fault: 'worker 报告故障', ownerUnknown: '未设置', fromAnalysis: '来自知识分析', manual: '手动添加',
@@ -61,7 +66,8 @@ export function EmployeeWall({ employees, hasDraft, onManage }: { employees: Wal
   // Each employee's state as the wall shows it: its own status, refined by its bound computer.
   const rows = employees.map(employee => {
     const link = devices && !unavailable ? getEmployeeLink(devices, employee.id) : null;
-    const status = employee.status === 'paused' || employee.status === 'fault' ? employee.status
+    const status = employee.retired ? 'retired'
+      : employee.status === 'paused' || employee.status === 'fault' ? employee.status
       : link?.status === 'ready' ? 'online'
       : link?.status === 'busy' ? 'busy'
       : link?.status === 'offline' ? 'offline'
@@ -112,7 +118,7 @@ export function EmployeeWall({ employees, hasDraft, onManage }: { employees: Wal
             return <tr key={employee.id} className="emp-card" data-employee={employee.id}>
               <td>
                 <span className="emp-who">
-                  <span className={`avatar${status === 'paused' || status === 'unconnected' || status === 'offline' ? ' is-dim' : ''}`} aria-hidden="true">{initial(employee.name)}</span>
+                  <span className={`avatar${status === 'paused' || status === 'unconnected' || status === 'offline' || status === 'retired' ? ' is-dim' : ''}`} aria-hidden="true">{initial(employee.name)}</span>
                   <span className="emp-who-text">
                     <span className="name">{employee.name}</span>
                     <span className="clip" title={employee.duty}>{employee.duty}</span>
@@ -121,7 +127,10 @@ export function EmployeeWall({ employees, hasDraft, onManage }: { employees: Wal
               </td>
               <td><span className={`state ${tone(status)}`}>{label(`status_${status}`, status)}</span></td>
               <td>
-                {devices === null && !unavailable ? <span className="clip">…</span>
+                {employee.retired ? <span className="clip" data-employee-retired={employee.id}>{employee.retired.takenOverBy
+                  ? t('takenOverBy').replace('{name}', '@' + (employees.find(item => item.id === employee.retired!.takenOverBy)?.name ?? '…'))
+                  : t('retiredFrom').replace('{computer}', employee.retired.from)}</span>
+                  : devices === null && !unavailable ? <span className="clip">…</span>
                   : link && link.status !== 'unbound'
                     ? <><span>{link.device?.name ?? t(link.status)}</span><span className="clip">{t(link.status)}{link.project ? `，${agentLabel(link.project.agent)}` : ''}</span></>
                     : <span className="status">{t('unbound')}</span>}

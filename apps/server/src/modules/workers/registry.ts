@@ -82,6 +82,8 @@ export function cleanPolicy(value: unknown): PermissionPolicy | null {
 }
 
 export interface WorkerCapabilities {
+  /** Removed from the console (see WorkerRegistry.remove): no longer listed. */
+  removed?: boolean;
   roomAssignments?: RoomAssignment[];
   /** Per bound employee: the authorisation mode and remembered tool rules for its agent on this computer. */
   permissions?: Record<string, PermissionPolicy>;
@@ -191,6 +193,11 @@ export interface WorkerRegistry {
   list(tenantId: string): Promise<WorkerRecord[]>;
   heartbeat(id: string, at: number, input: HeartbeatInput): Promise<boolean>;
   revoke(tenantId: string, id: string, at: number): Promise<boolean>;
+  /**
+   * Takes a computer out of the list for good: revoked (its token stops working) and marked removed. Its record stays,
+   * so the runs it reported and the employees that worked on it keep their history. False when there is no such one.
+   */
+  remove(tenantId: string, id: string, at: number): Promise<boolean>;
   patchCapabilities(tenantId: string, id: string, capabilities: WorkerCapabilities): Promise<WorkerRecord | null>;
   /** Adds or removes one room binding atomically against the tenant's other bindings (no lost update, no double binding). */
   bindRoom(tenantId: string, id: string, change: RoomBindingChange): Promise<RoomBindingOutcome>;
@@ -444,6 +451,14 @@ export class MemoryWorkerRegistry implements WorkerRegistry {
     const row = this.rows.get(id);
     if (!row || row.tenantId !== tenantId || row.revokedAt !== null) return false;
     row.revokedAt = at;
+    return true;
+  }
+
+  async remove(tenantId: string, id: string, at: number): Promise<boolean> {
+    const row = this.rows.get(id);
+    if (!row || row.tenantId !== tenantId) return false;
+    row.revokedAt ??= at;
+    row.capabilities = { ...row.capabilities, removed: true };
     return true;
   }
 

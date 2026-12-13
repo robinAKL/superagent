@@ -54,6 +54,10 @@ export class PgAccountStore implements AccountStore {
     const { rows } = await this.db.query<Row>("SELECT * FROM account_connections WHERE mail_trigger AND status = 'connected'", []);
     return rows.map(fromRow);
   }
+  async moveOwner(tenantId: string, from: Owner, to: Owner) {
+    const result = await this.db.query('UPDATE account_connections SET owner_kind = $4, owner_id = $5 WHERE tenant_id = $1::uuid AND owner_kind = $2 AND owner_id = $3 RETURNING id', [tenantId, from.kind, from.id, to.kind, to.id]);
+    return result.rows.length;
+  }
   async remove(tenantId: string, id: string) {
     await this.db.query('DELETE FROM account_connections WHERE tenant_id = $1::uuid AND id = $2::uuid', [tenantId, id]);
   }

@@ -68,6 +68,8 @@ export interface AccountStore {
   /** Insert, or replace the row with the same owner, provider and address (keeping its id and settings). */
   save(connection: AccountConnection): Promise<AccountConnection>;
   remove(tenantId: string, id: string): Promise<void>;
+  /** A new employee took over a retired one: the mailboxes connected for the old one are the new one's. */
+  moveOwner(tenantId: string, from: Owner, to: Owner): Promise<number>;
   /** Every connected account with mail automation on, across tenants: what the mail poller reads. */
   mailEnabled(): Promise<AccountConnection[]>;
   putAttempt(attempt: OAuthAttempt): Promise<void>;
@@ -87,6 +89,13 @@ export class MemoryAccountStore implements AccountStore {
   async get(tenantId: string, id: string) {
     const row = this.rows.get(id);
     return row && row.tenantId === tenantId ? { ...row } : null;
+  }
+  async moveOwner(tenantId: string, from: Owner, to: Owner) {
+    let moved = 0;
+    for (const row of this.rows.values()) {
+      if (row.tenantId === tenantId && row.owner.kind === from.kind && row.owner.id === from.id) { row.owner = { ...to }; moved++; }
+    }
+    return moved;
   }
   async save(connection: AccountConnection) {
     const existing = [...this.rows.values()].find((row) => sameRow(row, connection));
@@ -149,6 +158,9 @@ export class AccountService {
   get configured() { return this.deps.provider !== null; }
 
   list(tenantId: string, owner: Owner) { return this.deps.store.list(tenantId, owner); }
+
+  /** The mailboxes of a retired employee go to the employee that took it over. */
+  moveEmployee(tenantId: string, from: string, to: string) { return this.deps.store.moveOwner(tenantId, { kind: 'employee', id: from }, { kind: 'employee', id: to }); }
 
   find(tenantId: string, id: string) { return this.deps.store.get(tenantId, id); }
 

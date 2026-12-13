@@ -125,3 +125,41 @@ export function getEmployeeLink(devices: LinkDevice[], employeeId: string) {
     : device.status === 'live' ? 'busy' : 'ready';
   return { status, device, project } as const;
 }
+
+const REMOVE_TEXT = {
+  en: {
+    ask: 'Remove “{name}”?\n\nIt is disconnected and leaves this list.',
+    employees: '\n\nThe digital employees working on it ({names}) go offline: their chats and tasks are kept, and they take no new work. When you create a new employee you can choose to have it take them over.',
+    none: '\n\nNo digital employee works on it.',
+  },
+  zh: {
+    ask: '移除「{name}」？\n\n这台电脑会断开，并从列表里消失。',
+    employees: '\n\n在它上面工作的数字员工（{names}）会标记为「已下线」：聊天和任务记录都保留，只是不再接新活。以后新建数字员工时，可以选择让新员工接手它们。',
+    none: '\n\n这台电脑上没有数字员工。',
+  },
+} as const;
+
+/** The question asked before a computer is removed: what happens to it and to the employees on it. */
+export function removeQuestion(device: Pick<LinkDevice, 'name' | 'capabilities'>, names: ReadonlyMap<string, string>, lang: 'en' | 'zh'): string {
+  const text = REMOVE_TEXT[lang];
+  const bound = [...new Set((device.capabilities.roomAssignments ?? []).map(binding => binding.employeeId))];
+  const list = bound.map(id => '@' + (names.get(id) ?? id)).join(lang === 'zh' ? '、' : ', ');
+  return text.ask.replace('{name}', device.name) + (bound.length ? text.employees.replace('{names}', list) : text.none);
+}
+
+/** Asks, then removes the computer. True once it is removed; false when the person said no or it failed. */
+export async function removeComputer(device: Pick<LinkDevice, 'id' | 'name' | 'capabilities'>, names: ReadonlyMap<string, string>, lang: 'en' | 'zh'): Promise<boolean | null> {
+  if (!window.confirm(removeQuestion(device, names, lang))) return null;
+  const res = await api(`/api/v1/workers/${encodeURIComponent(device.id)}/remove`, { method: 'POST', body: '{}' }).catch(() => null);
+  return !!res && res.status === 200;
+}
+
+/** "2 minutes ago" / "13 Dec 10:20": when Link on the computer was last heard from. */
+export function lastSeenText(at: number | null | undefined, lang: 'en' | 'zh', now = Date.now()): string | null {
+  if (!at) return null;
+  const minutes = Math.max(0, Math.round((now - at) / 60_000));
+  if (minutes < 1) return lang === 'zh' ? '刚刚' : 'just now';
+  if (minutes < 60) return lang === 'zh' ? `${minutes} 分钟前` : `${minutes} min ago`;
+  if (minutes < 24 * 60) return lang === 'zh' ? `${Math.round(minutes / 60)} 小时前` : `${Math.round(minutes / 60)} h ago`;
+  return new Date(at).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}

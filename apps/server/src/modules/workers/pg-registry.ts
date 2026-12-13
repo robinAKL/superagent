@@ -53,6 +53,16 @@ WHERE id = $2::uuid
 RETURNING id;
 `.trim();
 
+/** Removing a computer revokes it (if it was not already) and marks it removed; the row stays for its history. */
+export const REMOVE_WORKER_SQL = `
+UPDATE workers
+SET revoked_at = COALESCE(revoked_at, to_timestamp($3::double precision / 1000)),
+    capabilities = COALESCE(capabilities, '{}'::jsonb) || '{"removed": true}'::jsonb
+WHERE id = $2::uuid
+  AND tenant_id = $1::uuid
+RETURNING id;
+`.trim();
+
 export const PATCH_CAPABILITIES_SQL = `
 UPDATE workers
 SET capabilities = capabilities || $3::jsonb
@@ -191,6 +201,11 @@ export class PgWorkerRegistry implements WorkerRegistry {
 
   async revoke(tenantId: string, id: string, at: number): Promise<boolean> {
     const { rows } = await this.db.query<{ id: string }>(REVOKE_WORKER_SQL, [tenantId, id, at]);
+    return rows.length === 1;
+  }
+
+  async remove(tenantId: string, id: string, at: number): Promise<boolean> {
+    const { rows } = await this.db.query<{ id: string }>(REMOVE_WORKER_SQL, [tenantId, id, at]);
     return rows.length === 1;
   }
 
