@@ -9,20 +9,21 @@ const TEXT = {
     saved: 'Saved. Its next message runs on {model}.', cleared: 'Back to {client}’s default model.',
     invalid: 'Use the model name the client knows, e.g. {example}.', failed: 'Could not save the model. Try again.',
     hint: 'Any model name {client} accepts; it applies from the next message.',
+    listed: 'The models {client} offers your account on this computer; it applies from the next message.',
+    unlisted: 'Upgrade Link on this computer to choose from the models your account can use.',
+    defaultOption: 'Client default', defaultMarked: '{label} (default)', gone: '{model} (no longer offered)',
   },
   zh: {
     label: '模型', placeholder: '客户端默认', save: '保存', saving: '正在保存…', clear: '用默认',
     saved: '已保存。下一条消息起用 {model}。', cleared: '已改回 {client} 的默认模型。',
     invalid: '请填客户端认得的模型名，比如 {example}。', failed: '没能保存模型，请重试。',
     hint: '填 {client} 支持的任意模型名，从下一条消息开始生效。',
+    listed: '这里是 {client} 在这台电脑上给你的账号提供的模型，从下一条消息开始生效。',
+    unlisted: '把这台电脑上的 Link 升级到最新版，这里就能从你账号可用的模型里选。',
+    defaultOption: '客户端默认', defaultMarked: '{label}（默认）', gone: '{model}（已不可用）',
   },
 } satisfies Dict<string>;
 
-/** Suggestions only: the field takes any name the client accepts. */
-const SUGGESTED: Record<string, string[]> = {
-  'claude-code': ['opus', 'sonnet', 'haiku', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'],
-  codex: ['gpt-6', 'gpt-6.3', 'gpt-6-codex'],
-};
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,79}$/;
 
 /** The model a digital employee's client runs on this computer; empty: the client's own default. */
@@ -35,7 +36,9 @@ export function ModelChoice({ device, employeeId, onChanged }: { device: LinkDev
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
   useEffect(() => setValue(stored), [stored]);
-  const suggestions = SUGGESTED[agent] ?? [];
+  // Only what the client itself says this account can run: a guessed name fails the task.
+  const offered = device.capabilities.models?.[agent] ?? [];
+  const suggestions = offered.map((model) => model.id);
   const client = agentLabel(agent);
 
   async function save(model: string) {
@@ -54,6 +57,23 @@ export function ModelChoice({ device, employeeId, onChanged }: { device: LinkDev
 
   const trimmed = value.trim();
   const listId = `models-${device.id}-${employeeId}`;
+  if (offered.length) {
+    return (
+      <div className="client-switch" data-model-choice={employeeId}>
+        <label className="field"><span>{t('label')}</span>
+          <select value={stored} disabled={busy} onChange={(event) => void save(event.target.value)}>
+            <option value="">{t('defaultOption')}</option>
+            {offered.map((model) => <option key={model.id} value={model.id}>
+              {model.isDefault ? t('defaultMarked').replace('{label}', model.label ?? model.id) : model.label ?? model.id}{model.label && model.label !== model.id ? ` · ${model.id}` : ''}
+            </option>)}
+            {stored && !offered.some((model) => model.id === stored) ? <option value={stored}>{t('gone').replace('{model}', stored)}</option> : null}
+          </select>
+        </label>
+        <p className="helper">{t('listed').replace('{client}', client)}</p>
+        {note ? <p className={note.error ? 'warn' : 'helper'} role={note.error ? 'alert' : 'status'}>{note.text}</p> : null}
+      </div>
+    );
+  }
   return (
     <div className="client-switch" data-model-choice={employeeId}>
       <label className="field"><span>{t('label')}</span>
@@ -64,7 +84,7 @@ export function ModelChoice({ device, employeeId, onChanged }: { device: LinkDev
       </label>
       <button type="button" className="btn" disabled={busy || trimmed === stored} onClick={() => void save(trimmed)}>{busy ? t('saving') : t('save')}</button>
       {stored ? <button type="button" className="btn ghost" disabled={busy} onClick={() => void save('')}>{t('clear')}</button> : null}
-      <p className="helper">{t('hint').replace('{client}', client)}</p>
+      <p className="helper">{t(agent === 'codex' ? 'unlisted' : 'hint').replace('{client}', client)}</p>
       {note ? <p className={note.error ? 'warn' : 'helper'} role={note.error ? 'alert' : 'status'}>{note.text}</p> : null}
     </div>
   );

@@ -16,6 +16,9 @@ import { OUTBOX_LIMIT, SEND_BATCH, addRejection, outcomeOf, rejectionOf, shortRe
 /** Where a person signs in to a site an employee's report names without giving an address. */
 /** How old a task's copy of its authorisation may be before a request that would ask reads it again. */
 const POLICY_REFRESH_MS = 5_000;
+/** How often the clients are asked which models they offer; sooner while one has not answered yet. */
+const MODELS_REFRESH_MS = 6 * 3600_000;
+const MODELS_RETRY_MS = 10 * 60_000;
 const SIGN_IN_PAGES = [[/github/i, 'https://github.com/login'], [/gitlab/i, 'https://gitlab.com/users/sign_in']];
 
 /** Added to a report when Link opened the sign-in window the report asks for. */
@@ -149,6 +152,9 @@ export class WorkerLink {
   #launch;
   #launchWithApprovals;
   #launchLive;
+  /** Asks a client which models it offers; null in tests that do not exercise it. */
+  #listModels;
+  #modelsAsked;
   /**
    * For each employee, the client kept running for the conversation it was spoken to in last (one group, or one
    * one-to-one chat), with the loopback endpoints its tools call.
@@ -190,6 +196,7 @@ export class WorkerLink {
     fetcher = fetch, launch = launchAgent, launchWithApprovals = launchCodexWithApprovals, launchLive = launchLiveAgent,
     sleep = delay, onStatus = () => {}, onTask = () => {}, onAuth = () => {}, onMcpLogin = () => {}, onClientSetup = () => {}, discover = discoverClients, renameState = rename, desktop = desktopState,
     openBrowser = openForSignIn, signInRequest = takeSignInRequest, onBrowserSignIn = () => {}, onRun = () => {}, version = process.env.SUPERAGENT_LINK_VERSION,
+    models = null,
   } = {}) {
     const endpoint = new URL(config.endpoint);
     if ((endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(endpoint.hostname)))
@@ -206,6 +213,7 @@ export class WorkerLink {
     this.#launch = launch;
     this.#launchWithApprovals = launchWithApprovals;
     this.#launchLive = process.env.SUPERAGENT_LIVE_DISABLED === '1' ? null : launchLive;
+    this.#listModels = models;
     this.#sleep = sleep;
     this.#onStatus = onStatus;
     this.#onTask = onTask;
@@ -283,6 +291,8 @@ export class WorkerLink {
     }
     this.#refreshMcpServers();
     this.#refreshClients();
+    this.#refreshModels();
+    const models = this.#state.models && typeof this.#state.models === 'object' ? this.#state.models : null;
     const mcpServers = withMcpTools(this.#mcpServers, this.#state.mcpTools);
     // Each client with where it stands and whether a project folder here uses it (several can be connected).
     const clients = this.#clients?.map((client) => ({ ...client, connected: projects.some((project) => project.agent === client.agent) }));
@@ -294,7 +304,25 @@ export class WorkerLink {
       ...(this.#version ? { linkVersion: this.#version } : {}),
       ...(this.#workspaceRoot.length <= MAX_REPORTED_DIRECTORY ? { workspaceRoot: this.#workspaceRoot } : {}),
       ...(groupFolders.length ? { groupFolders } : {}),
+      ...(models && Object.keys(models).length ? { models } : {}),
     };
+  }
+
+  /** Which models each connected client offers (agent.mjs listModels), asked again every few hours and after sign-in. */
+  #refreshModels() {
+    if (!this.#listModels) return;
+    const now = Date.now();
+    this.#modelsAsked ??= {};
+    for (const project of this.#projects.values()) {
+      const agent = project.agent;
+      if (now - (this.#modelsAsked[agent] ?? 0) < (this.#state.models?.[agent] ? MODELS_REFRESH_MS : MODELS_RETRY_MS)) continue;
+      this.#modelsAsked[agent] = now;
+      void this.#listModels(project).then((models) => {
+        if (!models) return;
+        this.#state.models = { ...(this.#state.models ?? {}), [agent]: models };
+        return this.#save();
+      }).catch(() => {});
+    }
   }
 
   #save() {

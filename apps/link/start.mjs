@@ -9,6 +9,7 @@ import { loadToken, clearToken } from './pair-store.mjs';
 import { connectUrl, pollUntilToken, startPairing } from './pair-flow.mjs';
 import { WorkerLink } from './link.mjs';
 import { logLine } from './run-log.mjs';
+import { listModels } from './agent.mjs';
 
 function originUrl(origin, path) {
   return `${origin.replace(/\/$/, '')}${path}`;
@@ -88,6 +89,7 @@ async function main() {
         ...config, endpoint: endpoint.origin, stateFile: config.stateFile ?? join(stateDirectory, 'worker-state.json'),
       }, token, {
         onStatus,
+        models: listModels,
         onTask: (active) => console.log(active ? 'LINK_TASK:start' : 'LINK_TASK:end'),
         // The desktop tray reacts by opening that CLI's sign-in for the person at the computer.
         onAuth: (agent) => console.log(`LINK_AUTH:${agent}`),

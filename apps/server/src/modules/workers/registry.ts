@@ -87,7 +87,12 @@ export function cleanPolicy(value: unknown): PermissionPolicy | null {
   };
 }
 
+/** A model a client on the computer offers its account (Link asks the client). */
+export interface ClientModel { id: string; label?: string; isDefault?: boolean }
+
 export interface WorkerCapabilities {
+  /** By client (codex, claude-code, …): the models it offers here, for the console's model choice. */
+  models?: Record<string, ClientModel[]>;
   /** Removed from the console (see WorkerRegistry.remove): no longer listed. */
   removed?: boolean;
   roomAssignments?: RoomAssignment[];
@@ -286,6 +291,19 @@ export function cleanCapabilities(value: unknown): WorkerCapabilities {
       if (clean && employeeId.length > 0 && employeeId.length <= 128) permissions[employeeId] = clean;
     }
     out.permissions = permissions;
+  }
+  if (raw.models && typeof raw.models === 'object' && !Array.isArray(raw.models)) {
+    const models: Record<string, ClientModel[]> = {};
+    for (const [agent, list] of Object.entries(raw.models as Record<string, unknown>).slice(0, 12)) {
+      if (!/^[a-z0-9-]{1,32}$/.test(agent) || !Array.isArray(list)) continue;
+      const clean = list.flatMap((entry: unknown) => {
+        const { id, label, isDefault } = (entry && typeof entry === 'object' ? entry : {}) as Partial<ClientModel>;
+        return typeof id === 'string' && MODEL_NAME.test(id)
+          ? [{ id, ...(typeof label === 'string' && label ? { label: label.slice(0, 80) } : {}), ...(isDefault === true ? { isDefault: true } : {}) }] : [];
+      }).slice(0, 40);
+      if (clean.length) models[agent] = clean;
+    }
+    out.models = models;
   }
   if (Array.isArray(raw.mcpServers)) {
     out.mcpServers = raw.mcpServers.flatMap((entry: unknown) => {
