@@ -27,7 +27,7 @@ export interface EmployeeRef {
   ownerUserId: string;
   status: 'active' | 'paused' | 'offline' | 'unconnected';
   /** Its computer was removed: it takes no new work; takenOverBy is the employee that carries on (see knowledge). */
-  retired?: { at: string; from: string; takenOverBy?: string; takenOverAt?: string };
+  retired?: { at: string; from: string; client?: string; takenOverBy?: string; takenOverAt?: string };
   duty?: string;
   promptVersion?: number;
   modelTier?: string;
@@ -1129,6 +1129,17 @@ export class CommandRoom {
       tasks++;
     }
     return { groups, tasks };
+  }
+
+  /** The employee now works with another client on its computer: its work not yet running goes there. */
+  moveProject(employeeId: string, projectId: string): number {
+    let moved = 0;
+    for (const task of this.tasks) {
+      if (task.employeeId !== employeeId || !OPEN.has(task.status) || task.status === 'running') continue;
+      task.projectId = projectId;
+      moved++;
+    }
+    return moved;
   }
 
   hasOpenWork(employeeId: string): boolean {

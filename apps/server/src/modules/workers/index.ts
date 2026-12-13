@@ -747,6 +747,42 @@ export const workersModule: FastifyPluginAsync = async (app) => {
   });
 
   /**
+   * Moves a digital employee to another client and folder on the same computer (Codex instead of Claude Code, …).
+   * Its tasks, groups, permissions and history stay; work still open goes to the new client.
+   */
+  app.post('/:id/employees/:employeeId/client', SELF, async (req, reply) => {
+    const user = req.user;
+    if (!user?.tenantId) return reply.code(401).send({ error: 'unauthenticated' });
+    const { id, employeeId } = req.params as { id: string; employeeId: string };
+    const { projectId } = (req.body ?? {}) as { projectId?: unknown };
+    if (!UUID_RE.test(id)) return reply.code(404).send({ error: 'not_found' });
+    if (typeof projectId !== 'string' || !projectId || projectId.length > 128) return reply.code(400).send({ error: 'invalid_binding' });
+    const registry = workersState.registry;
+    const device = await registry.get(user.tenantId, id);
+    if (!device || device.kind !== 'link' || device.revokedAt !== null || !mayManage(user, device)) return reply.code(404).send({ error: 'not_found' });
+    const current = (device.capabilities.roomAssignments ?? []).filter((binding) => binding.employeeId === employeeId);
+    if (!current.length) return reply.code(404).send({ error: 'not_bound_here' });
+    if (current.some((binding) => binding.projectId === projectId)) return { ok: true, unchanged: true };
+    const answers = roomState.current.roster({ userId: user.userId, roles: user.roles, projectScopes: user.projectScopes })
+      .some((employee) => employee.id === employeeId && (isManager(user.roles) || employee.ownerUserId === user.userId));
+    if (!answers || !device.capabilities.projects?.some((project) => project.id === projectId)
+      || !workerMayRun(device, { employeeId, projectId })) return reply.code(409).send({ error: 'binding_unavailable' });
+    for (const binding of current) await registry.bindRoom(user.tenantId, id, { ...binding, remove: true });
+    const outcome = await registry.bindRoom(user.tenantId, id, { employeeId, projectId, remove: false });
+    if (!outcome.ok) {
+      // Put it back where it was rather than leave it on no client.
+      for (const binding of current) await registry.bindRoom(user.tenantId, id, { ...binding, remove: false });
+      return reply.code(409).send({ error: outcome.error });
+    }
+    // Open work was meant for the old folder: it goes to the new client.
+    roomState.current.moveProject(employeeId, projectId);
+    await flushRoom();
+    workSignal.notify(workerKey(id));
+    await dispatchWaitingRoomTasks(user.tenantId, employeeId);
+    return { ok: true, worker: toView(outcome.worker, workersState.now()) };
+  });
+
+  /**
    * Removes a computer from the console: it is disconnected and no longer listed. The digital employees that worked
    * only on it are marked retired (no new work, history kept). Nothing moves until someone creates a new employee and
    * chooses to take them over.
@@ -768,7 +804,13 @@ export const workersModule: FastifyPluginAsync = async (app) => {
     const orphaned = bound.filter((employeeId) => !others.some((worker) => worker.capabilities.roomAssignments?.some((binding) => binding.employeeId === employeeId)));
     let retired: string[] = [];
     try {
-      retired = (await ownEmployees.retire?.(user, orphaned, device.name)) ?? [];
+      // The client each worked with there, so the employee that takes it over can start on the same one.
+      const clients: Record<string, string> = {};
+      for (const binding of device.capabilities.roomAssignments ?? []) {
+        const agent = device.capabilities.projects?.find((project) => project.id === binding.projectId)?.agent;
+        if (agent && !clients[binding.employeeId]) clients[binding.employeeId] = agent;
+      }
+      retired = (await ownEmployees.retire?.(user, orphaned, device.name, clients)) ?? [];
     } catch (error) {
       req.log.warn({ err: error }, 'retiring employees failed');
     }

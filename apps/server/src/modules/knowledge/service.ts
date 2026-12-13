@@ -820,14 +820,15 @@ export class KnowledgeService {
    * The computer these employees worked on was removed: they are marked retired (no more work, history kept). An
    * employee already retired keeps the first record. Returns the ids newly marked.
    */
-  async retireEmployees(ctx: UserContext, employeeIds: string[], from: string) {
+  async retireEmployees(ctx: UserContext, employeeIds: string[], from: string, clients: Record<string, string> = {}) {
     if (!this.deps.organization || !employeeIds.length) return [];
     return this.deps.repo.transact(ctx, s => {
       const at = new Date().toISOString();
       const marked: string[] = [];
       for (const e of Object.values(s.organization?.employees ?? {})) {
         if (!employeeIds.includes(e.employeeId) || e.retired) continue;
-        e.retired = { at, from: from.slice(0, 200) };
+        const client = clients[e.employeeId];
+        e.retired = { at, from: from.slice(0, 200), ...(client ? { client: client.slice(0, 40) } : {}) };
         this.deps.organization!.setRetired?.(e.employeeId, e.retired);
         marked.push(e.employeeId);
       }

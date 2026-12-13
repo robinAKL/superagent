@@ -22,6 +22,7 @@ const TEXT = {
     takeOver: 'Take over an offline employee (optional)',
     takeOverHelp: 'These employees went offline when their computer was removed. The new one joins their groups and takes their schedules, unfinished tasks, mailboxes and saved logins. Their past chats stay as they were.',
     offlineFrom: 'offline since {computer} was removed',
+    usedClient: '@{name} worked with {client}; it is chosen below.', missingClient: '@{name} worked with {client}, which is not set up on this computer yet: open the Link tray → “Local clients and work folders”, install and sign in to {client}, then come back.',
     tookOver: 'It took over: {names}.', notRetired: 'That employee is no longer waiting to be taken over. Refresh and choose again.', forbidden: 'You can only take over the employees you answer for.',
   },
   zh: {
@@ -36,6 +37,7 @@ const TEXT = {
     takeOver: '接手已下线的员工（可选）',
     takeOverHelp: '这些员工因为所在的电脑被移除而下线。勾选后，新员工会进入它们的群，接过它们的日程、没做完的任务、邮箱和保存的登录。它们以前的聊天记录原样保留。',
     offlineFrom: '「{computer}」移除后下线',
+    usedClient: '@{name} 原来用 {client}，下面已经替你选好。', missingClient: '@{name} 原来用 {client}，但这台电脑上还没连好 {client}：在 Link 托盘打开「本地客户端和工作文件夹…」，安装并登录 {client}，再回来创建。',
     tookOver: '已接手：{names}。', notRetired: '这名员工已经被接手了，请刷新后重新选择。', forbidden: '只能接手由你负责的员工。',
   },
 } satisfies Dict<string>;
@@ -53,7 +55,7 @@ interface Device {
 const POLL_MS = 5_000;
 
 /** An employee whose computer was removed and that no one has taken over yet. */
-export interface RetiredEmployee { id: string; name: string; duty?: string; ownerUserId?: string; retired?: { from: string; takenOverBy?: string } }
+export interface RetiredEmployee { id: string; name: string; duty?: string; ownerUserId?: string; retired?: { from: string; client?: string; takenOverBy?: string } }
 
 /** The offline employees this person may take over: their own, or anyone's for an owner or admin. */
 export function takeOverChoices(roster: { viewer?: { userId: string; owner?: boolean }; employees?: RetiredEmployee[] } | null): RetiredEmployee[] {
@@ -192,6 +194,9 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
                       // Carrying on its work: its name and duty are the natural start, still editable.
                       if (on && !name.trim()) setName(employee.name);
                       if (on && !duty.trim() && employee.duty) setDuty(employee.duty);
+                      // It carries on with the client it worked with, when that one is here.
+                      const same = on && employee.retired?.client ? projects.find((project) => project.agent === employee.retired!.client) : null;
+                      if (same) setProjectId(same.id);
                       if (on) setMissing({ name: false, duty: false });
                     }} />
                   <span>@{employee.name} <small className="helper">{t('offlineFrom').replace('{computer}', employee.retired?.from ?? '')}</small></span>
@@ -199,6 +204,12 @@ export function OwnEmployeeForm({ workerId }: { workerId: string }) {
               ))}
             </fieldset>
           ) : null}
+          {retired.filter((employee) => takeOver.includes(employee.id) && employee.retired?.client).map((employee) => {
+            const client = employee.retired!.client!;
+            const here = projects.some((project) => project.agent === client);
+            return <p key={employee.id} className={here ? 'helper' : 'warn'} data-take-over-client={client}>
+              {t(here ? 'usedClient' : 'missingClient').replace('{name}', employee.name).split('{client}').join(agentLabel(client))}</p>;
+          })}
           {error ? <p className="warn" role="alert">{error}</p> : null}
           <button className="btn primary" disabled={busy}>{busy ? t('creating') : t('create')}</button>
         </form>

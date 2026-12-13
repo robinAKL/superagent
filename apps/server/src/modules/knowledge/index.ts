@@ -9,7 +9,7 @@ export const knowledgeModule: FastifyPluginAsync<{ deps?: KnowledgeDeps }> = asy
   if (service) {
     const { ownEmployees } = await import('../workers/own-employee.js');
     ownEmployees.create = (user, input) => service.createOwnEmployee(user, { name: input.name, duty: input.duty, takeOver: input.takeOver });
-    ownEmployees.retire = (user, employeeIds, from) => service.retireEmployees(user, employeeIds, from);
+    ownEmployees.retire = (user, employeeIds, from, clients) => service.retireEmployees(user, employeeIds, from, clients);
     ownEmployees.rename = (user, employeeId, name) => service.renameEmployee(user, employeeId, name);
   }
   await app.register(async mcp => { mountKnowledgeMcp(mcp, service); });

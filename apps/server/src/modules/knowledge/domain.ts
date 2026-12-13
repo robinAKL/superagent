@@ -50,7 +50,8 @@ export interface Recommendation {
  * A digital employee whose computer was removed: it no longer works, its history stays. Nothing moves until a member
  * creates a new employee and chooses to take it over; then takenOverBy names the one that carries on its work.
  */
-export interface EmployeeRetirement { at: string; from: string; takenOverBy?: string; takenOverAt?: string }
+/** client: the local client it worked with there (codex, claude-code, …), offered first to the employee that takes it over. */
+export interface EmployeeRetirement { at: string; from: string; client?: string; takenOverBy?: string; takenOverAt?: string }
 /** What "Confirm organization" created, keyed by recommendation id so a repeat confirmation creates nothing new. */
 export interface OrganizationRecord {
   confirmedAt: string; confirmedBy: string; revision: number;

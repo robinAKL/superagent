@@ -20,5 +20,5 @@ export const ownEmployees: {
   /** The member who answers for an employee, or a manager, gives it another name. */
   rename: ((user: UserContext, employeeId: string, name: unknown) => Promise<{ employeeId: string; name: string }>) | null;
   /** Marks the employees of a removed computer retired; returns those newly marked. */
-  retire?: ((user: UserContext, employeeIds: string[], from: string) => Promise<string[]>) | null;
+  retire?: ((user: UserContext, employeeIds: string[], from: string, clients?: Record<string, string>) => Promise<string[]>) | null;
 } = { create: null, rename: null, retire: null };
