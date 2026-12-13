@@ -476,7 +476,7 @@ def run_tray(cli, smoke=False):
             def show(data):
                 for child in holder.get_children():
                     holder.remove(child)
-                intro = Gtk.Label(xalign=0, wrap=True, label='数字员工通过这台电脑上的客户端干活，选一个已登录的客户端，再给它一个工作文件夹。之后在网页「我的控制台」里把员工绑定到这个文件夹。')
+                intro = Gtk.Label(xalign=0, wrap=True, label='数字员工通过这台电脑上的客户端干活。装好并登录一个客户端，点「连接默认工作区」（主文件夹/SuperAgent/workspaces/客户端名）。之后在网页「我的控制台」里为这台电脑创建或绑定数字员工。')
                 holder.add(intro)
                 grid = Gtk.Grid(column_spacing=12, row_spacing=6)
                 for index, row in enumerate(data.get('clients', [])):
@@ -484,8 +484,14 @@ def run_tray(cli, smoke=False):
                     state = {'ready': '已登录', 'signed-out': '已安装，未登录', 'missing': '未安装'}[row['state']]
                     grid.attach(Gtk.Label(label=state, xalign=0), 1, index, 1, 1)
                     if row['state'] == 'ready':
-                        button = Gtk.Button(label='添加工作文件夹…')
-                        button.connect('clicked', lambda _b, agent=row['agent']: add_folder(agent))
+                        has_folder = any(item['agent'] == row['agent'] for item in data.get('folders', []))
+                        if has_folder:
+                            button = Gtk.Button(label='添加另一个文件夹…')
+                            button.connect('clicked', lambda _b, agent=row['agent']: add_folder(agent))
+                        else:
+                            button = Gtk.Button(label='连接默认工作区')
+                            button.set_tooltip_text(row.get('defaultFolder') or '')
+                            button.connect('clicked', lambda _b, agent=row['agent']: connect_default(agent))
                     elif row['state'] == 'signed-out':
                         button = Gtk.Button(label='登录')
                         button.connect('clicked', lambda _b, r=row: self.terminal([r['login']], path_line=data.get('path', '')))
@@ -532,6 +538,18 @@ def run_tray(cli, smoke=False):
                         self.notify('文件夹已连接', '在网页「我的控制台」里把数字员工绑定到这个文件夹。')
                     reload()
                 self.cli_async(['folder', 'add', path, '--agent', agent], done)
+
+            def connect_default(agent):
+                note.set_text('正在连接默认工作区并启动 Link…')
+
+                def done(code, output, error):
+                    self.refresh()
+                    if code != 0:
+                        self.message('没有连接成功', Gtk.MessageType.ERROR, (error or output).strip()[-600:])
+                    else:
+                        self.notify('已连接默认工作区', '在网页「我的控制台」里为这台电脑创建或绑定数字员工。')
+                    reload()
+                self.cli_async(['folder', 'add', '--agent', agent], done)
 
             def remove_folder(path):
                 if not self.confirm('移除这个工作文件夹？', '%s\n文件夹里的文件不会删除，绑定在这里的数字员工将不能再用它。' % path):
