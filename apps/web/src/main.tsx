@@ -12,6 +12,7 @@ import './styles/tokens.css';
 import './styles/shell.css';
 import { App } from './App';
 import { initAuth } from './auth';
+import { watchForNewVersion } from './fresh';
 import { LangProvider, storedLang, translate, type Dict } from './i18n';
 
 const TEXT: Dict<'cannotSignIn'> = {
@@ -22,6 +23,7 @@ const TEXT: Dict<'cannotSignIn'> = {
 const root = createRoot(document.getElementById('root')!);
 
 function startApp() {
+  watchForNewVersion();
   initAuth()
     .then((user) =>
       root.render(
