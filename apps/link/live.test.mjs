@@ -40,6 +40,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'thread/start') { thread = 'thread-' + process.pid; appendFileSync('agent-arguments.log', JSON.stringify({ argv, opened: params, pid: process.pid }) + '\\n'); send({ id, result: { thread: { id: thread } } }); }
   if (method === 'thread/resume') {
     if (params.threadId === 'gone') { send({ id, error: { code: -32600, message: 'thread not found: gone' } }); continue; }
+    if (params.threadId === 'busy') { send({ id, error: { code: -32600, message: 'thread busy already has an active writer' } }); continue; }
     thread = params.threadId;
     appendFileSync('agent-arguments.log', JSON.stringify({ argv, resumed: params, pid: process.pid }) + '\\n');
     send({ id, result: { thread: { id: thread } } });
@@ -73,6 +74,7 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
 process.env.SUPERAGENT_BROWSER_DISABLED = '1';
 process.env.SUPERAGENT_DESKTOP_DISABLED = '1';
 process.env.SUPERAGENT_ROOM_DOCS_DISABLED = '1';
+process.env.SUPERAGENT_THREAD_BUSY_WAIT_MS = '10';
 
 async function fixture(t, agent, script = agent === 'claude-code' ? liveAgent : agent === 'codex' ? codexServer : oneShotAgent) {
   const directory = await mkdtemp(join(tmpdir(), 'superagent-live-'));
@@ -306,4 +308,12 @@ test('a Codex with no App Server is started once per message, and still goes on 
   assert.ok(!three.argv.includes('resume'));
   assert.ok(!four.argv.includes('resume'));
   assert.equal(f.reports.length, 4);
+});
+
+test('a Codex conversation another process still holds is treated like a lost one: the task starts a new session', async () => {
+  const { SESSION_GONE } = await import('./agent.mjs');
+  // What codex exec prints, and what the App Server answers thread/resume with.
+  assert.match('2026-12-14T03:10:57.413034Z ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread 01a271cf-2916-7902-acff-931e15a4bb5a already has an active writer', SESSION_GONE);
+  assert.match('thread 01a27276-cc28-70a1-80bc-f2466021c579 already has an active writer', SESSION_GONE);
+  assert.doesNotMatch('The gpt-6.3 model is not supported when using Codex with a ChatGPT account.', SESSION_GONE);
 });

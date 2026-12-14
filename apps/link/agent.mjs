@@ -487,7 +487,10 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
 }
 
 /** The client said the conversation it was told to go on with is not on this computer (its folder or history changed). */
-export const SESSION_GONE = /no conversation found|session[^\n]{0,60}not found|thread[^\n]{0,60}not found|no rollout found/i;
+// 'already has an active writer': another Codex process still holds the conversation (one left running by an earlier
+// Link, or the desktop app). It cannot be resumed here, so like a lost one it starts again in a new session.
+export const SESSION_GONE = /no conversation found|session[^\n]{0,60}not found|thread[^\n]{0,60}not found|no rollout found|already has an active writer/i;
+const THREAD_BUSY = /already has an active writer/i;
 
 /**
  * Claude Code kept running for one conversation (a group, or a one-to-one chat): what is said there next is written
@@ -596,6 +599,9 @@ export const LIVE_START_MS = Number(process.env.SUPERAGENT_LIVE_START_MS) > 0 ? 
  * approval is declined). An App Server that does not start or does not know the protocol ends the first turn with
  * `liveUnavailable`, and Link starts Codex once per message as before.
  */
+/** How long a conversation still held by a client that is closing is waited for; tests shorten it. */
+const threadBusyWaitMs = () => (process.env.SUPERAGENT_THREAD_BUSY_WAIT_MS ? Number(process.env.SUPERAGENT_THREAD_BUSY_WAIT_MS) : 3_000);
+
 function launchLiveCodex(project, session, { mode = 'standard', model = null, browser = null, roomDocs = null, desktop = null } = {}) {
   const room = roomDocsServer(project, roomDocs);
   if (browser && room) browser = { ...browser, env: { ...browser.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
@@ -694,8 +700,14 @@ function launchLiveCodex(project, session, { mode = 'standard', model = null, br
     // named on the thread itself; with none chosen, a resumed one goes back to the client's configured default.
     const chosen = model ?? (session ? await configuredModel(request) : null);
     const settings = { cwd: project.directory, approvalPolicy: 'never', sandbox, ...(chosen ? { model: chosen } : {}) };
+    const resume = () => request('thread/resume', { threadId: session, excludeTurns: true, ...settings });
+    // The client Link just closed for this conversation may need a moment to let go of it: asked once more.
     const thread = session
-      ? await request('thread/resume', { threadId: session, excludeTurns: true, ...settings })
+      ? await resume().catch(async (error) => {
+        if (!THREAD_BUSY.test(String(error?.message ?? ''))) throw error;
+        await new Promise((resolve) => { setTimeout(resolve, threadBusyWaitMs()); });
+        return resume();
+      })
       : await request('thread/start', settings);
     threadId = thread.thread.id;
     opened = true;
