@@ -38,6 +38,7 @@ import {
   workerMayRun,
   workerStatus,
   MODEL_NAME,
+  MODEL_REFUSED,
   type WorkerKind,
   type WorkerRecord,
   type McpServerInfo,
@@ -1182,6 +1183,13 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     } catch (error) {
       const reason = (error as Error).message;
       return reply.code(reason === 'task_not_found' ? 404 : 409).send({ error: reason });
+    }
+    // The client refused the model chosen for this employee: that choice goes back to the client's default here, so
+    // the automatic retry (and every later task) runs, whatever Link version this computer has.
+    if (action !== 'report' && current?.employeeId && body.startsWith('Agent CLI did not return a completed result.') && MODEL_REFUSED.test(body)
+      && worker.capabilities.permissions?.[current.employeeId]?.model) {
+      await updatePermission(worker.tenantId, worker.id, current.employeeId, { model: null })
+        .catch((error: unknown) => req.log.warn({ err: error }, 'refused model was not cleared'));
     }
     // What was waiting for this task's result starts now, each on its own employee's computer.
     const next = action === 'report' ? roomState.current.startAfter(id) : [];

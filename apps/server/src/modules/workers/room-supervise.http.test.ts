@@ -259,3 +259,32 @@ it('a re-send after the task changed state gets a new run id, never one Link alr
     await superviseRoom();
   }
 });
+
+it('a model the client refuses goes back to the client default on the server, so the retry runs on any Link version', async () => {
+  resetWorkers();
+  bindRoomStore(null);
+  bindRoomBrain(null);
+  const employee: EmployeeRef = { id: employeeId, name: 'Analyst', ownerUserId: 'analyst-user', status: 'active' };
+  roomState.current = createCommandRoom(() => [employee]);
+  const { worker, token } = await registerWorker(workersState.registry, {
+    tenantId, name: 'Link', kind: 'link', createdBy: 'owner',
+    capabilities: { roomAssignments: [{ projectId, employeeId }], permissions: { [employeeId]: { mode: 'full', model: 'gpt-6.3' } } },
+  }, Date.now());
+  const app = Fastify();
+  app.addHook('preHandler', async (request) => { request.user = { tenantId, userId: 'owner', roles: ['owner'], projectScopes: [] }; });
+  await app.register(roomModule, { prefix: '/room' });
+  await app.register(workerLinkModule, { prefix: '/link' });
+  const auth = { authorization: 'Bearer ' + token };
+  const progress = (id: string, body: string) => app.inject({ method: 'POST', url: `/link/room-tasks/${encodeURIComponent(id)}/progress`, headers: auth, payload: { body } });
+  const policy = async () => (await workersState.registry.get(tenantId, worker.id))?.capabilities.permissions?.[employeeId];
+
+  const task = (await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body: '@Analyst 你呢', clientMessageId: 'c1' } })).json().task;
+  // Any other failure leaves the choice alone.
+  expect((await progress(task.id, 'Agent CLI did not return a completed result. Rate limit reached.')).statusCode).toBe(200);
+  expect((await policy())?.model).toBe('gpt-6.3');
+  // The refusal Codex gives a ChatGPT account clears it; the mode is kept.
+  expect((await progress(task.id, "Agent CLI did not return a completed result. The 'gpt-6.3' model is not supported when using Codex with a ChatGPT account.")).statusCode).toBe(200);
+  expect(await policy()).toMatchObject({ mode: 'full' });
+  expect((await policy())?.model).toBeUndefined();
+  expect(roomState.current.task(task.id, { userId: 'owner', roles: ['owner'], projectScopes: [] }).waitingReason).toBe('执行失败');
+});

@@ -59,6 +59,8 @@ export interface PermissionPolicy {
 
 /** A model name as clients take it on their command line: letters, digits and . _ - : / [ ] only. */
 export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:\/\[\]-]{0,79}$/;
+/** A client's words for "this account cannot use that model" (Codex: "The 'x' model is not supported when using Codex with a ChatGPT account"). */
+export const MODEL_REFUSED = /model[^\n]{0,120}\b(not supported|not available|does not exist|not found|unknown|invalid|no access|not have access)\b|unknown model|invalid model|model_not_found/i;
 /** An MCP server Claude Code has on this computer, as `claude mcp list` reports it. */
 /** A local client (agent CLI) on a Link computer: where it stands, and whether a project folder uses it. */
 export interface ClientInfo { agent: LinkAgent; state: 'missing' | 'signed-out' | 'ready'; connected: boolean }
