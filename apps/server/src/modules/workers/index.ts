@@ -1011,7 +1011,7 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
     };
     const worker = req.worker!;
     if (body.capabilities && typeof body.capabilities === 'object') {
-      const { agents, projects, mcpServers, clients, linkVersion, workspaceRoot, groupFolders } = cleanCapabilities(body.capabilities);
+      const { agents, projects, mcpServers, clients, linkVersion, workspaceRoot, groupFolders, models } = cleanCapabilities(body.capabilities);
       if (mcpServers && worker.kind === 'link') {
         await announceMcpChanges(worker, worker.capabilities.mcpServers, mcpServers, now).catch((error: unknown) => console.warn(`mcp announce failed: ${error instanceof Error ? error.message : String(error)}`));
       }
@@ -1019,7 +1019,9 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
       // Where Link keeps the groups' folders, and the ones it made: shown to people, never used to pick a folder.
       const foldersChanged = worker.kind === 'link' && ((workspaceRoot && workspaceRoot !== worker.capabilities.workspaceRoot)
         || (groupFolders && JSON.stringify(groupFolders) !== JSON.stringify(worker.capabilities.groupFolders ?? [])));
-      if (agents || (projects && worker.kind === 'link') || (mcpServers && worker.kind === 'link') || (clients && worker.kind === 'link') || versionChanged || foldersChanged) {
+      // The models each client offers the signed-in account: the console's model choice lists exactly these.
+      const modelsChanged = worker.kind === 'link' && models && JSON.stringify(models) !== JSON.stringify(worker.capabilities.models ?? {});
+      if (agents || (projects && worker.kind === 'link') || (mcpServers && worker.kind === 'link') || (clients && worker.kind === 'link') || versionChanged || foldersChanged || modelsChanged) {
         await workersState.registry.patchCapabilities(worker.tenantId, worker.id, {
           ...(agents ? { agents } : {}), ...(worker.kind === 'link' && projects ? { projects } : {}),
           ...(worker.kind === 'link' && mcpServers ? { mcpServers } : {}),
@@ -1027,6 +1029,7 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
           ...(versionChanged ? { linkVersion } : {}),
           ...(foldersChanged && workspaceRoot ? { workspaceRoot } : {}),
           ...(foldersChanged && groupFolders ? { groupFolders } : {}),
+          ...(modelsChanged ? { models } : {}),
         });
       }
     }

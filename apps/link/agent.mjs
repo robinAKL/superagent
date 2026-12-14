@@ -100,7 +100,16 @@ function terminateAgent(child) {
   }
 }
 
-export function launchCodexWithApprovals(project, prompt, session, notify, approve) {
+/** The model Codex is configured to use on this computer (config.toml), or null when it does not say. */
+async function configuredModel(request) {
+  try {
+    // An App Server that does not know the request may not answer it at all: the conversation opens without it.
+    const model = (await Promise.race([request('config/read', {}), new Promise((resolve) => { setTimeout(resolve, 3_000, null).unref?.(); })]))?.config?.model;
+    return typeof model === 'string' && LISTED_MODEL.test(model) ? model : null;
+  } catch { return null; }
+}
+
+export function launchCodexWithApprovals(project, prompt, session, notify, approve, { model = null } = {}) {
   const child = spawnAgent(project, ['app-server']);
   const controller = new AbortController();
   child.stderr.resume();
@@ -110,7 +119,7 @@ export function launchCodexWithApprovals(project, prompt, session, notify, appro
     child.once('close', () => resolve({ failure: 'Codex App Server disconnected.' }));
   });
   const turn = runCodexTurn({
-    input: child.stdin, output: child.stdout, cwd: project.directory, prompt, session, notify, approve, signal: controller.signal,
+    input: child.stdin, output: child.stdout, cwd: project.directory, prompt, session, notify, approve, model, signal: controller.signal,
   });
   const completed = Promise.race([turn, closed]).finally(() => {
     controller.abort();
@@ -681,7 +690,10 @@ function launchLiveCodex(project, session, { mode = 'standard', model = null, br
   const ready = (async () => {
     await request('initialize', { clientInfo: { name: 'superagent_link', title: 'Super Agent Link', version: '0.1.0' } });
     write({ method: 'initialized' });
-    const settings = { cwd: project.directory, approvalPolicy: 'never', sandbox };
+    // A conversation keeps the model of its last turn whatever the client is started with, so the chosen model is
+    // named on the thread itself; with none chosen, a resumed one goes back to the client's configured default.
+    const chosen = model ?? (session ? await configuredModel(request) : null);
+    const settings = { cwd: project.directory, approvalPolicy: 'never', sandbox, ...(chosen ? { model: chosen } : {}) };
     const thread = session
       ? await request('thread/resume', { threadId: session, excludeTurns: true, ...settings })
       : await request('thread/start', settings);
