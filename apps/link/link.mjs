@@ -19,6 +19,9 @@ const POLICY_REFRESH_MS = 5_000;
 /** How often the clients are asked which models they offer; sooner while one has not answered yet. */
 const MODELS_REFRESH_MS = 6 * 3600_000;
 const MODELS_RETRY_MS = 10 * 60_000;
+/** What a client says when it will not run the chosen model; such a model is skipped for a day. */
+const MODEL_REFUSED = /model[^\n]{0,120}\b(not supported|not available|does not exist|not found|unknown|invalid|no access|not have access)\b|unknown model|invalid model|model_not_found/i;
+const MODEL_REFUSED_MS = 24 * 3600_000;
 const SIGN_IN_PAGES = [[/github/i, 'https://github.com/login'], [/gitlab/i, 'https://gitlab.com/users/sign_in']];
 
 /** Added to a report when Link opened the sign-in window the report asks for. */
@@ -292,7 +295,9 @@ export class WorkerLink {
     this.#refreshMcpServers();
     this.#refreshClients();
     this.#refreshModels();
-    const models = this.#state.models && typeof this.#state.models === 'object' ? this.#state.models : null;
+    const models = this.#state.models && typeof this.#state.models === 'object'
+      ? Object.fromEntries(Object.entries(this.#state.models).map(([agent, list]) => [agent, (Array.isArray(list) ? list : []).filter((entry) => !this.#modelRefused(agent, entry?.id))]))
+      : null;
     const mcpServers = withMcpTools(this.#mcpServers, this.#state.mcpTools);
     // Each client with where it stands and whether a project folder here uses it (several can be connected).
     const clients = this.#clients?.map((client) => ({ ...client, connected: projects.some((project) => project.agent === client.agent) }));
@@ -306,6 +311,12 @@ export class WorkerLink {
       ...(groupFolders.length ? { groupFolders } : {}),
       ...(models && Object.keys(models).length ? { models } : {}),
     };
+  }
+
+  /** Whether the client refused this model lately (see MODEL_REFUSED); asked again after a day. */
+  #modelRefused(agent, model) {
+    const at = this.#state.refusedModels?.[`${agent}:${model}`];
+    return typeof at === 'number' && Date.now() - at < MODEL_REFUSED_MS;
   }
 
   /** Which models each connected client offers (agent.mjs listModels), asked again every few hours and after sign-in. */
@@ -1004,7 +1015,10 @@ export class WorkerLink {
         let policy = null;
         const read = await this.#policy(job);
         // The model chosen for this employee in the console; none: the client's own default.
-        const model = read.model ?? null;
+        // A model the client refused here lately is skipped: the task runs on the client's default instead of failing again.
+        const model = read.model && !this.#modelRefused(project.agent, read.model) ? read.model : null;
+        if (read.model && !model) say(`The model ${read.model} is not available to this account in ${project.agent}; using the client's default model. Choose another model in My console.`);
+        job.model = model;
         if (project.agent === 'claude-code') policy = read;
         else if (!(project.agent === 'codex' && project.approvals === 'room')) mode = read.mode;
         const session = this.#sessionOf(job, project);
@@ -1061,6 +1075,18 @@ export class WorkerLink {
         delete job.outcome;
         return;
       }
+      // The client refused the chosen model (e.g. not offered to this account): remembered, and the same task runs
+      // once more on the client's default model.
+      if (job.model && job.status !== 'cancelled' && !job.modelRetried && MODEL_REFUSED.test(String(job.outcome?.failure ?? ''))) {
+        const agent = this.#projects.get(job.projectId)?.agent;
+        this.#state.refusedModels = { ...(this.#state.refusedModels ?? {}), [`${agent}:${job.model}`]: Date.now() };
+        job.modelRetried = true;
+        delete job.model;
+        delete job.outcome;
+        await this.#save();
+        return;
+      }
+      delete job.modelRetried;
       if (job.outcome?.sessionGone && resumed && job.status !== 'cancelled' && !job.restarted) {
         this.#forgetSession(job);
         job.restarted = true;
