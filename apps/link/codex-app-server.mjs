@@ -5,7 +5,7 @@ const FILE_APPROVAL = 'item/fileChange/requestApproval';
 import { AUTH_ERROR } from './agent-errors.mjs';
 
 /** One stdio App Server connection and one task turn. The caller supplies the approval channel. */
-export async function runCodexTurn({ input, output, cwd, prompt, session, notify, approve, signal }) {
+export async function runCodexTurn({ input, output, cwd, prompt, session, notify, approve, signal, model = null }) {
   const lines = createInterface({ input: output });
   const requests = new Map();
   const approvals = new Map();
@@ -139,8 +139,8 @@ export async function runCodexTurn({ input, output, cwd, prompt, session, notify
       await request('initialize', { clientInfo: { name: 'superagent_link', title: 'Super Agent Link', version: '0.1.0' } });
       write({ method: 'initialized' });
       const thread = session
-        ? await request('thread/resume', { threadId: session, cwd, excludeTurns: true })
-        : await request('thread/start', { cwd });
+        ? await request('thread/resume', { threadId: session, cwd, excludeTurns: true, ...(model ? { model } : {}) })
+        : await request('thread/start', { cwd, ...(model ? { model } : {}) });
       threadId = thread.thread.id;
       notify({ session: threadId });
       const started = await request('turn/start', { threadId, input: [{ type: 'text', text: prompt }] });

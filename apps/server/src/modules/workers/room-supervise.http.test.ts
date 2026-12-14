@@ -288,3 +288,16 @@ it('a model the client refuses goes back to the client default on the server, so
   expect((await policy())?.model).toBeUndefined();
   expect(roomState.current.task(task.id, { userId: 'owner', roles: ['owner'], projectScopes: [] }).waitingReason).toBe('执行失败');
 });
+
+it('the models Link reports with its heartbeat are kept, so the console can list them', async () => {
+  resetWorkers();
+  const { worker, token } = await registerWorker(workersState.registry, { tenantId, name: 'Link', kind: 'link', createdBy: 'owner', capabilities: {} }, Date.now());
+  const app = Fastify();
+  await app.register(workerLinkModule, { prefix: '/link' });
+  const beat = (models: unknown) => app.inject({ method: 'POST', url: '/link/heartbeat', headers: { authorization: 'Bearer ' + token }, payload: { capabilities: { linkVersion: '0.1.57', models } } });
+  expect((await beat({ codex: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', isDefault: true }, { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' }] })).statusCode).toBe(200);
+  expect((await workersState.registry.get(tenantId, worker.id))?.capabilities.models).toEqual({ codex: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', isDefault: true }, { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' }] });
+  // A later list replaces it (a model the account lost is no longer offered).
+  await beat({ codex: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', isDefault: true }] });
+  expect((await workersState.registry.get(tenantId, worker.id))?.capabilities.models).toEqual({ codex: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', isDefault: true }] });
+});

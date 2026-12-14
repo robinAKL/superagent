@@ -36,6 +36,7 @@ let turns = 0;
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') send({ id, result: {} });
+  if (method === 'config/read') send({ id, result: { config: { model: 'gpt-configured' } } });
   if (method === 'thread/start') { thread = 'thread-' + process.pid; appendFileSync('agent-arguments.log', JSON.stringify({ argv, opened: params, pid: process.pid }) + '\\n'); send({ id, result: { thread: { id: thread } } }); }
   if (method === 'thread/resume') {
     if (params.threadId === 'gone') { send({ id, error: { code: -32600, message: 'thread not found: gone' } }); continue; }
@@ -239,6 +240,13 @@ test('Codex stays running for a conversation through its App Server, under the e
   assert.equal(resumed.resumed.threadId, 'thread-' + one.pid);
   assert.equal(resumed.resumed.sandbox, 'danger-full-access');
   assert.deepEqual(f.reports.slice(2), ['Result: elsewhere #1', 'Result: back #1']);
+  // No model is chosen: the resumed conversation goes back to the client's configured one, not its last turn's.
+  assert.equal(resumed.resumed.model, 'gpt-configured');
+  // A model chosen since is named on the conversation itself: Codex keeps a thread's model otherwise.
+  f.control.policies = { p1: { mode: 'full', model: 'gpt-chosen' } };
+  await f.say('task5', 'again', 'room-7');
+  await f.link.runNext();
+  assert.equal((await f.runs()).filter((run) => run.resumed).at(-1).resumed.model, 'gpt-chosen');
 });
 
 // The desktop tool goes with every way Link starts a client on Windows, the live ones included: a client kept for a

@@ -1016,8 +1016,9 @@ export class WorkerLink {
         const read = await this.#policy(job);
         // The model chosen for this employee in the console; none: the client's own default.
         // A model the client refused here lately is skipped: the task runs on the client's default instead of failing again.
-        const model = read.model && !this.#modelRefused(project.agent, read.model) ? read.model : null;
-        if (read.model && !model) say(`The model ${read.model} is not available to this account in ${project.agent}; using the client's default model. Choose another model in My console.`);
+        // job.modelFallback: the client's own default was refused too, so this run names a model the client lists.
+        const model = job.modelFallback ?? (read.model && !this.#modelRefused(project.agent, read.model) ? read.model : null);
+        if (read.model && !model && !job.modelRetried) say(`The model ${read.model} is not available to this account in ${project.agent}; using the client's default model. Choose another model in My console.`);
         job.model = model;
         if (project.agent === 'claude-code') policy = read;
         else if (!(project.agent === 'codex' && project.approvals === 'room')) mode = read.mode;
@@ -1044,7 +1045,7 @@ export class WorkerLink {
         }
         const process = live ? live.process.send(prompt, notify)
           : appServer
-            ? this.#launchWithApprovals(project, prompt, session, notify, (request, signal) => this.#approve(job, request, signal))
+            ? this.#launchWithApprovals(project, prompt, session, notify, (request, signal) => this.#approve(job, request, signal), { model })
             : mode ? this.#launch(project, prompt, session, notify, null, { mode, visible, ...(model ? { model } : {}), ...room })
               : this.#launch(project, prompt, session, notify, approver, { visible, ...(model ? { model } : {}), ...room });
         slot.process = process;
@@ -1086,7 +1087,20 @@ export class WorkerLink {
         await this.#save();
         return;
       }
+      // The client's configured default is refused as well (its config names a model the account lost): the task runs
+      // once more on the model the client itself lists as this account's default.
+      if (!job.modelFallback && job.status !== 'cancelled' && MODEL_REFUSED.test(String(job.outcome?.failure ?? ''))) {
+        const agent = this.#projects.get(job.projectId)?.agent;
+        const offered = (this.#state.models?.[agent] ?? []).find((entry) => entry?.isDefault && entry.id !== job.model && !this.#modelRefused(agent, entry.id))?.id;
+        if (offered) {
+          job.modelFallback = offered;
+          delete job.outcome;
+          await this.#save();
+          return;
+        }
+      }
       delete job.modelRetried;
+      delete job.modelFallback;
       if (job.outcome?.sessionGone && resumed && job.status !== 'cancelled' && !job.restarted) {
         this.#forgetSession(job);
         job.restarted = true;
