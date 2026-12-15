@@ -10,7 +10,7 @@ import type { Lang } from '../i18n';
 interface Milestone { id: string; title: string; due: string; doneAt: string | null; createdBy: string }
 interface TimelineTask { id: string; code: string; title: string; status: string; state: string; employee: string | null; startedAt: string | null; completedAt: string | null }
 interface Timeline { milestones: Milestone[]; tasks: TimelineTask[]; canEdit: boolean }
-interface GroupSchedule { id: string; title: string; ruleText: string; ruleTextEn: string; status: string; employeeName: string | null; group?: boolean; next: string[] }
+interface GroupSchedule { id: string; title: string; ruleText: string; ruleTextEn: string; rule?: { timezone?: string }; status: string; employeeName: string | null; group?: boolean; next: string[] }
 interface GroupSchedules { schedules: GroupSchedule[]; canManage: boolean; employees: Array<{ id: string; name: string }> }
 interface GroupWorkflow { id: string; sopId: string; title: string; completion: string; roomId: string | null }
 
@@ -133,7 +133,7 @@ export function RoomTimeline({ roomId, lang }: { roomId: string; lang: Lang }) {
             {schedules.schedules.map((item) => (
               <li key={item.id} data-schedule={item.id}>
                 <span className="room-kb-title">{item.title}</span>
-                <small>{lang === 'en' ? item.ruleTextEn : item.ruleText}{item.group ? ` · ${t.wholeGroup}` : item.employeeName ? ` · @${item.employeeName}` : ''}{item.next[0] ? ` · ${t.next.replace('{at}', when(item.next[0], lang))}` : ''}</small>
+                <small>{lang === 'en' ? item.ruleTextEn : item.ruleText}{otherZone(item.rule?.timezone)}{item.group ? ` · ${t.wholeGroup}` : item.employeeName ? ` · @${item.employeeName}` : ''}{item.next[0] ? ` · ${t.next.replace('{at}', when(item.next[0], lang))}` : ''}</small>
               </li>
             ))}
           </ul>
@@ -174,6 +174,13 @@ export function RoomTimeline({ roomId, lang }: { roomId: string; lang: Lang }) {
       </section>
     </div>
   );
+}
+
+/** " (Asia/Shanghai)" after a time that is not in the reader's own zone: 08:00 there is not 08:00 here. */
+function otherZone(zone: string | undefined): string {
+  let mine = '';
+  try { mine = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { /* unknown: say the zone */ }
+  return zone && zone !== mine ? ` (${zone})` : '';
 }
 
 function NewSchedule({ roomId, employees, lang, onSaved }: { roomId: string; employees: Array<{ id: string; name: string }>; lang: Lang; onSaved: () => void }) {

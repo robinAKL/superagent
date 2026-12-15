@@ -188,3 +188,18 @@ it('a suggestion the latest analysis no longer makes goes away; a dismissed one 
   suggestions = [];
   expect((await app.inject({ method: 'GET', url: '/schedules' + range })).json().schedules).toEqual([]);
 });
+
+it('a group\'s schedule is on the calendar of everyone in the group, not only of admins and the employee\'s own person', async () => {
+  bindScheduleStore(new MemoryScheduleStore(), () => Date.parse('2026-12-16T00:00:00Z'));
+  const service = schedulesState.current;
+  const rule = { freq: 'daily', time: '08:00', timezone: zone };
+  const row = await service.create(owner, [], { title: '每日发布', work: '发布', rule, employeeId: 'group' }, { roomId: 'group-1', manages: true });
+  const from = Date.parse('2026-12-14T00:00:00Z');
+  const to = from + 7 * 86_400_000;
+  // Not an admin and answers for no employee: nothing, unless the person is in the group.
+  expect(await service.calendar(member, [], from, to)).toHaveLength(0);
+  expect(await service.calendar(member, [], from, to, (roomId) => roomId === 'other')).toHaveLength(0);
+  const seen = await service.calendar(member, [], from, to, (roomId) => roomId === 'group-1');
+  expect(seen.map((item) => [item.id, item.group, item.roomId])).toEqual([[row.id, true, 'group-1']]);
+  expect(seen[0]!.occurrences.length).toBeGreaterThan(0);
+});
