@@ -17,7 +17,7 @@ export interface ScheduleRule {
 export const DEFAULT_TIMEZONE = 'Pacific/Auckland';
 const FREQS = new Set(['daily', 'weekly', 'monthly', 'yearly']);
 
-function validZone(zone: unknown): zone is string {
+export function validZone(zone: unknown): zone is string {
   if (typeof zone !== 'string' || !zone || zone.length > 64) return false;
   try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return true; } catch { return false; }
 }

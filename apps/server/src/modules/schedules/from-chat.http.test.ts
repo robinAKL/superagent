@@ -48,8 +48,8 @@ async function setup(decide: (input: RoomBrainInput) => Decision | null) {
   bindRoomBrain({ understand: async (input) => { read.push(input); return decide(input); } });
   let n = 0;
   const messages = () => roomState.current.eventsAfter('room-1', 0, owner);
-  const say = async (body: string) => {
-    const sent = (await app.inject({ method: 'POST', url: '/room/messages', payload: { roomId: 'room-1', body, clientMessageId: `c${++n}` } })).json();
+  const say = async (body: string, headers: Record<string, string> = {}) => {
+    const sent = (await app.inject({ method: 'POST', url: '/room/messages', headers, payload: { roomId: 'room-1', body, clientMessageId: `c${++n}` } })).json();
     for (let i = 0; sent.awaiting && i < 100 && !messages().some((m) => m.clientMessageId === `reply:${sent.message.id}`) && roomState.current.listTasks(owner).every((task) => task.messageId !== sent.message.id); i += 1) await new Promise((r) => setTimeout(r, 10));
     await new Promise((r) => setTimeout(r, 30));
     return messages().filter((m) => m.authorUserId === 'super-agent').at(-1)?.body ?? '';
@@ -242,4 +242,19 @@ it('a schedule for the whole group: at its time Super Agent divides the run, the
   expect(await schedulesState.current.due(startScheduledRun)).toMatchObject([{ status: 'no_employee', taskId: null }]);
   expect(roomState.current.listTasks(owner)).toHaveLength(4);
   expect(messages().at(-1)!.body).toContain('「每日 Shorts」到点了，但这次没能把它分给群里的数字员工。');
+});
+
+it('a time said in the group is in the person\'s own time zone; another zone only when the model was given one to name', async () => {
+  let next: Decision | null = readDecision(JSON.stringify(DAILY), [ops, dev]);
+  const { say, read } = await setup(() => next);
+  // The browser says where the person is: the model is told, and the calendar uses it when the rule names no zone.
+  expect(await say('以后每天下午 2 点自动做一支 Shorts 并排期', { 'x-timezone': 'Australia/Sydney' })).toContain('每天 14:00（Australia/Sydney 时间）');
+  expect(read.at(-1)!.timezone).toBe('Australia/Sydney');
+  expect((await schedulesState.current.listFor(tenantId))[0]!.rule.timezone).toBe('Australia/Sydney');
+  // The person named a place: the rule carries it and it wins.
+  next = readDecision(JSON.stringify({ ...DAILY, title: '北京 Shorts', rule: { freq: 'daily', time: '08:00', timezone: 'Asia/Shanghai' } }), [ops, dev]);
+  expect(await say('每天北京时间早上 8 点再做一支', { 'x-timezone': 'Australia/Sydney' })).toContain('每天 08:00（Asia/Shanghai 时间）');
+  // A zone that is not one is not believed: the calendar's default.
+  next = readDecision(JSON.stringify({ ...DAILY, title: '第三支' }), [ops, dev]);
+  expect(await say('每天下午 2 点再做第三支', { 'x-timezone': 'Mars/Olympus' })).toContain('（Pacific/Auckland 时间）');
 });

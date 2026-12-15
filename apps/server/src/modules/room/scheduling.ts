@@ -29,6 +29,8 @@ export interface ScheduleAskContext {
   /** The person who asked, in their own words: their rights decide what may be done. */
   person: { userId: string; roles: readonly string[] };
   ask: ScheduleAsk;
+  /** The IANA time zone of the person who asked (their browser's): the times they say are in it. */
+  timezone?: string;
   /** Set when a digital employee asks: it schedules and changes only its own work. */
   selfEmployeeId?: string;
 }
