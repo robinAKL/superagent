@@ -258,3 +258,18 @@ it('a time said in the group is in the person\'s own time zone; another zone onl
   next = readDecision(JSON.stringify({ ...DAILY, title: '第三支' }), [ops, dev]);
   expect(await say('每天下午 2 点再做第三支', { 'x-timezone': 'Mars/Olympus' })).toContain('（Pacific/Auckland 时间）');
 });
+
+it('a schedule made in another zone moves to the person\'s own when they say a new time', async () => {
+  let next: Decision | null = readDecision(JSON.stringify({ ...DAILY, rule: { freq: 'daily', time: '08:00', timezone: 'Asia/Shanghai' } }), [ops, dev]);
+  const { say } = await setup(() => next);
+  expect(await say('每天早上 8 点做一支 Shorts')).toContain('每天 08:00（Asia/Shanghai 时间）');
+  // The person is in Auckland and names their own place: the model leaves the zone out, the platform applies theirs.
+  next = { schedule: { op: 'update', target: '每日 Shorts', rule: { freq: 'daily', time: '08:00' } } };
+  expect(await say('把「每日 Shorts」改成新西兰时间每天 8:00', { 'x-timezone': 'Pacific/Auckland' })).toContain('已更新「每日 Shorts」：每天 08:00（Pacific/Auckland 时间）');
+  expect((await schedulesState.current.listFor(tenantId))[0]!.rule.timezone).toBe('Pacific/Auckland');
+  // With no zone known (an old client), a new time keeps the schedule's own zone.
+  next = { schedule: { op: 'update', target: '每日 Shorts', rule: { freq: 'daily', time: '09:00', timezone: 'Asia/Shanghai' } } };
+  await say('改成北京时间 9 点');
+  next = { schedule: { op: 'update', target: '每日 Shorts', rule: { freq: 'daily', time: '10:00' } } };
+  expect(await say('改成 10 点')).toContain('每天 10:00（Asia/Shanghai 时间）');
+});
