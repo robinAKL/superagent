@@ -152,6 +152,8 @@ const SYSTEM = [
   '  person\'s own time zone ("personTimezone" when given), which the platform applies by itself: leave "timezone" out.',
   '  Add "timezone" (an IANA name) ONLY when the person\'s own words name another place or time zone ("北京时间",',
   '  "London time"). Never infer one from the language they write in, the products or the platforms they mention.',
+  '  When the person asks to move a schedule to a place\'s time ("改成新西兰时间每天 8:00"), that is an update with the',
+  '  full "rule" (its "freq" and "time", and "timezone" unless the place is the person\'s own).',
   '  "employeeId" is the one employee who does it each time. When each run needs several employees of the group',
   '  (one finds, another writes, a third publishes), or the person says the group / everyone / 大家 / 群里的数字员工',
   '  should do it, give "employeeId":"group" instead: at each time you divide that run among the employees yourself,',

@@ -238,7 +238,9 @@ export async function handleRoomSchedule(context: ScheduleAskContext): Promise<{
     // update: a new time, new wording of the work, another employee, a new name.
     const employeeId = context.selfEmployeeId ? undefined : ask.group ? WHOLE_GROUP : ask.employeeId;
     if (employeeId && !mayFor(employeeId === WHOLE_GROUP ? null : employeeId)) return refused(employeeId === WHOLE_GROUP ? null : employeeId);
-    const rule = ask.rule === undefined ? undefined : parseRule(ask.rule, row.rule.timezone);
+    // A new time is said in the person's own zone, as when the schedule was made ("改成新西兰时间每天 8:00" from
+    // Auckland names no other place); with no zone known, the schedule keeps its own.
+    const rule = ask.rule === undefined ? undefined : parseRule(ask.rule, validZone(context.timezone) ? context.timezone : row.rule.timezone);
     if (ask.rule !== undefined && !rule) return { ok: false, text: '我没看懂新的时间。请说清楚，例如「改到每天 15:30」。' };
     const next = await service.act(actor, employees, row.id, 'update', {
       ...(rule ? { rule } : {}), ...(ask.work ? { work: ask.work } : {}), ...(ask.doneWhen ? { doneWhen: ask.doneWhen } : {}),
