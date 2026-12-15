@@ -64,7 +64,6 @@ export interface RoomContext {
 export interface RoomBrainInput {
   tenantId: string;
   body: string;
-  routingOnly?: boolean;
   divide?: boolean;
   /** The group the message was posted in. */
   room?: RoomContext;
@@ -76,7 +75,7 @@ export interface RoomBrainInput {
   tasks?: { code: string; title: string; status: string; employee: string; minutesInState?: number; retries?: number }[];
   /** The scheduled (repeating) work that runs in this group. */
   schedules?: RoomScheduleLine[];
-  /** Recent conversation, oldest first. `name` is the employee that spoke, when one did. */
+  /** Recent conversation (the last 30 messages at most), oldest first. `name` is the employee that spoke, when one did. */
   history: { from: 'user' | 'super-agent' | 'employee'; name?: string; text: string }[];
   /** The employees the message @names, by name: the person addressed (part of) it to them. */
   named?: string[];
@@ -172,6 +171,17 @@ const SYSTEM = [
   '- When a message could be either, do not assign. Reply with your view in a sentence or two and end by asking, for',
   '  example: 「要我交给 @开发 来做吗？」 The person\'s yes ("好", "可以", "交给他吧", "做吧") is then the request:',
   '  assign what you proposed, taking the details from the conversation.',
+  '- A short yes or go-ahead ("好", "可以", "好，继续", "按这个来", "开始吧", "就这么办") right after a plan or a',
+  '  proposal in "conversation" approves THAT plan, whoever wrote it (you or an employee). It is a request for work:',
+  '  "assign" with "assignments", following the division of work the plan itself states (who does which part, e.g. its',
+  '  「分工建议」); when the plan names no division, split it by duty. Restate each piece in full from the plan so it',
+  '  can be read alone. Never answer such a message with only an acknowledgement ("好的。"), and never ask who should',
+  '  do it when the plan already says so. This comes before "hand": an approved plan with work for several employees',
+  '  is assigned to each of them, not handed back to the one who wrote it.',
+  '- "继续" / "接着做" when no task it could mean is unfinished: go on with the latest plan or proposal in',
+  '  "conversation" in the same way. When an unfinished or failed task is meant, use "continue" for that task.',
+  '- A greeting, thanks, "好" or "收到" with nothing pending before it (no plan, proposal or question waiting for the',
+  '  person\'s answer) gets one short friendly sentence, or "silent" when it is plainly said to someone else.',
   '- You are not the middleman of a conversation between a person and an employee. When the message goes on with what',
   '  an employee just said or reported, "hand" it to that employee: do not answer it yourself, do not read the',
   '  employee\'s report back, do not rewrite it into a task. Prefer "hand" over "reply" whenever the answer depends on',
@@ -461,7 +471,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
         // Deciding what a message wants is a small judgement: a reasoning model need not think long.
         effort: 'low',
         messages: [
-          { role: 'system', content: SYSTEM + (input.routingOnly ? '\nFor this group owner, route professional questions to an employee (consult/hand). Only answer coordination questions.' : '') + (input.divide ? '\nThe person explicitly asks to divide the work now. Use assignments for several employees, or state what must be clarified.' : '') },
+          { role: 'system', content: SYSTEM + (input.divide ? '\nThe person explicitly asks to divide the work now. Use assignments for several employees, or state what must be clarified.' : '') },
           { role: 'user', content: brainPayload({
             message: input.body,
             named: input.named ?? [],
@@ -470,7 +480,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
               : { name: 'company room', purpose: '', kind: 'company room (everyone)' },
             employees,
             platformSources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })),
-            conversation: input.history.slice(-12),
+            conversation: input.history.slice(-30),
             tasks: (input.tasks ?? []).slice(-40),
             schedules: (input.schedules ?? []).slice(0, 30),
             background: (input.background ?? []).slice(0, 6),

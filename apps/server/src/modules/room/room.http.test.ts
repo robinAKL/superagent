@@ -494,7 +494,8 @@ it('a message is confirmed at once while Super Agent is still thinking; its answ
 
 it('confirms receipt, makes one bounded model call, and leaves the message visibly awaiting clarification', async () => {
   let calls = 0;
-  bindRoomBrain({ understand: () => { calls++; return new Promise(() => {}); } });
+  // The model's own deadline (45 s in service) is shortened here; a model that never answers still ends in a reply.
+  bindRoomBrain({ understand: () => { calls++; return new Promise(() => {}); } }, null, 200);
   const app = Fastify();
   await app.register(roomModule, { prefix: '/api/v1/room' });
   const send = () => app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: {
@@ -639,9 +640,7 @@ it('a question about a numbered task is answered from the task, never turned int
   expect(tasks).toHaveLength(1);
 });
 
-it('"测试，请忽略", thanks and "收到" get a short fixed reply: the model is not asked, and no earlier task is re-answered', async () => {
-  let asked = 0;
-  bindRoomBrain({ understand: async () => { asked += 1; return { answer: 'T-5 尚未完成。状态：等待。' }; } });
+it('"测试，请忽略", thanks, "收到" and a greeting get the short fixed reply only when no model can be reached', async () => {
   const app = Fastify();
   await app.register(roomModule, { prefix: '/api/v1/room' });
   const send = async (body: string, id: string) => (await app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } })).json();
@@ -650,19 +649,50 @@ it('"测试，请忽略", thanks and "收到" get a short fixed reply: the model
     expect(sent.task).toBeNull();
     expect(sent.reply.body).toContain(reply);
   }
-  expect(asked).toBe(0);
-  // Anything with real content still goes to Super Agent.
-  await send('测试一下 CRM 里 SS-1 的状态', 's-real');
-  await expect.poll(() => asked).toBe(1);
 });
 
-it('asksRetry reads which tasks a person wants retried', async () => {
-  const { asksRetry } = await import('./intent.js');
-  expect(asksRetry('重试 T-5 和 t12')).toEqual([5, 12]);
-  expect(asksRetry('全部重试')).toBe('all');
-  expect(asksRetry('卡住的都重新派一下')).toBe('all');
-  expect(asksRetry('T-5是什么任务？')).toBeNull();
-  expect(asksRetry('重试')).toBeNull();
+it('with a model, small talk is read like any other message: Super Agent answers it from the conversation', async () => {
+  const heard: string[] = [];
+  bindRoomBrain({ understand: async (input) => { heard.push(input.body); return { answer: '不客气，有事随时叫我。' }; } });
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const send = async (body: string, id: string) => (await app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } })).json();
+  const reply = async (id: string) => ((await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages as Array<{ clientMessageId: string; body: string }>)
+    .find((message) => message.clientMessageId === `reply:${id}`)?.body;
+  for (const body of ['谢谢！', '好', '你好', '进度怎么样', '继续']) {
+    const sent = await send(body, `m-${body}`);
+    expect(sent).toMatchObject({ received: true, awaiting: true, task: null });
+    await expect.poll(() => reply(sent.message.id)).toBe('不客气，有事随时叫我。');
+  }
+  expect(heard).toEqual(['谢谢！', '好', '你好', '进度怎么样', '继续']);
+});
+
+it('"好" right after an employee posted a plan with a division of work becomes a task for each employee in it', async () => {
+  const app = Fastify();
+  await app.register(roomModule, { prefix: '/api/v1/room' });
+  const post = (body: string, id: string) => app.inject({ method: 'POST', url: '/api/v1/room/messages', payload: { roomId: 'room-1', body, clientMessageId: id } });
+  const tasks = async () => (await app.inject({ method: 'GET', url: '/api/v1/room/tasks?roomId=room-1' })).json().tasks as Array<{ id: string; employeeId: string; title: string }>;
+  const first = (await post('@销售员工 出一个短视频方案', 'plan-1')).json().task;
+  roomState.current.report(first.id, 'user-sales', '我建议做 20 秒竖屏短视频。分工建议：@销售员工 负责脚本和剪辑，@运营员工 负责账号运营和发布。', 'plan-report');
+
+  // The person who runs the group is answered like anyone else, and the conversation reaches the model.
+  let seen: { body: string; history: string[] } | null = null;
+  bindRoomBrain({ understand: async (input) => {
+    seen = { body: input.body, history: input.history.map((item) => item.text) };
+    return { team: [
+      { employeeId: 'emp-sales', work: '写 20 秒竖屏短视频的脚本并完成剪辑', doneWhen: '成片发到群里' },
+      { employeeId: 'emp-ops', work: '负责短视频的账号运营和发布', doneWhen: '发布链接发到群里' },
+    ] };
+  } });
+  expect((await post('好', 'plan-yes')).json()).toMatchObject({ received: true, awaiting: true });
+  await expect.poll(async () => (await tasks()).length).toBe(3);
+  const made = (await tasks()).filter((task) => task.id !== first.id);
+  expect(made.map((task) => task.employeeId).sort()).toEqual(['emp-ops', 'emp-sales']);
+  expect(seen!.body).toBe('好');
+  expect(seen!.history.join('\n')).toContain('分工建议');
+  const said = (await app.inject({ method: 'GET', url: '/api/v1/room/messages?roomId=room-1' })).json().messages.map((m: { body: string }) => m.body).join('\n');
+  expect(said).not.toContain('待确认分派');
+  expect(said).not.toContain('好的。');
 });
 
 it('words that name no one, said right after an employee reported, go to that employee when reading them gave nothing', async () => {

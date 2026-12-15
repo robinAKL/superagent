@@ -84,11 +84,12 @@ it('Super Agent resumes a task whose computer came back: the same task goes to L
   void worker;
 });
 
-it('"进行中的任务怎么还没完成" is answered from the board, after Super Agent has acted on it; the model is not asked', async () => {
+it('"进行中的任务怎么还没完成": Super Agent acts on the board first, then answers from it; without a model the board is read out', async () => {
   resetWorkers();
   bindRoomStore(null);
-  let asked = 0;
-  bindRoomBrain({ understand: async () => { asked += 1; return { answer: '要我把哪一项推进？' }; } });
+  // What the model is shown when it is asked: the board after Super Agent has acted on it.
+  let shown: string[] | null = null;
+  bindRoomBrain({ understand: async (input) => { shown = (input.tasks ?? []).map((task) => task.status); return { answer: '两个任务都已重新派给 @Analyst，在等电脑领取。' }; } });
   const employee: EmployeeRef = { id: employeeId, name: 'Analyst', ownerUserId: 'analyst-user', status: 'offline' };
   roomState.current = createCommandRoom(() => [employee]);
   await registerWorker(workersState.registry, {
@@ -102,20 +103,26 @@ it('"进行中的任务怎么还没完成" is answered from the board, after Sup
   await send('@Analyst 列出项目文件', 'c2');
   employee.status = 'active';
 
-  const answer = await send('进行中的任务 怎么还没完成', 'c3');
+  const asked = await send('进行中的任务 怎么还没完成', 'c3');
+  expect(asked).toMatchObject({ received: true, awaiting: true, task: null });
+  const replyTo = (id: string) => roomState.current.snapshot().messages.find((message) => message.clientMessageId === `reply:${id}`)?.body;
+  await expect.poll(() => replyTo(asked.message.id)).toBe('两个任务都已重新派给 @Analyst，在等电脑领取。');
+  expect(shown).toHaveLength(2);
+  expect(shown!.join('\n')).toContain('等电脑领取'); // both resumed by the pass that ran first
+
+  // No model to ask: the board itself is the answer.
+  bindRoomBrain(null);
+  const answer = await send('进行中的任务 怎么还没完成', 'c4');
   expect(answer.task).toBeNull();
   expect(answer.reply.body).toContain('看板上还有 2 个未完成');
-  expect(answer.reply.body).toContain('等电脑领取'); // both resumed by the pass that ran first
+  expect(answer.reply.body).toContain('等电脑领取');
   expect(answer.reply.body).not.toContain('settings.json');
-  expect(asked).toBe(0);
-  bindRoomBrain(null);
 });
 
-it('"好了吗" is answered from the board, not by the model', async () => {
+it('"好了吗" is answered from the board when no model can be reached', async () => {
   resetWorkers();
   bindRoomStore(null);
-  let asked = 0;
-  bindRoomBrain({ understand: async () => { asked += 1; return { answer: '要我检查 Link 吗？' }; } });
+  bindRoomBrain(null);
   const employee: EmployeeRef = { id: employeeId, name: 'Analyst', ownerUserId: 'analyst-user', status: 'active' };
   roomState.current = createCommandRoom(() => [employee]);
   await registerWorker(workersState.registry, {
@@ -129,8 +136,6 @@ it('"好了吗" is answered from the board, not by the model', async () => {
   for (const [i, question] of ['好了吗', '都完成了吗？', '怎么样了'].entries()) {
     expect((await send(question, `q${i}`)).reply.body).toContain('看板上还有 1 个未完成');
   }
-  expect(asked).toBe(0);
-  bindRoomBrain(null);
 });
 
 it('a resumed task made under an old binding goes to the employee’s current binding', async () => {

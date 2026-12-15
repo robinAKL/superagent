@@ -1694,7 +1694,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                   <h3>{t(label)} <span>{list.length}</span></h3>
                   {key === 'attention' ? <p className="room-lane-hint">{t('员工没做成或在等人：点开任务，补充说明后重试，或取消。')}</p> : null}
                   {list.map((task) => (
-                    <button type="button" className="exec-task" key={task.id} data-task={task.id} data-status={task.status} aria-current={openTaskId === task.id ? 'true' : undefined} onClick={() => openTaskDrawer(task.id)}>
+                    <button type="button" className="exec-task" key={task.id} data-task={task.id} data-status={task.status} title={task.title} aria-current={openTaskId === task.id ? 'true' : undefined} onClick={() => openTaskDrawer(task.id)}>
                       <span className="room-task-code">{taskCode(task)} · @{employeeName(employees, task.employeeId, lang)}</span>
                       <strong>{task.title}</strong>
                       <span className={`room-task-state${task.status === 'waiting' ? ` is-${taskWaitKind(task) === 'not_done' ? 'not-done' : taskWaitKind(task) === 'blocked' ? 'blocked' : 'waiting'}` : ''}`}>{taskLine(task, employees, lang)}</span>
@@ -1710,7 +1710,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                   <ul>
                     {doneShown.map((task) => (
                       <li key={task.id}>
-                        <button type="button" className="outcome-message-card" data-outcome="summary-message" data-task={task.id} data-status={task.status}
+                        <button type="button" className="outcome-message-card" data-outcome="summary-message" data-task={task.id} data-status={task.status} title={task.title}
                           aria-current={openTaskId === task.id ? 'true' : undefined}
                           onClick={() => { if (task.messageId) jumpTo(task.messageId); setOpenTaskId(task.id); }}>
                           <Icon name="check" size={14} /><span className="sr-only">{taskStatusLabel(task, lang)}</span><span>{taskCode(task)}</span> <span className="room-done-title">{task.title}</span>
@@ -1731,7 +1731,7 @@ function RoomConversation({ roomId, switcher, onViewer, direct = null }: {
                     </button>
                   ) : <h3>{t('已取消')} <span>{cancelledTasks.length}</span></h3>}
                   {cancelledOpen ? cancelledTasks.map((task) => (
-                    <button type="button" className="exec-task" key={task.id} data-task={task.id} data-status={task.status} onClick={() => openTaskDrawer(task.id)}>
+                    <button type="button" className="exec-task" key={task.id} data-task={task.id} data-status={task.status} title={task.title} onClick={() => openTaskDrawer(task.id)}>
                       <span className="room-task-code">{taskCode(task)}</span>
                       <strong>{task.title}</strong>
                     </button>

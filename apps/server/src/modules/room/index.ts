@@ -306,9 +306,10 @@ export function startRoomSupervisor(everyMs = 60_000): () => void {
   return () => clearInterval(timer);
 }
 
-export function bindRoomBrain(brain: RoomBrain | null, lookups: RoomLookups | null = null): void {
+export function bindRoomBrain(brain: RoomBrain | null, lookups: RoomLookups | null = null, deadlineMs = BRAIN_DEADLINE_MS): void {
   roomBrain = brain;
   roomLookups = lookups;
+  brainDeadlineMs = deadlineMs;
 }
 
 /** Per company: the rows as this process last wrote or loaded them, so a save writes only what changed. */
@@ -562,11 +563,15 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   // one-to-one chat it is the employee's latest stuck task, and nothing is said (the task card shows it).
   let continued: string | null | undefined;
   const fresh = !room.hasClientMessage(body.roomId, body.clientMessageId);
+  // Super Agent reads the message itself (with the conversation around it) whenever its model can be reached.
+  const canThink = roomBrain !== null && header(req.headers, 'x-model-available') !== 'false' && !oneToOne;
   if (aboutTask === null && !body.followupTo && fresh && asksRetryLast(room.workOf(body.body, roomId))) {
     const last = room.latestStuck(viewer, roomId, body.body);
     const said = last ? await retryAndSay(viewer, roomId, { taskId: last.id }) : null;
     if (last && said) { body.followupTo = last.id; continued = said; }
-    else if (!names(body.body)) aboutTask = '没有可以重试的未完成任务。';
+    // Nothing is stuck: "继续" then goes on with what was just discussed (a plan, a proposal), which Super Agent
+    // reads from the conversation. Only without a model is it answered from the board alone.
+    else if (!names(body.body) && !canThink) aboutTask = '没有可以重试的未完成任务。';
   }
   // In a one-to-one chat the person talks to the employee as they would to someone at work: what they say while it is
   // busy is for the work in hand. It is added to that task, the run stops and starts again with it, so the employee
@@ -591,13 +596,15 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
       continued = said ? `已把你的补充加到原任务，没有新建任务。\n${said}` : '已把你的补充记到原任务上；它现在没有电脑能接，接上后会带着补充一起做。';
     }
   }
-  // "进行中的任务怎么还没完成", "看板": Super Agent acts on the board first, then reads it out.
+  // "进行中的任务怎么还没完成", "看板": Super Agent acts on the board first, then answers from it. Without a model
+  // the board is read out as it is.
   if (aboutTask === null && !body.followupTo && !names(body.body) && !room.hasClientMessage(body.roomId, body.clientMessageId) && asksBoard(body.body)) {
     await superviseRoom();
-    aboutTask = roomState.current.boardSummary(viewer, body.roomId);
+    if (!canThink) aboutTask = roomState.current.boardSummary(viewer, body.roomId);
   }
-  // Greetings, thanks and "测试，请忽略" get a fixed short reply: the model would answer what came before them.
-  const smallTalk = isGreeting(body.body) || smallTalkReply(body.body) !== null;
+  // Greetings, thanks, "好" and "测试，请忽略" are read like any other message: "好" right after a plan approves that
+  // plan, which only the conversation can tell. The fixed short replies are for when no model can be reached.
+  const smallTalk = !canThink && (isGreeting(body.body) || smallTalkReply(body.body) !== null);
   // A message that @mentions an employee goes straight to that employee, who answers it themselves: Super Agent does
   // not answer in an employee's place. Super Agent reads only the messages that name nobody.
   // It also reads a message that names an employee but may not be all theirs (see namesButMayBeShared): it tells
@@ -676,14 +683,13 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
     const task = message.taskIds.length ? room.listTasks(viewer, roomId).find((item) => item.id === message.taskIds.at(-1)) : undefined;
     return task ? room.roster(viewer, roomId).find((employee) => employee.id === task.employeeId)?.name : undefined;
   };
-  const history: RoomBrainInput['history'] = room.eventsAfter(roomId, 0, viewer).filter((message) => message.seq < posted.seq).slice(-12).map((message) => {
+  const history: RoomBrainInput['history'] = room.eventsAfter(roomId, 0, viewer).filter((message) => message.seq < posted.seq).slice(-30).map((message) => {
     const from = message.authorUserId === 'super-agent' ? 'super-agent' as const
       : message.kind === 'report' || message.clientMessageId.startsWith('worker-') || message.authorUserId !== viewer.userId ? 'employee' as const : 'user' as const;
     const name = from === 'employee' ? speaker(message) : undefined;
     return { from, ...(name ? { name } : {}), text: message.body.slice(0, 1500) };
   });
   const named = room.namedIn(text, roomId);
-  const routingOnly = named.length === 0 && room.canManageRoom(roomId, viewer);
   const divide = named.length === 0 && asksToDistribute(text);
   await (async () => {
     let understood: import('./brain.js').Understood | null = null;
@@ -699,25 +705,21 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
         ...(task.watch ? { minutesInState: Math.max(0, Math.round((now - new Date(task.watch.since).getTime()) / 60_000)), retries: task.watch.attempts } : {}),
       }));
       const [sources, background, schedules] = await Promise.all([
-        !routingOnly && req.user && roomLookups ? routingDeadline(lookupSources(req.user, roomId)).then((value) => value ?? []) : [],
+        req.user && roomLookups ? routingDeadline(lookupSources(req.user, roomId)).then((value) => value ?? []) : [],
         req.user ? routingDeadline(backgroundFor(req.user, roomId, roster, text)).then((value) => value ?? []) : [],
         roomScheduling.list ? routingDeadline(roomScheduling.list(tenantId, roomId).catch(() => [])).then((value) => value ?? []) : [],
       ]);
       const ask = (body: string) => roomBrain!.understand({
         // Employees whose computer was removed take no new work.
         tenantId, body, room: roomContext(roomId), roster: roster.filter((employee) => !employee.retired), sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
-        named, schedules, routingOnly, divide,
+        named, schedules, divide,
       });
-      let decision = await routingDeadline(ask(text));
+      let decision = await routingDeadline(ask(text), brainDeadlineMs);
       // "你拆分下任务，分配给员工": the person asks Super Agent itself to divide the work. Staying out ("pass" with no one
       // named, "silent") needs a visible clarification, without spending a second model call.
       const stayedOut = (value: typeof decision) => Boolean(value && ('pass' in value || 'silent' in value));
       if (divide && (!decision || stayedOut(decision))) {
         decision = { answer: '待确认分派：这次没能拆出来。请补充各部分的范围，或直接 @ 员工。' };
-      } else if (routingOnly && decision && 'silent' in decision) {
-        decision = { answer: '已接收。' };
-      } else if (routingOnly && decision && ('ask' in decision || ('answer' in decision && !divide))) {
-        decision = null;
       }
       // "pass" means "for the employees this message names": with no one named it would reach no one.
       if (!named.length && decision && 'pass' in decision) decision = null;
@@ -791,10 +793,18 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
   })();
 }
 
-async function routingDeadline<T>(promise: Promise<T>): Promise<T | null> {
+/**
+ * How long Super Agent's own reading of a message may take. The lookups around it (sources, knowledge, schedules) keep
+ * the short deadline: they only add to what it reads. Five seconds for the model itself cut off most answers of a
+ * reasoning model, and the person got the fixed "待确认分派" instead of an answer.
+ */
+const BRAIN_DEADLINE_MS = 45_000;
+let brainDeadlineMs = BRAIN_DEADLINE_MS;
+
+async function routingDeadline<T>(promise: Promise<T>, ms = 5_000): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([promise, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 5_000); })]);
+    return await Promise.race([promise, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); })]);
   } finally {
     clearTimeout(timer);
   }

@@ -255,8 +255,9 @@ it('a step that is cancelled blocks what waited for its result, for whoever aske
 
   const before = roomState.current.eventsAfter('room-1', 0, owner).length;
   await s.say('老王，中午午饭一起吃吗');
-  expect(roomState.current.eventsAfter('room-1', 0, owner).length).toBe(before + 2);
-  expect(roomState.current.eventsAfter('room-1', 0, owner).at(-1)?.body).toBe('已接收。');
+  // Said to a colleague, not to Super Agent or an employee: only the message itself is added, whoever runs the group.
+  expect(roomState.current.eventsAfter('room-1', 0, owner).length).toBe(before + 1);
+  expect(roomState.current.eventsAfter('room-1', 0, owner).at(-1)?.body).toBe('老王，中午午饭一起吃吗');
   expect(roomState.current.listTasks(owner)).toHaveLength(2);
 });
 

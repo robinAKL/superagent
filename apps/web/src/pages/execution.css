@@ -934,3 +934,17 @@
 /* When each message was sent or arrived: beside the name for others, under the bubble's text for your own. */
 .room-msg-time { font-size: 11px; color: var(--color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .room-msg-time-mine { display: block; margin-top: 2px; text-align: right; }
+
+/* The board is a list to scan, not to read: every task is the same height whatever was typed to make it. A title
+   shows two lines at most on a card and one line in the delivered list; the whole of it is in the task's drawer (a
+   click) and in its tooltip. A task made from a long message used to fill the column with its instructions. */
+.room .room-task-list .exec-task { width: 100%; min-width: 0; }
+.room .room-task-list .exec-task strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; line-height: 1.4; }
+.room .room-task-list .exec-task .room-task-code,
+.room .room-task-list .exec-task .room-task-state:not(.is-refused) { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room .room-task-list .exec-task .room-task-state.is-refused { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.room-task-group.is-done .outcome-message-card { align-items: center; min-width: 0; }
+.room-task-group.is-done .outcome-message-card .icon { margin-top: 0; }
+.room-task-group.is-done .outcome-message-card .room-done-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-task-group.is-done ul, .room-task-group.is-done li { min-width: 0; }
+

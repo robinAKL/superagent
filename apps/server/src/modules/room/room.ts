@@ -1364,6 +1364,9 @@ export class CommandRoom {
     // Not for Super Agent or the employees (people talking to each other): nothing is said.
     if (!employee && understood && ('silent' in understood || 'pass' in understood)) return { message, reply: null, task: null, duplicate: false };
     if (!employee) {
+      // What Super Agent made of the message, read with the conversation around it, comes before any fixed wording:
+      // "好" after a plan is not small talk. The fixed replies below are for when it read nothing (no model, too slow).
+      if (understood && 'answer' in understood && understood.answer.trim()) return noTask(understood.answer.trim());
       if (isGreeting(body)) {
         const team = this.roster(author, input.roomId).filter((item) => item.status !== 'paused').slice(0, 6).map((item) => `@${item.name}`);
         return noTask(team.length
@@ -1373,7 +1376,6 @@ export class CommandRoom {
       const small = smallTalkReply(body);
       if (small) return noTask(small);
       if (asksAvailability(body)) return noTask(this.availability(author, input.roomId));
-      if (understood && 'answer' in understood && understood.answer.trim()) return noTask(understood.answer.trim());
       if (isExternalAction(body)) return noTask('这是付款类动作。请先补充具体对象（收款方或单号）、金额和依据，再 @数字员工，我才会建任务。');
       const names = this.roster(author, input.roomId).filter((item) => item.status !== 'paused').slice(0, 3).map((item) => `@${item.name}`);
       return noTask(names.length
