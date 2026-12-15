@@ -7,7 +7,7 @@ import { roomScheduling, type ScheduleAskContext } from '../room/scheduling.js';
 import { formatInTimeZone, pad } from '../sop/zoned-time.js';
 import { queueRoomDispatch, resolveRoomDispatch } from '../workers/index.js';
 import { takeOverHooks } from '../workers/own-employee.js';
-import { describeRule, nextOccurrences, parseRule, type Occurrence, type ScheduleRule } from './rule.js';
+import { DEFAULT_TIMEZONE, describeRule, nextOccurrences, parseRule, validZone, type Occurrence, type ScheduleRule } from './rule.js';
 import { MemoryScheduleStore, ScheduleError, ScheduleService, WHOLE_GROUP, isManager, type EmployeeInfo, type Schedule, type ScheduleStore, type SuggestedSchedule } from './schedules.js';
 
 /** The command room Super Agent posts scheduled starts in (the web app's single room). */
@@ -189,7 +189,8 @@ export async function handleRoomSchedule(context: ScheduleAskContext): Promise<{
       const whole = !context.selfEmployeeId && ask.group === true;
       const employeeId = whole ? null : context.selfEmployeeId ?? ask.employeeId ?? (employees.length === 1 ? employees[0]!.id : undefined);
       if (!whole && (!employeeId || !employees.some((item) => item.id === employeeId))) return { ok: false, text: '要交给哪位数字员工来做？请 @ 它再说一次。' };
-      const rule = parseRule(ask.rule);
+      // "每天早上 8 点" is 8 in the morning where the person is, unless they named another place.
+      const rule = parseRule(ask.rule, validZone(context.timezone) ? context.timezone : DEFAULT_TIMEZONE);
       if (!rule) return { ok: false, text: '我没看懂时间。请说清楚，例如「每天 14:00」「每周一、三 9:00」「每月 1 日 10:00」。' };
       const work = ask.work ?? ask.title ?? '';
       const title = (ask.title ?? work).replace(/\s+/g, ' ').slice(0, 60);

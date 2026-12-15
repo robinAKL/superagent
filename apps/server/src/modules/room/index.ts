@@ -639,7 +639,7 @@ export async function receiveRoomMessage(req: RoomMessageRequest, reply: RoomMes
   if (!posted.duplicate && attachments.length) await documentStore().attach(tenantId, attachments.map((file) => file.id), posted.message.id);
   await flushRoom();
   if (room.isAwaitingAnswer(posted.message.id) && posted.message.authorUserId === viewer.userId) {
-    startMessageAnswer({ viewer, user: req.user, tenantId, roomId, posted: posted.message, text: posted.message.body });
+    startMessageAnswer({ viewer, user: req.user, tenantId, roomId, posted: posted.message, text: posted.message.body, timezone: header(req.headers, 'x-timezone').slice(0, 64) || undefined });
     return { ...posted, received: true, awaiting: true };
   }
   for (const task of posted.tasks ?? [posted.task]) await dispatch(task);
@@ -669,9 +669,11 @@ function startMessageAnswer(input: Parameters<typeof answerWithBrain>[0]): void 
  * answerDeferred(), with the same checks as an immediate answer. Also used after a restart for the messages it was
  * still reading when the process stopped (answerAwaiting).
  */
-async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }: {
+async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text, timezone }: {
   viewer: Viewer; user: import('@superagent/shared').UserContext | undefined; tenantId: string; roomId: string;
   posted: import('./room.js').RoomMessage; text: string;
+  /** The person's own time zone, as their browser gave it; none after a restart (the calendar's default then). */
+  timezone?: string;
 }): Promise<void> {
   const room = roomState.current;
   const req = { user };
@@ -712,7 +714,7 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
       const ask = (body: string) => roomBrain!.understand({
         // Employees whose computer was removed take no new work.
         tenantId, body, room: roomContext(roomId), roster: roster.filter((employee) => !employee.retired), sources: sources.map(({ id, name, endpoint }) => ({ id, name, endpoint })), tasks, history, background,
-        named, schedules, divide,
+        named, schedules, divide, ...(timezone ? { timezone } : {}),
       });
       let decision = await routingDeadline(ask(text), brainDeadlineMs);
       // "你拆分下任务，分配给员工": the person asks Super Agent itself to divide the work. Staying out ("pass" with no one
@@ -750,7 +752,7 @@ async function answerWithBrain({ viewer, user, tenantId, roomId, posted, text }:
         // Repeating work goes on the calendar, which starts it at each time. In a one-to-one chat Super Agent does
         // not speak: the words go to the employee as they are, and it sets the schedule up with its own tool.
         understood = room.isDirect(roomId) || !roomScheduling.handle ? null
-          : { answer: (await roomScheduling.handle({ tenantId, roomId, person: { userId: viewer.userId, roles: viewer.roles }, ask: decision.schedule })).text };
+          : { answer: (await roomScheduling.handle({ tenantId, roomId, person: { userId: viewer.userId, roles: viewer.roles }, ask: decision.schedule, ...(timezone ? { timezone } : {}) })).text };
       } else if (decision && 'follow' in decision) {
         // The message adds to a task on the board: that task takes the note and is sent again; no new task.
         const open = roomState.current.taskByNumber(viewer, roomId, decision.follow.task);

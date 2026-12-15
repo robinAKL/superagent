@@ -22,6 +22,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<{ st
   else if (devUser) headers['x-dev-user'] = devUser;
   const company = chosenCompany();
   if (company && !headers['x-tenant']) headers['x-tenant'] = company;
+  // Where the person is: "每天早上 8 点" said to Super Agent means 8 o'clock there.
+  try { const zone = Intl.DateTimeFormat().resolvedOptions().timeZone; if (zone && !headers['x-timezone']) headers['x-timezone'] = zone; } catch { /* no zone: the server's default */ }
   const res = await fetch(path, { ...init, headers });
   const body = (await res.json().catch(() => ({}))) as T;
   return { status: res.status, body };

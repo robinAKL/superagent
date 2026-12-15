@@ -81,6 +81,8 @@ export interface RoomBrainInput {
   named?: string[];
   /** Knowledge that bears on the message (see BackgroundNote). */
   background?: BackgroundNote[];
+  /** The person's IANA time zone: the clock times they say are in it. */
+  timezone?: string;
 }
 
 export interface RoomBrain {
@@ -146,8 +148,10 @@ const SYSTEM = [
   '  trigger it. "title" is a short name; "work" is what the employee does EACH time, written so it can be read alone,',
   '  with every detail from the conversation; "doneWhen" says what one run must produce. "rule": "freq" is daily, weekly',
   '  (with "weekdays":[1-7], 1 = Monday), monthly (with "monthDay", -1 = last day) or yearly (with "month" and',
-  '  "monthDay"); "time" is 24-hour HH:MM; weekdays-only is {"freq":"daily","weekdays":[1,2,3,4,5]}. Add "timezone" (an',
-  '  IANA name) only when the person names another place; otherwise leave it out.',
+  '  "monthDay"); "time" is 24-hour HH:MM; weekdays-only is {"freq":"daily","weekdays":[1,2,3,4,5]}. Clock times are in the',
+  '  person\'s own time zone ("personTimezone" when given), which the platform applies by itself: leave "timezone" out.',
+  '  Add "timezone" (an IANA name) ONLY when the person\'s own words name another place or time zone ("北京时间",',
+  '  "London time"). Never infer one from the language they write in, the products or the platforms they mention.',
   '  "employeeId" is the one employee who does it each time. When each run needs several employees of the group',
   '  (one finds, another writes, a third publishes), or the person says the group / everyone / 大家 / 群里的数字员工',
   '  should do it, give "employeeId":"group" instead: at each time you divide that run among the employees yourself,',
@@ -484,6 +488,7 @@ export function gatewayBrain(gateway: Gateway, timeoutMs = 40_000, onMiss: (why:
             tasks: (input.tasks ?? []).slice(-40),
             schedules: (input.schedules ?? []).slice(0, 30),
             background: (input.background ?? []).slice(0, 6),
+            ...(input.timezone ? { personTimezone: input.timezone } : {}),
           }) },
         ],
       });
