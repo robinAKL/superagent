@@ -156,11 +156,12 @@ export class ScheduleService {
   }
 
   /**
-   * The calendar a person sees: owners and admins see every schedule; anyone else only those carried out by employees
-   * they are responsible for (never suggestions, which are for managers to decide).
+   * The calendar a person sees: owners and admins see every schedule; anyone else those carried out by employees
+   * they are responsible for and those of the groups they are in (never suggestions, which are for managers to decide).
    */
-  async calendar(viewer: Viewer, employees: EmployeeInfo[], from: number, to: number) {
-    const rows = (await this.store.list(viewer.tenantId)).filter((row) => row.status !== 'dismissed' && this.visible(viewer, employees, row));
+  async calendar(viewer: Viewer, employees: EmployeeInfo[], from: number, to: number, seesRoom: (roomId: string) => boolean = () => false) {
+    const rows = (await this.store.list(viewer.tenantId)).filter((row) => row.status !== 'dismissed'
+      && (this.visible(viewer, employees, row) || (row.status !== 'suggested' && !!row.roomId && seesRoom(row.roomId))));
     const runs = await this.store.runs(viewer.tenantId, new Date(from).toISOString(), new Date(to).toISOString());
     const now = this.now();
     return rows.map((row) => {

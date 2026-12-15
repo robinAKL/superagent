@@ -293,7 +293,9 @@ export const schedulesModule: FastifyPluginAsync = async (app) => {
       catch (error) { console.warn(`schedule suggestions failed: ${error instanceof Error ? error.message : String(error)}`); }
     }
     const employees = employeesFor(user);
-    const schedules = await schedulesState.current.calendar(user, employees, from, to);
+    // A group's schedule (set up in its conversation, often for the whole group) is on the calendar of everyone in it.
+    const viewer = { userId: user.userId, roles: user.roles, projectScopes: user.projectScopes };
+    const schedules = await schedulesState.current.calendar(user, employees, from, to, (roomId) => roomState.current.isOpenRoom(roomId) && roomState.current.canSee(roomId, viewer));
     const visibleEmployees = manager ? employees : employees.filter((item) => item.ownerUserId === user.userId);
     return {
       canManage: manager,
