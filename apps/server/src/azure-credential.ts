@@ -8,10 +8,29 @@ import { ClientAssertionCredential, DefaultAzureCredential, type TokenCredential
  *   federated credential on the app registration AZURE_CLIENT_ID in AZURE_TENANT_ID.
  */
 export function azureCredential(env: NodeJS.ProcessEnv = process.env): TokenCredential {
-  if (env.AZURE_FEDERATION !== 'fly') return new DefaultAzureCredential();
-  if (!env.AZURE_TENANT_ID || !env.AZURE_CLIENT_ID) throw new Error('AZURE_FEDERATION=fly needs AZURE_TENANT_ID and AZURE_CLIENT_ID');
-  return new ClientAssertionCredential(env.AZURE_TENANT_ID, env.AZURE_CLIENT_ID, () => flyAssertion());
+  // One credential per process, so its token cache is shared and startup does not fetch a token per module.
+  if (env === process.env && shared) return shared;
+  let credential: TokenCredential;
+  if (env.AZURE_FEDERATION !== 'fly') credential = new DefaultAzureCredential();
+  else {
+    if (!env.AZURE_TENANT_ID || !env.AZURE_CLIENT_ID) throw new Error('AZURE_FEDERATION=fly needs AZURE_TENANT_ID and AZURE_CLIENT_ID');
+    credential = new ClientAssertionCredential(env.AZURE_TENANT_ID, env.AZURE_CLIENT_ID, cachedFlyAssertion);
+  }
+  if (env === process.env) shared = credential;
+  return credential;
 }
+let shared: TokenCredential | undefined;
+
+/** Fly rate-limits its token endpoint: reuse one assertion for a few minutes and share an in-flight request. */
+let assertion: { value: Promise<string>; until: number } | undefined;
+export function cachedFlyAssertion(fetch: () => Promise<string> = flyAssertion, now = Date.now()): Promise<string> {
+  if (assertion && now < assertion.until) return assertion.value;
+  const value = fetch();
+  assertion = { value, until: now + 4 * 60_000 };
+  value.catch(() => { if (assertion?.value === value) assertion = undefined; });
+  return value;
+}
+export function resetAzureCredentialForTests() { shared = undefined; assertion = undefined; }
 
 /** Asks the Fly Machine API, reachable only from inside the Machine, for a token addressed to Entra. */
 export function flyAssertion(socketPath = '/.fly/api'): Promise<string> {
