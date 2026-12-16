@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { BlobServiceClient } from '@azure/storage-blob';
-import { DefaultAzureCredential } from '@azure/identity';
+import { azureCredential } from '../../azure-credential.js';
 import { SourceError, type KnowledgeSourcePlugin, type UserContext } from '@superagent/shared';
 import type { DocumentIntelligenceAdapter } from '../../plugins/document-intelligence.js';
 import { confirmSource, hydrate, id, principalsOf, invalidateAnalyses, KnowledgeError, snapshot, type ParseJob } from './domain.js';
@@ -12,7 +12,7 @@ export interface BinaryDeps { blobs: BinaryStore; parser: Pick<DocumentIntellige
 const MAX_BYTES = 20 * 1024 * 1024;
 export class AzureBinaryStore implements BinaryStore {
   private container;
-  constructor(blobUrl: string) { this.container = new BlobServiceClient(blobUrl, new DefaultAzureCredential()).getContainerClient('sources'); }
+  constructor(blobUrl: string) { this.container = new BlobServiceClient(blobUrl, azureCredential()).getContainerClient('sources'); }
   async put(ref: string, bytes: Uint8Array, mimeType: string) {
     try { await this.container.getBlockBlobClient(ref).uploadData(bytes, { conditions: { ifNoneMatch: '*' }, blobHTTPHeaders: { blobContentType: mimeType }, abortSignal: AbortSignal.timeout(30_000) }); }
     catch (e) { if ((e as { statusCode?: number }).statusCode !== 409 && (e as { statusCode?: number }).statusCode !== 412) throw e; }

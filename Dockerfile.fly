@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+# Superagent on Fly.io: the normal runtime image (Dockerfile), started through infra/fly-entrypoint.sh.
+# Built by Fly's remote builder from the repo root with fly.toml.
+FROM node:22-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+RUN --mount=type=cache,target=/root/.npm npm ci --prefer-offline --no-audit --no-fund
+COPY packages packages
+COPY apps apps
+RUN npm run build && npm prune --omit=dev
+
+FROM node:22-slim AS runtime
+ENV NODE_ENV=production APP_ROLE=web PORT=8080
+WORKDIR /app
+COPY --from=build /app/package.json ./
+COPY --from=build /app/node_modules node_modules
+COPY --from=build /app/packages/shared/package.json packages/shared/
+COPY --from=build /app/packages/shared/dist packages/shared/dist
+COPY --from=build /app/apps/server/package.json apps/server/
+COPY --from=build /app/apps/server/dist apps/server/dist
+COPY --from=build /app/apps/server/migrations apps/server/migrations
+COPY --from=build /app/apps/web/dist apps/web/dist
+COPY --chmod=755 infra/fly-entrypoint.sh /usr/local/bin/fly-entrypoint
+# Starts as root only to open the identity socket; the app itself runs as node.
+ENTRYPOINT ["fly-entrypoint"]
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(process.env.APP_ROLE==='worker'?0:1))"
+CMD ["node", "apps/server/dist/index.js"]

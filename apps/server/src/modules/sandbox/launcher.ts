@@ -44,8 +44,8 @@ export class AzureJobLauncher implements SandboxLauncher {
 }
 
 async function defaultToken(): Promise<string> {
-  const { DefaultAzureCredential } = await import('@azure/identity');
-  const t = await new DefaultAzureCredential().getToken('https://management.azure.com/.default');
+  const { azureCredential } = await import('../../azure-credential.js');
+  const t = await azureCredential().getToken('https://management.azure.com/.default');
   if (!t) throw new Error('no ARM token');
   return t.token;
 }
