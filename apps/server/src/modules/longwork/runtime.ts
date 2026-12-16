@@ -29,11 +29,11 @@ export function createLongWorkDeps(runtime: Runtime, env = process.env, consumer
   let mail: MailTrigger | undefined;
   if (sources.length) {
     if (!env.MAIL_NOTIFICATION_URL) throw Error('MAIL_NOTIFICATION_URL is required');
-    let credential: import('@azure/identity').DefaultAzureCredential | undefined;
+    let credential: import('@azure/identity').TokenCredential | undefined;
     mail = new MailTrigger(work, sources, env.MAIL_NOTIFICATION_URL, {
       secret: ref => runtime.app.setupDeps.secrets.get(ref),
       token: async () => {
-        credential ??= new (await import('@azure/identity')).DefaultAzureCredential();
+        credential ??= (await import('../../azure-credential.js')).azureCredential();
         const t = await credential.getToken('https://graph.microsoft.com/.default');
         if (!t) throw Error('mail_graph_identity_unavailable'); return t.token;
       },

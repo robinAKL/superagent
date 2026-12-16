@@ -27,8 +27,8 @@ export function entraTokenProvider(): () => Promise<string> {
   let cached: { token: string; expiresOn: number } | null = null;
   return async () => {
     if (cached && cached.expiresOn - Date.now() > 5 * 60_000) return cached.token;
-    const { DefaultAzureCredential } = await import('@azure/identity');
-    const t = await new DefaultAzureCredential().getToken('https://ossrdbms-aad.database.windows.net/.default');
+    const { azureCredential } = await import('../azure-credential.js');
+    const t = await azureCredential().getToken('https://ossrdbms-aad.database.windows.net/.default');
     if (!t) throw new Error('could not obtain Entra token for PostgreSQL');
     cached = { token: t.token, expiresOn: t.expiresOnTimestamp };
     return t.token;

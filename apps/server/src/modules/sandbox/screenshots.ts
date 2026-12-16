@@ -32,8 +32,8 @@ export class InMemoryScreenshotStore implements ScreenshotStore {
 /** Blob implementation (managed identity). Container "screenshots" is private; lifecycle deletion configured in Bicep. */
 export async function createBlobScreenshotStore(blobUrl: string, retentionDays = 7): Promise<ScreenshotStore> {
   const { BlobServiceClient } = await import('@azure/storage-blob');
-  const { DefaultAzureCredential } = await import('@azure/identity');
-  const container = new BlobServiceClient(blobUrl, new DefaultAzureCredential()).getContainerClient('screenshots');
+  const { azureCredential } = await import('../../azure-credential.js');
+  const container = new BlobServiceClient(blobUrl, azureCredential()).getContainerClient('screenshots');
   return {
     async put(runId, step, png) {
       const key = `${runId}/${String(step).padStart(3, '0')}.png`;

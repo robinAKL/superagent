@@ -1,0 +1,57 @@
+name: fly-deploy
+
+# Deploys Superagent to Fly.io (app superagent4u: one web and one worker Machine, see fly.toml) on push to main,
+# or manually. Replaces the Azure Container Apps deploy (deploy.yml).
+#
+# Needs one repository secret, FLY_API_TOKEN: a deploy token limited to this app, made with
+#   fly tokens create deploy -a superagent4u --expiry 8760h
+# Until it is set, this workflow fails without changing anything.
+#
+# The web Machine runs the migrations on start (apps/server/dist/migrate.js, advisory-locked), then serves.
+# Azure access (Key Vault, Blob, Document Intelligence, PostgreSQL) uses the Machines' own Fly identity tokens;
+# see infra/fly_identity.sh. Nothing Azure-related is stored in GitHub.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      FLY_APP: superagent4u
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be  # 1.5
+
+      - name: Deploy
+        # immediate: never two web Machines at once (the command room keeps state in process memory).
+        run: flyctl deploy --remote-only --ha=false --strategy immediate --wait-timeout 5m
+
+      - name: Start any Machine left stopped
+        # A Machine that was stopped before a deploy stays stopped after it.
+        run: |
+          flyctl machines list -a "$FLY_APP" --json \
+            | jq -r '.[] | select(.state != "started") | .id' \
+            | while read -r id; do flyctl machine start "$id" -a "$FLY_APP"; done
+
+      - name: Wait for readiness
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "https://$FLY_APP.fly.dev/readyz" || true)
+            [ "$code" = 200 ] && { echo "ready"; exit 0; }
+            sleep 10
+          done
+          echo "readyz did not return 200 (last: $code)"; exit 1

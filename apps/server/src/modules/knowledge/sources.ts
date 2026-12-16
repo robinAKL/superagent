@@ -1,4 +1,4 @@
-import { DefaultAzureCredential } from '@azure/identity';
+import { azureCredential } from '../../azure-credential.js';
 import type { KnowledgeSourcePlugin, UserContext } from '@superagent/shared';
 import { hash, KnowledgeError } from './domain.js';
 import { createMailPlugin } from './plugins/mail.js';
@@ -118,7 +118,7 @@ export function parseSourceResources(raw: string | undefined): SourceResource[] 
 
 export function managedSourcePlugins(resources: SourceResource[], secrets: Pick<SecretStore, 'get'>): Record<string, KnowledgeSourcePlugin> {
   if (!resources.length) return {};
-  const credential = new DefaultAzureCredential();
+  const credential = azureCredential();
   const deps = { getToken: async () => {
     const token = await credential.getToken('https://graph.microsoft.com/.default');
     if (!token) throw Error('Graph managed identity is unavailable');

@@ -1,4 +1,4 @@
-import { DefaultAzureCredential } from '@azure/identity';
+import { azureCredential } from '../azure-credential.js';
 import { SourceError, type SourceContent, type SourceErrorKind } from '@superagent/shared';
 
 const API_VERSION = '2024-11-30';
@@ -52,7 +52,7 @@ export class DocumentIntelligenceAdapter {
         !/\.(?:cognitiveservices\.azure\.(?:com|us|cn)|api\.cognitive\.microsoft\.com)$/.test(endpoint.hostname)) {
       throw new SourceError('fatal', 'Document Intelligence requires a trusted HTTPS Azure service endpoint.');
     }
-    const credential = options.getToken ? undefined : new DefaultAzureCredential();
+    const credential = options.getToken ? undefined : azureCredential();
     this.getToken = options.getToken ?? ((scope, requestOptions) => credential!.getToken(scope, requestOptions));
     this.fetch = options.fetch ?? globalThis.fetch;
     this.maxBytes = boundedOption(options.maxBytes, 20 * 1024 * 1024, 100 * 1024 * 1024);

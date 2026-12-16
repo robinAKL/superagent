@@ -1,3 +1,10 @@
+> **Production runs on Fly.io since 2026-12-16.** App `superagent4u` (region syd): one web and one worker Machine
+> from `Dockerfile.fly`, configured in `fly.toml` and deployed by `.github/workflows/fly-deploy.yml` (needs the
+> `FLY_API_TOKEN` secret). The Machines reach the Azure services that remain (Key Vault, Blob Storage, Document
+> Intelligence, and PostgreSQL on the shared server `pg-innopro-3aenup`) with their own Fly identity tokens, which
+> Entra trusts through federated credentials on the app registration `superagent-fly`; see `infra/fly_identity.sh`.
+> The Azure Container Apps deployment below is kept for reference until those resources are deleted.
+
 # Deploying to Azure
 
 One resource group per environment (`staging`, `prod`). Everything is created by `infra/main.bicep`.

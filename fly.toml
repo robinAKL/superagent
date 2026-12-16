@@ -1,0 +1,54 @@
+# Superagent on Fly.io: one web and one worker Machine from one image. Nothing secret here.
+app = "superagent4u"
+primary_region = "syd"
+
+[build]
+  dockerfile = "Dockerfile.fly"
+  ignorefile = "Dockerfile.fly.dockerignore"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  AUTH_MODE = "entra"
+  PLATFORM_TENANT_ID = "c6430499-bdfd-5a1a-9de5-1bbb4eff79c9"
+  ENTRA_TENANT_ID = "bf5f2794-5955-495d-8355-7642cfd3b112"
+  ENTRA_CLIENT_ID = "9476c54a-4409-4458-811a-dbdbf34a7f6c"
+  # Only Azure services with a free allowance remain, reached with the Machine's own identity (no keys)
+  AZURE_FEDERATION = "fly"
+  AZURE_TENANT_ID = "bf5f2794-5955-495d-8355-7642cfd3b112"
+  AZURE_CLIENT_ID = "ba89bcc8-2628-4dda-ad80-72c7d82efc0c"
+  KEY_VAULT_URL = "https://sa-staging-kv-vuk6xlqwo3.vault.azure.net/"
+  BLOB_URL = "https://sastagingstvuk6xlqwo3ang.blob.core.windows.net/"
+  DOC_INTEL_ENDPOINT = "https://sa-staging-docintel-vuk6xlqwo3ang.cognitiveservices.azure.com/"
+  PG_HOST = "pg-innopro-3aenup.postgres.database.azure.com"   # shared with the INNOPRO website: one free server
+  PG_DATABASE = "superagent"
+  PG_USER = "superagent-fly"
+
+# Migrations run as the web Machine starts, not as a release command: a release Machine gets a random name, and
+# Entra only trusts the two named Machines. The runner takes an advisory lock, so this is safe to repeat.
+[processes]
+  web = "sh -c 'node apps/server/dist/migrate.js && APP_ROLE=web exec node apps/server/dist/index.js'"
+  worker = "sh -c 'APP_ROLE=worker exec node apps/server/dist/index.js'"
+
+[deploy]
+  strategy = "immediate"   # never two web Machines at once: the command room numbers messages in process memory
+
+[http_service]
+  processes = ["web"]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "60s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+  processes = ["web", "worker"]

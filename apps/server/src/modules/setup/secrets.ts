@@ -41,8 +41,8 @@ export class InMemorySecretStore implements SecretStore {
 /** Azure Key Vault implementation. Loaded lazily so local dev/tests need no Azure packages at runtime. */
 export async function createKeyVaultStore(vaultUrl: string): Promise<SecretStore> {
   const { SecretClient } = await import('@azure/keyvault-secrets');
-  const { DefaultAzureCredential } = await import('@azure/identity');
-  const client = new SecretClient(vaultUrl, new DefaultAzureCredential());
+  const { azureCredential } = await import('../../azure-credential.js');
+  const client = new SecretClient(vaultUrl, azureCredential());
   return {
     async put(name, value) {
       const s = await client.setSecret(name, value, { contentType: 'llm-api-key' });
