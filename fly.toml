@@ -16,7 +16,7 @@ primary_region = "syd"
   # Only Azure services with a free allowance remain, reached with the Machine's own identity (no keys)
   AZURE_FEDERATION = "fly"
   AZURE_TENANT_ID = "bf5f2794-5955-495d-8355-7642cfd3b112"
-  AZURE_CLIENT_ID = ""   # set when the Fly identity is created
+  AZURE_CLIENT_ID = "ba89bcc8-2628-4dda-ad80-72c7d82efc0c"
   KEY_VAULT_URL = "https://sa-staging-kv-vuk6xlqwo3.vault.azure.net/"
   BLOB_URL = "https://sastagingstvuk6xlqwo3ang.blob.core.windows.net/"
   DOC_INTEL_ENDPOINT = "https://sa-staging-docintel-vuk6xlqwo3ang.cognitiveservices.azure.com/"
