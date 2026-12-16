@@ -14,16 +14,18 @@ export function azureCredential(env: NodeJS.ProcessEnv = process.env): TokenCred
   if (env.AZURE_FEDERATION !== 'fly') credential = new DefaultAzureCredential();
   else {
     if (!env.AZURE_TENANT_ID || !env.AZURE_CLIENT_ID) throw new Error('AZURE_FEDERATION=fly needs AZURE_TENANT_ID and AZURE_CLIENT_ID');
-    credential = new ClientAssertionCredential(env.AZURE_TENANT_ID, env.AZURE_CLIENT_ID, cachedFlyAssertion);
+    credential = new ClientAssertionCredential(env.AZURE_TENANT_ID, env.AZURE_CLIENT_ID, () => cachedFlyAssertion());
   }
   if (env === process.env) shared = credential;
   return credential;
 }
 let shared: TokenCredential | undefined;
 
-/** Fly rate-limits its token endpoint: reuse one assertion for a few minutes and share an in-flight request. */
+/** Fly rate-limits its token endpoint: reuse one assertion for a few minutes and share an in-flight request.
+ * Takes no parameters on purpose: MSAL calls the assertion callback with its own options object. */
+export function cachedFlyAssertion(): Promise<string> { return cachedAssertion(flyAssertion, Date.now()); }
 let assertion: { value: Promise<string>; until: number } | undefined;
-export function cachedFlyAssertion(fetch: () => Promise<string> = flyAssertion, now = Date.now()): Promise<string> {
+export function cachedAssertion(fetch: () => Promise<string>, now: number): Promise<string> {
   if (assertion && now < assertion.until) return assertion.value;
   const value = fetch();
   assertion = { value, until: now + 4 * 60_000 };

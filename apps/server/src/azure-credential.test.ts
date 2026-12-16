@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ClientAssertionCredential, DefaultAzureCredential } from '@azure/identity';
-import { azureCredential, cachedFlyAssertion, flyAssertion, resetAzureCredentialForTests } from './azure-credential.js';
+import { azureCredential, cachedAssertion, cachedFlyAssertion, flyAssertion, resetAzureCredentialForTests } from './azure-credential.js';
 
 describe('azureCredential', () => {
   it('uses the managed identity unless Fly is selected', () => {
@@ -19,12 +19,16 @@ describe('azureCredential', () => {
     resetAzureCredentialForTests();
     let calls = 0;
     const ok = () => { calls++; return Promise.resolve(`a.b.${calls}`); };
-    const [a, b] = await Promise.all([cachedFlyAssertion(ok, 0), cachedFlyAssertion(ok, 1000)]);
+    const [a, b] = await Promise.all([cachedAssertion(ok, 0), cachedAssertion(ok, 1000)]);
     expect([a, b, calls]).toEqual(['a.b.1', 'a.b.1', 1]);
-    expect(await cachedFlyAssertion(ok, 5 * 60_000)).toBe('a.b.2');
+    expect(await cachedAssertion(ok, 5 * 60_000)).toBe('a.b.2');
     resetAzureCredentialForTests();
-    await expect(cachedFlyAssertion(() => Promise.reject(new Error('429')), 0)).rejects.toThrow('429');
-    expect(await cachedFlyAssertion(ok, 1)).toBe('a.b.3');
+    await expect(cachedAssertion(() => Promise.reject(new Error('429')), 0)).rejects.toThrow('429');
+    expect(await cachedAssertion(ok, 1)).toBe('a.b.3');
+    // MSAL passes its own options object to the callback; it must not be taken for anything.
+    resetAzureCredentialForTests();
+    await cachedAssertion(ok, Date.now());
+    expect(await (cachedFlyAssertion as unknown as (o: object) => Promise<string>)({ clientId: 'x', tokenEndpoint: 'y' })).toBe('a.b.4');
   });
   it('refuses a half-configured Fly identity instead of falling back', () => {
     expect(() => azureCredential({ AZURE_FEDERATION: 'fly', AZURE_CLIENT_ID: 'c' })).toThrow(/AZURE_TENANT_ID/);
