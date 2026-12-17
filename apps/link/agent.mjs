@@ -10,6 +10,7 @@ import { agentSpec, approvalArgs, commandLine, headlessArgs, modelArgs } from '.
 import { browserProfile, findBrowser } from './browser-mcp.mjs';
 
 import { AUTH_ERROR, failureReason } from './agent-errors.mjs';
+import { CONTROL_MODES, desktopControl } from './desktop-control.mjs';
 const RESULT_LIMIT = 60_000;
 /** After the client exits, how long Link waits for its output pipes to close before it reports anyway. */
 export const EXIT_GRACE_MS = 5_000;
@@ -166,19 +167,23 @@ const DESKTOP_TOOL = join(dirname(fileURLToPath(import.meta.url)), 'desktop-mcp.
  * what it needs is passed explicitly.
  */
 export function desktopServer(project, env = process.env, platform = process.platform) {
-  if (env.SUPERAGENT_DESKTOP_DISABLED === '1') return null;
+  // The person's switch on this computer (desktop-control.mjs): off means the employee is not given the tools at all.
+  const control = desktopControl(env, platform);
+  if (control === 'off') return null;
+  const narrowed = CONTROL_MODES.includes(env.SUPERAGENT_DESKTOP_CONTROL) ? { SUPERAGENT_DESKTOP_CONTROL: env.SUPERAGENT_DESKTOP_CONTROL } : {};
+  if (env.SUPERAGENT_DESKTOP_CONTROL_FILE) narrowed.SUPERAGENT_DESKTOP_CONTROL_FILE = env.SUPERAGENT_DESKTOP_CONTROL_FILE;
   if (platform === 'linux') {
     // Link's own virtual display (desktop-linux.mjs), or a display a person named: without one there is no screen.
     const display = env.SUPERAGENT_DISPLAY || env.DISPLAY;
     if (!display) return null;
     const passed = { DISPLAY: display };
-    for (const key of ['XAUTHORITY', 'HOME', 'PATH', 'LANG', 'LC_ALL', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR']) if (env[key]) passed[key] = env[key];
-    return { command: process.execPath, args: [DESKTOP_TOOL], env: { ...passed, SUPERAGENT_DESKTOP_OUT: project.directory } };
+    for (const key of ['XAUTHORITY', 'HOME', 'PATH', 'LANG', 'LC_ALL', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR']) if (env[key]) passed[key] = env[key];
+    return { command: process.execPath, args: [DESKTOP_TOOL], env: { ...passed, ...narrowed, SUPERAGENT_DESKTOP_OUT: project.directory } };
   }
   if (platform !== 'win32') return null;
   const passed = {};
   for (const key of ['SystemRoot', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'TEMP', 'TMP']) if (env[key]) passed[key] = env[key];
-  return { command: process.execPath, args: [DESKTOP_TOOL], env: { ...passed, SUPERAGENT_DESKTOP_OUT: project.directory } };
+  return { command: process.execPath, args: [DESKTOP_TOOL], env: { ...passed, ...narrowed, SUPERAGENT_DESKTOP_OUT: project.directory } };
 }
 
 /** The same on Linux: no control names to read, so the employee works from pictures. */
@@ -198,6 +203,19 @@ const DESKTOP_HINT_WINDOWS = '（SuperAgent Link：要操作这台 Windows 电�
   + '屏幕锁定或远程桌面断开时桌面工具用不了，直接回报。）';
 
 export const DESKTOP_HINT = process.platform === 'linux' ? DESKTOP_HINT_LINUX : DESKTOP_HINT_WINDOWS;
+
+/** Added when the person turned full screen control on (desktop-control.mjs): the screen itself, not only windows. */
+export const SCREEN_HINT = '（SuperAgent Link：这台电脑的主人打开了「完全控制主屏幕」。除了按窗口操作，你还可以直接操作整块屏幕：desktop_screens 看有几块屏幕和鼠标现在的位置；'
+  + '各个桌面工具的 window 填 "primary" 是主屏幕，填 "screen:2" 是第二块屏幕，填 "screen" 是所有屏幕拼在一起；desktop_move 把鼠标移到某处但不点击（悬停出菜单、提示）；'
+  + 'desktop_screenshot 的 zoom 可以放大画面的一部分看清小字（点击用的 x、y 仍以没放大的画面为准）；desktop_click 的 hold 可以按住 ctrl 或 shift 再点。截图里会画出鼠标指针。'
+  + '任务点名某个程序时仍优先按窗口操作，更稳。这台电脑的主人可能正在用同一块屏幕：只做任务需要的操作，不要动与任务无关的窗口、文件和设置；'
+  + '工具回报屏幕控制已关闭时，说明主人把它关了，立刻停手并如实回报，不要换别的办法操作屏幕。）';
+
+/** What the employee is told about the desktop tools, for the setting in force on this computer. */
+export function desktopHint(control = desktopControl(), platform = process.platform) {
+  if (platform === 'linux') return DESKTOP_HINT_LINUX;
+  return control === 'full' ? `${DESKTOP_HINT_WINDOWS}\n\n${SCREEN_HINT}` : DESKTOP_HINT_WINDOWS;
+}
 
 /** Said before the task, so the client reaches for the background browser rather than the screen. */
 const BROWSER_USE = '（SuperAgent Link：要打开网页、查资料或填写网页表单时，请使用 superagent_browser 员工浏览器工具（browser_open、browser_read、browser_click、browser_type、browser_upload、browser_screenshot，以及确实需要本人登录时用的 browser_sign_in_window）。它不需要操作屏幕，电脑锁屏或远程桌面最小化时也能用。网页不要通过屏幕去点浏览器窗口，也不要控制用户自己打开的浏览器。'
@@ -361,7 +379,7 @@ export function launchAgent(project, prompt, session, notify, approver = null, {
   // ... and Windows programs, with Link's own desktop control (what the person says meanwhile comes the same way).
   const withDesktop = Boolean(desktop) && (codex || claude);
   if (withDesktop && room) desktop = { ...desktop, env: { ...desktop.env, SUPERAGENT_ROOM_DOCS_FILE: room.server.env.SUPERAGENT_ROOM_DOCS_FILE } };
-  if (withDesktop) prompt = `${DESKTOP_HINT}\n\n${prompt}`;
+  if (withDesktop) prompt = `${desktopHint()}\n\n${prompt}`;
   if (withBrowser) prompt = `${room ? BROWSER_SECRETS_HINT : BROWSER_HINT}\n\n${prompt}`;
   if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
   // ... and, for work on code repositories, how to report one Git cannot reach, which no web sign-in fixes.
@@ -563,7 +581,7 @@ export function launchLiveAgent(project, session, approver = null, { mode = 'sta
     send(prompt, notify) {
       if (!alive || turn) return { completed: Promise.resolve({ failure: 'Agent CLI could not be started.' }), cancel() {} };
       const aboutRepository = mentionsRepository(prompt); // the message as sent, before Link's own hints
-      if (desktop) prompt = `${DESKTOP_HINT}\n\n${prompt}`;
+      if (desktop) prompt = `${desktopHint()}\n\n${prompt}`;
       if (browser) prompt = `${room ? BROWSER_SECRETS_HINT : BROWSER_HINT}\n\n${prompt}`;
       if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
       if (aboutRepository) prompt = `${prompt}\n\n${GIT_HINT}`;
@@ -724,7 +742,7 @@ function launchLiveCodex(project, session, { mode = 'standard', model = null, br
     send(prompt, notify) {
       if (!alive || turn) return { completed: Promise.resolve({ failure: 'Agent CLI could not be started.' }), cancel() {} };
       const aboutRepository = mentionsRepository(prompt); // the message as sent, before Link's own hints
-      if (desktop) prompt = `${DESKTOP_HINT}\n\n${prompt}`;
+      if (desktop) prompt = `${desktopHint()}\n\n${prompt}`;
       if (browser) prompt = `${room ? BROWSER_SECRETS_HINT : BROWSER_HINT}\n\n${prompt}`;
       if (room) prompt = `${prompt}\n\n${ROOM_DOCS_HINT}`;
       if (aboutRepository) prompt = `${prompt}\n\n${GIT_HINT}`;

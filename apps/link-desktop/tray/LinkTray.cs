@@ -131,6 +131,8 @@ namespace SuperAgentLinkTray
         private ToolStripMenuItem _updateItem;
         private ToolStripMenuItem _checkUpdateItem;
         private ToolStripMenuItem _modeMenu;
+        private ToolStripMenuItem _screenMenu;
+        private string _screenControlPath;
         private LinkStatus _status = LinkStatus.Unpaired;
         private int _restartAttempt;
         private Icon _currentIcon;
@@ -150,6 +152,8 @@ namespace SuperAgentLinkTray
             Directory.CreateDirectory(_dataDir);
             var appDataDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             _tokenPath = Path.Combine(appDataDir, "SuperAgent", "link.token");
+            // The person's switch for the employees' use of the screen (apps/link/desktop-control.mjs reads it).
+            _screenControlPath = Path.Combine(appDataDir, "SuperAgent", "desktop-control.json");
             var logDir = Path.Combine(_dataDir, "logs");
             Directory.CreateDirectory(logDir);
             _logPath = Path.Combine(logDir, "link.log");
@@ -186,6 +190,13 @@ namespace SuperAgentLinkTray
                 _modeMenu.DropDownItems.Add(item);
             }
             _modeMenu.DropDownOpening += (s, e) => RefreshPermissionMode();
+            _screenMenu = new ToolStripMenuItem("Screen control / 屏幕控制");
+            foreach (var mode in new[] { "off", "apps", "full" })
+            {
+                var name = mode;
+                _screenMenu.DropDownItems.Add(new ToolStripMenuItem(ScreenControlLabel(name), null, (s, e) => SetScreenControl(name)) { Tag = name });
+            }
+            _screenMenu.DropDownOpening += (s, e) => RefreshScreenControl();
 
             var menu = new ContextMenuStrip();
             menu.Items.Add(_statusItem);
@@ -199,6 +210,7 @@ namespace SuperAgentLinkTray
             menu.Items.Add(browserItem);
             menu.Items.Add(logsItem);
             menu.Items.Add(_modeMenu);
+            menu.Items.Add(_screenMenu);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(repairItem);
             menu.Items.Add(signOutItem);
@@ -830,6 +842,64 @@ namespace SuperAgentLinkTray
         }
 
         /** Tick the mode every employee on this computer has; none when they differ or it cannot be read. */
+        private static string ScreenControlLabel(string mode)
+        {
+            if (mode == "off") return "Off / 关闭：员工不能看屏幕、不能动鼠标键盘";
+            if (mode == "full") return "Full screen / 完全控制主屏幕：整块屏幕，鼠标键盘自由操作";
+            return "Programs only / 只操作软件窗口（默认）";
+        }
+
+        /** What the file says; "apps" when there is none or it cannot be read (the same default as Link itself). */
+        private string ReadScreenControl()
+        {
+            try
+            {
+                var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(_screenControlPath, Encoding.UTF8));
+                object mode;
+                var value = parsed != null && parsed.TryGetValue("mode", out mode) ? Convert.ToString(mode) : null;
+                return value == "off" || value == "full" ? value : "apps";
+            }
+            catch { return "apps"; }
+        }
+
+        private void RefreshScreenControl()
+        {
+            var current = ReadScreenControl();
+            foreach (ToolStripMenuItem item in _screenMenu.DropDownItems) item.Checked = (string)item.Tag == current;
+        }
+
+        /**
+         * The person chooses how much of the screen the employees may use. Link reads the file before every action, so
+         * "Off" stops an employee's next click in the middle of a task; nothing needs restarting. Full control is asked
+         * about first: the employee then sees and uses everything on this screen.
+         */
+        private void SetScreenControl(string mode)
+        {
+            if (mode == "full" && ReadScreenControl() != "full")
+            {
+                var answer = MessageBox.Show(
+                    "打开后，数字员工在做任务时可以看到这台电脑的整块屏幕（包括屏幕上显示的任何内容），并自由移动鼠标、点击和输入。\n随时可以在这里改回「只操作软件窗口」或「关闭」，立即生效。\n\n"
+                    + "Employees will be able to see this computer's whole screen and use its mouse and keyboard freely while they work. You can turn this off here at any time.\n\n确定打开吗？ Turn it on?",
+                    "SuperAgent Link - 完全控制主屏幕 / Full screen control", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                if (answer != DialogResult.OK) return;
+            }
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_screenControlPath));
+                var draft = _screenControlPath + ".tmp";
+                File.WriteAllText(draft, "{\"mode\":\"" + mode + "\",\"changedAt\":\"" + DateTime.UtcNow.ToString("o") + "\"}\n", new UTF8Encoding(false));
+                if (File.Exists(_screenControlPath)) File.Delete(_screenControlPath);
+                File.Move(draft, _screenControlPath);
+                Log("Screen control set to " + mode);
+                Notify("屏幕控制 / Screen control", ScreenControlLabel(mode), mode == "full" ? ToolTipIcon.Warning : ToolTipIcon.Info);
+            }
+            catch (Exception error)
+            {
+                Log("Screen control could not be saved: " + error.Message);
+                Notify("屏幕控制 / Screen control", "没有保存成功，设置没有改变。 The setting could not be saved and did not change.", ToolTipIcon.Warning);
+            }
+        }
+
         private void RefreshPermissionMode()
         {
             ThreadPool.QueueUserWorkItem(_ =>

@@ -9,6 +9,10 @@
 // Coordinates: the process is per-monitor DPI aware, so every number is a physical pixel. The employee sees a window
 // as a picture at most 1280 pixels on its long side; x and y it gives are in that picture, measured from the window's
 // visible top-left corner, and are scaled back here.
+//
+// The screen itself is a target too: "screen" is every monitor together, "primary" the main one, "screen:2" the
+// second. "screens" lists them, "move" puts the mouse somewhere without clicking, and a picture can be taken of one
+// part at full detail ("zoom"). desktop-mcp.mjs offers those only when the person turned full screen control on.
 
 using System;
 using System.Collections.Generic;
@@ -63,7 +67,9 @@ namespace SuperAgentDesktop
                 case "windows": return ListWindows(Str(r, "filter"));
                 case "open": return Open(Str(r, "app"), Num(r, "waitMs", 15000));
                 case "focus": { var t = Resolve(Str(r, "window")); Activate(t.Handle); return Describe(t.Handle); }
-                case "shot": return Shot(Str(r, "window"), Str(r, "path"));
+                case "shot": return Shot(r);
+                case "screens": return Screens();
+                case "move": return Move(r);
                 case "read": return Read(Str(r, "window"), Str(r, "filter"));
                 case "click": return Click(r);
                 case "type": return TypeText(r);
@@ -92,7 +98,8 @@ namespace SuperAgentDesktop
 
         class Target
         {
-            public IntPtr Handle;          // zero: the whole screen
+            public IntPtr Handle;          // zero: the screen (all of it, or one monitor)
+            public string Name;            // for the screen: "screen", "primary" or "screen:2"
             public Rectangle Area;         // visible bounds on screen, physical pixels
             public double Scale;           // picture pixels per screen pixel
         }
@@ -172,11 +179,8 @@ namespace SuperAgentDesktop
 
         static Target Resolve(string window)
         {
-            if (window.Equals("screen", StringComparison.OrdinalIgnoreCase))
-            {
-                var v = System.Windows.Forms.SystemInformation.VirtualScreen;
-                return new Target { Handle = IntPtr.Zero, Area = v, Scale = ScaleFor(v) };
-            }
+            var monitor = ScreenTarget(window.Trim());
+            if (monitor != null) return monitor;
             IntPtr h = IntPtr.Zero;
             long id;
             if (window.Length == 0) h = GetForegroundWindow();
@@ -197,6 +201,64 @@ namespace SuperAgentDesktop
             if (h == IntPtr.Zero) throw new ArgumentException("No window is in front. Name the window.");
             var area = Frame(h);
             return new Target { Handle = h, Area = area, Scale = ScaleFor(area) };
+        }
+
+        /// The monitors, the main one first, then left to right and top to bottom: "screen:1" is always the main one.
+        static List<System.Windows.Forms.Screen> Monitors()
+        {
+            return System.Windows.Forms.Screen.AllScreens
+                .OrderBy(s => s.Primary ? 0 : 1).ThenBy(s => s.Bounds.Left).ThenBy(s => s.Bounds.Top).ToList();
+        }
+
+        static readonly System.Text.RegularExpressions.Regex MonitorName = new System.Text.RegularExpressions.Regex(
+            "^(?:screen|display|monitor|屏幕|显示器)\\s*[:#]?\\s*(\\d+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        static readonly HashSet<string> PrimaryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "primary", "main", "主屏幕", "主屏", "主显示器" };
+
+        /// "screen" (every monitor together), "primary", or "screen:2"; null when the words name a window instead.
+        static Target ScreenTarget(string window)
+        {
+            if (window.Equals("screen", StringComparison.OrdinalIgnoreCase))
+            {
+                var v = System.Windows.Forms.SystemInformation.VirtualScreen;
+                return new Target { Handle = IntPtr.Zero, Area = v, Scale = ScaleFor(v), Name = "screen" };
+            }
+            if (PrimaryNames.Contains(window))
+            {
+                var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+                return new Target { Handle = IntPtr.Zero, Area = b, Scale = ScaleFor(b), Name = "primary" };
+            }
+            var m = MonitorName.Match(window);
+            if (!m.Success) return null;
+            var all = Monitors();
+            int n;
+            if (!int.TryParse(m.Groups[1].Value, out n) || n < 1 || n > all.Count)
+                throw new ArgumentException("This computer has " + all.Count + " screen" + (all.Count == 1 ? "" : "s") + ": use screen:1" + (all.Count > 1 ? " to screen:" + all.Count : "") + " (screen:1 is the main one), or \"screen\" for all of them together.");
+            var area = all[n - 1].Bounds;
+            return new Target { Handle = IntPtr.Zero, Area = area, Scale = ScaleFor(area), Name = "screen:" + n };
+        }
+
+        /// Every monitor, with the size of its picture, and where the mouse is now.
+        static object Screens()
+        {
+            var all = Monitors();
+            var list = new List<object>();
+            POINT p; bool known = GetCursorPos(out p);
+            Dictionary<string, object> mouse = null;
+            for (int i = 0; i < all.Count; i++)
+            {
+                var b = all[i].Bounds;
+                double scale = ScaleFor(b);
+                list.Add(new Dictionary<string, object> {
+                    { "screen", "screen:" + (i + 1) }, { "primary", all[i].Primary },
+                    { "left", b.Left }, { "top", b.Top }, { "width", b.Width }, { "height", b.Height },
+                    { "picture", new Dictionary<string, object> { { "width", (int)Math.Round(b.Width * scale) }, { "height", (int)Math.Round(b.Height * scale) } } },
+                });
+                if (known && mouse == null && b.Contains(p.X, p.Y))
+                    mouse = new Dictionary<string, object> { { "screen", "screen:" + (i + 1) }, { "x", (int)Math.Round((p.X - b.Left) * scale) }, { "y", (int)Math.Round((p.Y - b.Top) * scale) } };
+            }
+            var result = new Dictionary<string, object> { { "screens", list } };
+            if (mouse != null) result["mouse"] = mouse;
+            return result;
         }
 
         static void Activate(IntPtr h)
@@ -297,12 +359,14 @@ namespace SuperAgentDesktop
 
         // ---------- pictures ----------
 
-        static object Shot(string window, string path)
+        static object Shot(Dictionary<string, object> r)
         {
-            var t = Resolve(window);
+            string path = Str(r, "path");
+            var t = Resolve(Str(r, "window"));
             Bitmap picture;
             string note = null;
-            if (t.Handle == IntPtr.Zero) picture = CaptureScreen(t.Area);
+            bool fromScreen = t.Handle == IntPtr.Zero;
+            if (fromScreen) picture = CaptureScreen(t.Area);
             else
             {
                 if (IsIconic(t.Handle)) { ShowWindow(t.Handle, 9); Thread.Sleep(400); t = Resolve(t.Handle.ToInt64().ToString()); }
@@ -313,12 +377,37 @@ namespace SuperAgentDesktop
                     Activate(t.Handle);
                     t = Resolve(t.Handle.ToInt64().ToString());
                     picture = CaptureScreen(t.Area);
+                    fromScreen = true;
                     note = "Taken from the screen, with the window brought to the front.";
                 }
             }
+            // Where the mouse is, in this picture; on a picture of the screen the pointer is drawn as well.
+            POINT mouse; Point? pointer = null;
+            if (GetCursorPos(out mouse) && t.Area.Contains(mouse.X, mouse.Y))
+            {
+                pointer = ToPicture(t, mouse.X, mouse.Y);
+                if (fromScreen) DrawPointer(picture, mouse.X - t.Area.Left, mouse.Y - t.Area.Top);
+            }
+            Dictionary<string, object> zoomed = null;
+            if (Has(r, "zoomWidth") && Has(r, "zoomHeight"))
+            {
+                // One part of the picture at full detail: small words, a crowded toolbar. For looking only.
+                var from = ToScreen(t, Num(r, "zoomX", 0), Num(r, "zoomY", 0));
+                var crop = new Rectangle(from.X - t.Area.Left, from.Y - t.Area.Top,
+                    Math.Max(1, (int)Math.Round(Num(r, "zoomWidth", 0) / t.Scale)), Math.Max(1, (int)Math.Round(Num(r, "zoomHeight", 0) / t.Scale)));
+                crop.Intersect(new Rectangle(0, 0, picture.Width, picture.Height));
+                if (crop.Width < 1 || crop.Height < 1) throw new ArgumentException("The part to zoom into is outside the picture. Give zoom x, y, width and height in the picture's own pixels.");
+                var part = picture.Clone(crop, PixelFormat.Format24bppRgb);
+                picture.Dispose();
+                picture = part;
+                zoomed = new Dictionary<string, object> {
+                    { "x", (int)Math.Round(crop.Left * t.Scale) }, { "y", (int)Math.Round(crop.Top * t.Scale) },
+                    { "width", (int)Math.Round(crop.Width * t.Scale) }, { "height", (int)Math.Round(crop.Height * t.Scale) } };
+            }
+            double shrink = zoomed == null ? t.Scale : ScaleFor(new Rectangle(0, 0, picture.Width, picture.Height));
             using (picture)
             {
-                int w = Math.Max(1, (int)Math.Round(picture.Width * t.Scale)), h = Math.Max(1, (int)Math.Round(picture.Height * t.Scale));
+                int w = Math.Max(1, (int)Math.Round(picture.Width * shrink)), h = Math.Max(1, (int)Math.Round(picture.Height * shrink));
                 using (var small = new Bitmap(w, h, PixelFormat.Format24bppRgb))
                 {
                     using (var g = Graphics.FromImage(small))
@@ -330,9 +419,16 @@ namespace SuperAgentDesktop
                     small.Save(path, ImageFormat.Png);
                 }
                 var result = t.Handle == IntPtr.Zero
-                    ? new Dictionary<string, object> { { "window", "screen" } }
+                    ? new Dictionary<string, object> { { "window", t.Name ?? "screen" } }
                     : Describe(t.Handle);
                 result["picture"] = new Dictionary<string, object> { { "width", w }, { "height", h } };
+                if (zoomed != null)
+                {
+                    result["zoom"] = zoomed;
+                    string zoomNote = "This is one part, enlarged for reading. x and y for clicking still come from the whole picture: this part starts at x " + zoomed["x"] + ", y " + zoomed["y"] + " there and is " + zoomed["width"] + " × " + zoomed["height"] + ".";
+                    note = note == null ? zoomNote : note + " " + zoomNote;
+                }
+                else if (pointer.HasValue) result["mouse"] = new Dictionary<string, object> { { "x", pointer.Value.X }, { "y", pointer.Value.Y } };
                 if (note != null) result["note"] = note;
                 return result;
             }
@@ -365,6 +461,20 @@ namespace SuperAgentDesktop
             var bmp = new Bitmap(Math.Max(1, area.Width), Math.Max(1, area.Height), PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(area.Left, area.Top, 0, 0, bmp.Size);
             return bmp;
+        }
+
+        /// The mouse pointer as the person sees it (a screen capture leaves it out), at x, y of the capture.
+        static void DrawPointer(Bitmap picture, int x, int y)
+        {
+            try
+            {
+                var info = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
+                if (!GetCursorInfo(ref info) || (info.flags & 1) == 0 || info.hCursor == IntPtr.Zero) return;
+                using (var g = Graphics.FromImage(picture))
+                using (var cursor = new System.Windows.Forms.Cursor(info.hCursor))
+                    cursor.Draw(g, new Rectangle(x - cursor.HotSpot.X, y - cursor.HotSpot.Y, cursor.Size.Width, cursor.Size.Height));
+            }
+            catch { }
         }
 
         /// A window that would not draw itself comes back black (or see-through); a plain white page is not blank.
@@ -573,9 +683,35 @@ namespace SuperAgentDesktop
             var under = Root(WindowFromPoint(new POINT { X = at.X, Y = at.Y }));
             if (t.Handle != IntPtr.Zero && under != IntPtr.Zero && under != Root(t.Handle) && Pid(under) != Pid(t.Handle))
                 result["note"] = "Another window (\"" + Title(under) + "\") was over that spot; the click went to it. Take a screenshot to see.";
-            MouseClick(at, button, clicks);
+            // Keys held during the click: ctrl to pick several, shift to pick a range.
+            var held = Str(r, "hold").Split('+').Select(p => p.Trim()).Where(p => p.Length > 0).Select(VirtualKey).ToList();
+            if (held.Count > 0) { SendKeys(held.Select(vk => Key(vk, false)).ToArray()); Thread.Sleep(40); }
+            try { MouseClick(at, button, clicks); }
+            finally { if (held.Count > 0) { held.Reverse(); SendKeys(held.Select(vk => Key(vk, true)).ToArray()); } }
             Thread.Sleep(250);
             return result;
+        }
+
+        /// The mouse goes to a spot and stays, nothing pressed: a menu that opens under the pointer, a tooltip.
+        static object Move(Dictionary<string, object> r)
+        {
+            var t = Resolve(Str(r, "window"));
+            Activate(t.Handle);
+            if (t.Handle != IntPtr.Zero) t = Resolve(t.Handle.ToInt64().ToString());
+            if (!Has(r, "x") || !Has(r, "y")) throw new ArgumentException("Say where to move the mouse: x and y from desktop_screenshot.");
+            var to = ToScreen(t, Num(r, "x", 0), Num(r, "y", 0));
+            POINT from;
+            if (!GetCursorPos(out from)) { from.X = to.X; from.Y = to.Y; }
+            // In steps, as a hand would: programs that watch the pointer travel (hover menus, drawing tools) notice.
+            for (int i = 1; i <= 10; i++)
+            {
+                SetCursorPos(from.X + (to.X - from.X) * i / 10, from.Y + (to.Y - from.Y) * i / 10);
+                Thread.Sleep(15);
+            }
+            SetCursorPos(to.X, to.Y);
+            SendMouse(0x0001, 0);
+            Thread.Sleep(Math.Max(0, Math.Min(5000, (int)Num(r, "waitMs", 400))));
+            return new Dictionary<string, object> { { "moved", new Dictionary<string, object> { { "x", Num(r, "x", 0) }, { "y", Num(r, "y", 0) } } } };
         }
 
         static bool Invoke(AutomationElement el)
@@ -824,6 +960,7 @@ namespace SuperAgentDesktop
         [StructLayout(LayoutKind.Sequential)]
         struct RECT { public int Left, Top, Right, Bottom; public Rectangle ToRectangle() { return Rectangle.FromLTRB(Left, Top, Right, Bottom); } }
         [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int cbSize, flags; public IntPtr hCursor; public POINT ptScreenPos; }
         [StructLayout(LayoutKind.Sequential)]
         struct MOUSEINPUT { public int dx, dy; public int mouseData; public uint dwFlags, time; public IntPtr dwExtraInfo; }
         [StructLayout(LayoutKind.Sequential)]
@@ -855,6 +992,8 @@ namespace SuperAgentDesktop
         [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
         [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
         [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+        [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO info);
         [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
         [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScan(char ch);

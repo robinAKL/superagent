@@ -7,6 +7,10 @@
  * window capture and SendInput, run by desktop-helper.cs in one PowerShell process: nothing depends on Codex's or
  * Claude's desktop apps being open. Unlike the background browser it does use the screen, so it needs the session
  * unlocked and connected (desktop.mjs).
+ *
+ * How far it goes is the person's switch on this computer (desktop-control.mjs), read again before every action:
+ * off (nothing), apps (programs' windows, the default) or full (the screen itself: a chosen monitor, the mouse moved
+ * freely, a part of the picture enlarged).
  */
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -17,6 +21,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { PERSON_SAID_NOTE, roomClaim, roomHeard, screenshotPath } from './browser-mcp.mjs';
 import { desktopState } from './desktop.mjs';
+import { desktopControl } from './desktop-control.mjs';
 import { LinuxDesktopHelper } from './desktop-linux.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -165,6 +170,12 @@ export const TOOLS = [
       properties: {
         window: WINDOW,
         save: { type: 'string', description: 'Also keep the picture in the project folder under this file name (for example result.png), to send it on.' },
+        zoom: {
+          type: 'object',
+          description: 'Enlarge one part of the picture to read small words: x, y (its top-left corner), width and height, all in the pixels of the normal picture. For looking only: x and y for clicking still come from the normal picture.',
+          properties: { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } },
+          required: ['x', 'y', 'width', 'height'],
+        },
       },
     },
   },
@@ -180,7 +191,8 @@ export const TOOLS = [
       type: 'object',
       properties: {
         window: WINDOW, name: { type: 'string' }, ref: { type: 'number' }, x: { type: 'number' }, y: { type: 'number' },
-        button: { type: 'string', enum: ['left', 'right', 'middle'] }, double: { type: 'boolean', description: 'Double-click.' }, look: LOOK,
+        button: { type: 'string', enum: ['left', 'right', 'middle'] }, double: { type: 'boolean', description: 'Double-click.' },
+        hold: { type: 'string', description: 'Keys held down during the click (Windows only): "ctrl" to pick several items, "shift" for a range, "ctrl+shift".' }, look: LOOK,
       },
     },
   },
@@ -221,7 +233,51 @@ export const TOOLS = [
   },
 ];
 
-const ACTIONS = { desktop_click: 'click', desktop_type: 'type', desktop_key: 'key', desktop_scroll: 'scroll', desktop_drag: 'drag' };
+/** Offered only when the person turned full screen control on (desktop-control.mjs), on Windows. */
+export const SCREEN_TOOLS = [
+  {
+    name: 'desktop_screens',
+    description: 'List this computer\'s screens (monitors): "screen:1" is the main one, with each one\'s size and where the mouse is now. Use a screen\'s name, "primary" (the main screen) or "screen" (all of them together) as the window in the other tools.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'desktop_move',
+    description: 'Move the mouse to x and y (from desktop_screenshot) without clicking, and leave it there: to open a menu that shows under the pointer, see a tooltip, or reveal buttons that only appear on hover.',
+    inputSchema: {
+      type: 'object',
+      properties: { window: WINDOW, x: { type: 'number' }, y: { type: 'number' }, waitMs: { type: 'number', description: 'How long to rest there before the picture is taken, default 400.' }, look: LOOK },
+      required: ['x', 'y'],
+    },
+  },
+];
+
+const SCREEN_WINDOW = `${WINDOW.description} With full screen control: "primary" is the main screen, "screen:2" the second (see desktop_screens).`;
+
+/** The tools for the setting in force: none when off, the screen's own when full (Windows). */
+export function toolsFor(mode, platform = process.platform) {
+  if (mode === 'off') return [];
+  if (mode !== 'full' || platform !== 'win32') return TOOLS;
+  const named = TOOLS.map((tool) => (tool.inputSchema.properties?.window
+    ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, window: { ...WINDOW, description: SCREEN_WINDOW } } } }
+    : tool));
+  return [...named, ...SCREEN_TOOLS];
+}
+
+/** A monitor named as the window ("primary", "screen:2"): part of full screen control. "screen" alone is not. */
+const MONITOR = /^\s*(?:primary|main|主屏幕|主屏|主显示器|(?:screen|display|monitor|屏幕|显示器)\s*[:#]?\s*\d+)\s*$/iu;
+const OFF = 'Desktop control is turned off on this computer by the person who owns it. Do not try another way to use the screen. Report: “没有做成：这台电脑已关闭屏幕控制，请在这台电脑上打开后告诉我重试。”';
+const NOT_FULL = 'This needs full screen control, which is not turned on on this computer; programs\' windows still work (name the window, or use "screen"). If the task cannot be done that way, report: “没有做成：这一步需要「完全控制主屏幕」，这台电脑还没有打开。”';
+
+/** Why this call may not run under the setting in force, or null when it may. */
+export function refusal(mode, tool, args = {}) {
+  if (mode === 'off') return OFF;
+  if (mode === 'full') return null;
+  if (SCREEN_TOOLS.some((entry) => entry.name === tool)) return NOT_FULL;
+  if (typeof args.window === 'string' && MONITOR.test(args.window)) return NOT_FULL;
+  return null;
+}
+
+const ACTIONS = { desktop_click: 'click', desktop_type: 'type', desktop_key: 'key', desktop_scroll: 'scroll', desktop_drag: 'drag', desktop_move: 'move' };
 const SCREEN_WHY = { locked: 'the screen is locked', disconnected: 'the remote desktop is disconnected' };
 
 /** The desktop as the employee uses it: the helper, the screen's state, pictures, and what the person said meanwhile. */
@@ -249,11 +305,13 @@ export class Desktop {
   }
 
   /** A picture of the window: [details, base64 PNG]. Kept in the project folder too when `save` names a file. */
-  async shot(window, save) {
+  async shot(window, save, zoom) {
     await this.#usable();
     const file = join(tmpdir(), `superagent-desktop-${randomUUID()}.png`);
+    const part = zoom && typeof zoom === 'object' && Number(zoom.width) > 0 && Number(zoom.height) > 0
+      ? { zoomX: Number(zoom.x) || 0, zoomY: Number(zoom.y) || 0, zoomWidth: Number(zoom.width), zoomHeight: Number(zoom.height) } : {};
     try {
-      const details = await this.#helper.call('shot', { window: window ?? '', path: file });
+      const details = await this.#helper.call('shot', { window: window ?? '', path: file, ...part });
       const png = readFileSync(file);
       if (save) {
         const kept = screenshotPath(this.#output, save);
@@ -269,8 +327,9 @@ export class Desktop {
 
   async run(tool, args = {}) {
     if (tool === 'desktop_windows') return [await this.#helper.call('windows', { filter: args.filter ?? '' })];
-    if (tool === 'desktop_screenshot') return this.shot(args.window, args.save);
+    if (tool === 'desktop_screenshot') return this.shot(args.window, args.save, args.zoom);
     await this.#usable();
+    if (tool === 'desktop_screens') return [await this.#helper.call('screens', {})];
     if (tool === 'desktop_open') return this.#withPicture(await this.#helper.call('open', { app: args.app ?? '' }), (value) => value.opened?.window);
     if (tool === 'desktop_read') return [await this.#helper.call('read', { window: args.window ?? '', filter: args.filter ?? '' })];
     const op = ACTIONS[tool];
@@ -303,16 +362,19 @@ export class Desktop {
 }
 
 /** Answers one MCP request; `desktop` does the work. */
-export async function handle(message, desktop, claim = roomClaim) {
+export async function handle(message, desktop, claim = roomClaim, control = () => desktopControl()) {
   const { id, method, params } = message;
   if (method === 'initialize') {
     return { id, result: { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'superagent-desktop', version: '1.0.0' } } };
   }
   if (method === 'ping') return { id, result: {} };
-  if (method === 'tools/list') return { id, result: { tools: TOOLS } };
+  if (method === 'tools/list') return { id, result: { tools: toolsFor(control()) } };
   if (method === 'tools/call') {
-    if (!TOOLS.some((tool) => tool.name === params?.name)) return { id, error: { code: -32602, message: 'Unknown tool' } };
+    if (![...TOOLS, ...SCREEN_TOOLS].some((tool) => tool.name === params?.name)) return { id, error: { code: -32602, message: 'Unknown tool' } };
     try {
+      // The person's switch is read for every action: turned off, the employee's next step stops here.
+      const refused = refusal(control(), params.name, params?.arguments ?? {});
+      if (refused) throw new Error(refused);
       // One task at a time drives the screen; another employee's waits for it. Listing windows touches nothing.
       if (params.name !== 'desktop_windows') await claim('screen');
       let [value, png] = await desktop.run(params.name, params?.arguments ?? {});
