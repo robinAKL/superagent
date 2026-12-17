@@ -124,3 +124,27 @@ node --test apps/link/link.test.mjs
 The Windows desktop wrapper reads `link-runtime.json` from its per-user data directory (`%LOCALAPPDATA%\SuperAgentLink`). Without that file it maintains presence only. Keep the state file in an account-private directory. By default Link puts `worker-state.json` next to the configuration. It stores the last event cursor, pending jobs, and CLI session IDs. Only run one Link process for a worker. When a task fails because the agent CLI is signed out (for example an expired Claude Code session), the Windows tray shows a notification and opens that CLI's own sign-in (`claude auth login` or `codex login`). After the sign-in succeeds, the tray restarts Link and the waiting task runs again. If the sign-in is closed, choose **Sign in again** in the tray menu. Without the tray, sign in to the CLI and restart Link to retry the task. Ctrl+C stops Link and attempts to cancel the running process tree.
 
 CLI protocol references [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive) and [Claude Code programmatic usage](https://code.claude.com/docs/en/headless).
+
+### Screen control / 屏幕控制
+
+How much of the computer's screen the employees may use is the switch of the person at that computer. It is one file,
+`%APPDATA%\SuperAgent\desktop-control.json` (Linux: `~/.config/superagent/desktop-control.json`), set from the tray
+menu **Screen control / 屏幕控制** or from the command line:
+
+```sh
+node apps/link/desktop-control.mjs          # show the setting
+node apps/link/desktop-control.mjs full     # off | apps | full
+```
+
+| Setting | The employee can |
+| --- | --- |
+| `off` | not see the screen or use the mouse and keyboard; no desktop tools are given to the client |
+| `apps` (default) | list, open, look at, click and type in programs' windows (`desktop_windows` … `desktop_drag`) |
+| `full` (Windows) | also use the screen itself: `desktop_screens` lists the monitors, `window: "primary"` or `"screen:2"` targets one, `desktop_move` moves the mouse without clicking, `desktop_screenshot` `zoom` enlarges a part, `desktop_click` `hold` keeps ctrl/shift down; pictures of the screen show the mouse pointer |
+
+Link reads the file before every desktop action, so a change takes effect at the employee's next step, in the middle
+of a task, without restarting anything; a client that is already running keeps the tool list it started with and is
+refused by the tools themselves. `SUPERAGENT_DESKTOP_DISABLED=1` and `SUPERAGENT_DESKTOP_CONTROL=off|apps` in Link's
+environment can narrow the setting, never widen it. Turning `full` on in the tray asks first. The employee's
+authorisation mode (strict / standard / full) still decides whether each desktop action waits for approval in the
+command room. A locked or disconnected screen cannot be used in any setting.
