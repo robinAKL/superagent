@@ -1,7 +1,33 @@
 -- MANUAL data migration (refactor plan §4–§5): copy legacy command-room rows into v2 groups.
 -- NOT applied by migrate.js / fly boot. Run only via:
---   npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url … --backup --apply --i-confirm-legacy-data-migrate
+--   npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url … --apply --i-confirm-legacy-data-migrate
 -- Idempotent: safe to re-run. Does not DROP legacy tables.
+-- Caller wraps this file in a single transaction and takes a backup by default.
+
+-- ---------------------------------------------------------------------------
+-- 0) Ensure room_tasks has timestamp columns, then backfill history onto them
+--    (legacy schema has neither created_at nor updated_at; history lives on
+--    the linked room_messages.sent_at and context.completedAt).
+-- ---------------------------------------------------------------------------
+ALTER TABLE room_tasks ADD COLUMN IF NOT EXISTS created_at timestamptz;
+ALTER TABLE room_tasks ADD COLUMN IF NOT EXISTS updated_at timestamptz;
+
+UPDATE room_tasks t SET
+  created_at = coalesce(
+    t.created_at,
+    (SELECT m.sent_at FROM room_messages m
+      WHERE m.tenant_id = t.tenant_id AND m.id = t.message_id),
+    now()
+  ),
+  updated_at = coalesce(
+    t.updated_at,
+    nullif(t.context->>'completedAt', '')::timestamptz,
+    (SELECT m.sent_at FROM room_messages m
+      WHERE m.tenant_id = t.tenant_id AND m.id = t.message_id),
+    t.created_at,
+    now()
+  )
+WHERE t.created_at IS NULL OR t.updated_at IS NULL;
 
 -- ---------------------------------------------------------------------------
 -- 1) rooms → groups
@@ -115,7 +141,64 @@ WHERE NOT EXISTS (
 
 -- ---------------------------------------------------------------------------
 -- 4) room_messages → group_messages
+--    seq > 0 kept; seq <= 0 remapped to max(positive)+rank so PK (tenant,group,seq) is safe.
+--    mentions: legacy employee id / user id / display name → seat id; unmapped dropped.
 -- ---------------------------------------------------------------------------
+WITH neg AS (
+  SELECT
+    m.tenant_id,
+    m.room_id,
+    m.id,
+    ROW_NUMBER() OVER (
+      PARTITION BY m.tenant_id, m.room_id
+      ORDER BY coalesce(m.sent_at, 'epoch'::timestamptz), m.id
+    ) AS rn
+  FROM room_messages m
+  WHERE m.seq <= 0
+),
+mapped_msgs AS (
+  SELECT
+    m.*,
+    CASE
+      WHEN m.seq > 0 THEN m.seq::bigint
+      ELSE
+        coalesce((
+          SELECT max(x.seq) FROM room_messages x
+          WHERE x.tenant_id = m.tenant_id AND x.room_id = m.room_id AND x.seq > 0
+        ), 0)::bigint + n.rn
+    END AS mig_seq,
+    (
+      SELECT coalesce(jsonb_agg(to_jsonb(seat_id) ORDER BY ord), '[]'::jsonb)
+      FROM (
+        SELECT raw.ord, mapped.seat_id
+        FROM jsonb_array_elements_text(coalesce(m.mentions, '[]'::jsonb)) WITH ORDINALITY AS raw(val, ord)
+        LEFT JOIN LATERAL (
+          SELECT s.id AS seat_id
+          FROM group_seats s
+          WHERE s.tenant_id = m.tenant_id
+            AND s.group_id = m.room_id
+            AND s.removed_at IS NULL
+            AND (
+              s.legacy_employee_id = raw.val
+              OR s.user_id = raw.val
+              OR s.display_name = raw.val
+              OR split_part(s.display_name, ' (', 1) = raw.val
+            )
+          ORDER BY
+            CASE
+              WHEN s.legacy_employee_id = raw.val THEN 0
+              WHEN s.user_id = raw.val THEN 1
+              WHEN s.display_name = raw.val THEN 2
+              ELSE 3
+            END
+          LIMIT 1
+        ) mapped ON true
+        WHERE mapped.seat_id IS NOT NULL
+      ) hits
+    ) AS mig_mentions
+  FROM room_messages m
+  LEFT JOIN neg n ON n.tenant_id = m.tenant_id AND n.room_id = m.room_id AND n.id = m.id
+)
 INSERT INTO group_messages (
   tenant_id, group_id, seq, id, author_seat_id, kind, body, mentions, tags,
   attachments, client_message_id, created_at, action
@@ -123,7 +206,7 @@ INSERT INTO group_messages (
 SELECT
   m.tenant_id,
   m.room_id,
-  m.seq::bigint,
+  m.mig_seq,
   m.id,
   CASE
     WHEN lower(btrim(coalesce(m.author, ''))) IN ('', 'super-agent', 'superagent', 'system') THEN NULL
@@ -143,13 +226,13 @@ SELECT
     ELSE 'message'
   END,
   coalesce(m.body, ''),
-  coalesce(m.mentions, '[]'::jsonb),
+  m.mig_mentions,
   '[]'::jsonb,
   coalesce(m.attachments, '[]'::jsonb),
   m.client_message_id,
   coalesce(m.sent_at, now()),
   'plain'
-FROM room_messages m
+FROM mapped_msgs m
 JOIN groups g ON g.tenant_id = m.tenant_id AND g.id = m.room_id AND g.legacy_room_id IS NOT NULL
 WHERE NOT EXISTS (
   SELECT 1 FROM group_messages gm
@@ -157,7 +240,7 @@ WHERE NOT EXISTS (
 );
 
 -- ---------------------------------------------------------------------------
--- 5) room_tasks → group_tasks
+-- 5) room_tasks → group_tasks (timestamps from room_tasks after §0 backfill)
 -- ---------------------------------------------------------------------------
 INSERT INTO group_tasks (
   tenant_id, group_id, id, title, done_when, owner_seat_id, state,
@@ -181,8 +264,8 @@ SELECT
     ELSE 'todo'
   END,
   NULL,
-  now(),
-  now(),
+  coalesce(t.created_at, now()),
+  coalesce(t.updated_at, t.created_at, now()),
   false
 FROM room_tasks t
 JOIN groups g ON g.tenant_id = t.tenant_id AND g.id = t.room_id AND g.legacy_room_id IS NOT NULL

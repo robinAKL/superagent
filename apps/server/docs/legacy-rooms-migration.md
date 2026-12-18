@@ -8,13 +8,22 @@ Maps old SuperAgent command-room tables onto AgentRoom enterprise groups (refact
 
 | Old | New | Notes |
 |---|---|---|
-| `rooms` | `groups` | `group.id = room.id`; `legacy_room_id = room.id`. `kind = direct` when `direct_employee_id` set, else `project`. `mode = open`. `milestones` copied. |
+| `rooms` | `groups` | `group.id = room.id`; `legacy_room_id = room.id`. `kind = direct` when `direct_employee_id` set, else `project`. `mode = open`. `milestones` copied. `ON CONFLICT (tenant_id, id) DO NOTHING` — if a v2 group already occupies that id, the room is **not** migrated; spot-check prints `roomsNotMigrated`. |
 | `rooms.member_user_ids` + `room_members` | `group_seats` (`kind=human`) | One seat per user; `role=manager` for `rooms.created_by`, else `member`. `user_id` set. |
 | `rooms.employee_ids` + `employees` | `group_seats` (`kind=agent`) | `NULL` employee_ids = every employee in the tenant. `legacy_employee_id`, `owner_user_id`, `display_name=employees.name`, `adapter='codex'` default. |
-| `room_messages` | `group_messages` | Same `seq` when positive; `author` → `author_seat_id` (human/agent seat). `super-agent` / empty → `NULL` (System). `attachments` jsonb kept as refs. |
-| `room_tasks` | `group_tasks` | Status map below; `employee_id` → `owner_seat_id`; title; `done_when` from `context.doneWhen` if present. |
+| `room_messages` | `group_messages` | `seq > 0` kept; `seq <= 0` remapped to `max(positive seq)+rank` so the `(tenant,group,seq)` PK never collides. `author` → `author_seat_id` (human/agent seat). `super-agent` / empty → `NULL` (System). |
+| `room_messages.mentions` | `group_messages.mentions` | Legacy values were employee ids / user ids / display names. Each entry is mapped to a **seat id** (`legacy_employee_id`, `user_id`, or display-name match). Unmapped mentions are **dropped** (not copied as raw strings). |
+| `room_tasks` | `group_tasks` | Status map below; `employee_id` → `owner_seat_id`; title; `done_when` from `context.doneWhen` if present. Timestamps come from `room_tasks.created_at` / `updated_at` (backfilled in the data SQL when those columns were missing — see below). |
 | `room_claims` | *(retained)* | Not copied; v2 board uses `group_task_events`. |
 | `room_documents` / secrets | *(retained)* | Follow-up; attachment bytes stay in object storage / sealed tables. |
+
+### Task timestamps
+
+Legacy `room_tasks` historically had **no** `created_at` / `updated_at`. The data SQL:
+
+1. `ALTER TABLE room_tasks ADD COLUMN IF NOT EXISTS created_at/updated_at`
+2. Backfills from linked `room_messages.sent_at` and `context.completedAt`
+3. Copies those columns into `group_tasks` (not `now()`)
 
 ### Task status map
 
@@ -36,13 +45,13 @@ Legacy `rooms` / `room_*` tables stay readable until a later cut-over removes th
 
 ## Backup & rollback
 
-1. **Backup (required before apply):**  
-   `npx tsx apps/server/scripts/legacy-rooms-migrate.ts --backup --url "$DATABASE_URL"`  
-   Copies `rooms`, `room_members`, `room_messages`, `room_tasks`, `employees` into schema `legacy_backup_<timestamp>`.
-2. **Apply (manual only):**  
-   `npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url "$DATABASE_URL" --backup --apply --i-confirm-legacy-data-migrate`  
-   Runs DDL migrate (indexes) then `data-migrations/legacy_rooms_to_groups.sql`. Without `--i-confirm-legacy-data-migrate`, `--apply` exits 2.
-3. **Rollback (data only):** delete rows where `groups.legacy_room_id IS NOT NULL` (CASCADE seats/messages/tasks), then optionally restore from `legacy_backup_*`. Partial unique indexes from `0044` and `COMMENT ON TABLE` deprecations are **not** rolled back by that delete.
+1. **Apply (manual only; backup on by default):**  
+   `npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url "$DATABASE_URL" --apply --i-confirm-legacy-data-migrate`  
+   Runs **only** `data-migrations/legacy_rooms_to_groups.sql` inside one transaction (does **not** call `migrate()`). Copies legacy tables into schema `legacy_backup_<timestamp>` unless `--no-backup` is passed. Without `--i-confirm-legacy-data-migrate`, `--apply` exits 2.
+2. **Spot-check / counts (no write):**  
+   `npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url "$DATABASE_URL" --spot-check`  
+   Prints before counts, `seqNonPositive`, `roomsNotMigrated` (rooms whose id already exists in `groups` or otherwise skipped), and up to 3 migrated groups.
+3. **Rollback (data only):** delete rows where `groups.legacy_room_id IS NOT NULL` (CASCADE seats/messages/tasks), then optionally restore from `legacy_backup_*`. Partial unique indexes from `0044` and `COMMENT ON TABLE` deprecations are **not** rolled back by that delete. The `room_tasks.created_at/updated_at` columns added by the data SQL also remain.
 4. **Production:** do not run until Robin confirms. Dry-run only on a clone of real legacy data (e.g. `:5433`).
 
 ## Idempotency

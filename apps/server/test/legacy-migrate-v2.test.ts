@@ -11,6 +11,7 @@ import { migrate } from '../src/migrate.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DATA_SQL = path.resolve(here, '../data-migrations/legacy_rooms_to_groups.sql');
+const SCRIPT = path.resolve(here, '../scripts/legacy-rooms-migrate.ts');
 
 /** Mirrors data-migration status map (pure; used by memory tests). */
 export function mapRoomTaskState(status: string | null | undefined): string {
@@ -38,7 +39,14 @@ export function isSystemAuthor(author: string | null | undefined): boolean {
 
 async function applyLegacyData(pool: pg.Pool) {
   const sql = fs.readFileSync(DATA_SQL, 'utf8');
-  await pool.query(sql);
+  await pool.query('BEGIN');
+  try {
+    await pool.query(sql);
+    await pool.query('COMMIT');
+  } catch (e) {
+    await pool.query('ROLLBACK');
+    throw e;
+  }
 }
 
 describe('legacy room → group mapping (memory)', () => {
@@ -60,7 +68,7 @@ describe('legacy room → group mapping (memory)', () => {
     expect(isSystemAuthor('alice')).toBe(false);
   });
 
-  it('data migration file is outside auto-migrations dir', () => {
+  it('data migration file is outside auto-migrations dir; apply script does not call migrate()', () => {
     expect(fs.existsSync(DATA_SQL)).toBe(true);
     const auto = path.resolve(here, '../migrations/0044_v2_legacy_rooms_migrate.sql');
     expect(fs.existsSync(auto)).toBe(false);
@@ -69,6 +77,11 @@ describe('legacy room → group mapping (memory)', () => {
     const ddlBody = fs.readFileSync(ddl, 'utf8');
     expect(ddlBody).toMatch(/CREATE UNIQUE INDEX/i);
     expect(ddlBody).not.toMatch(/INSERT INTO groups/i);
+    const script = fs.readFileSync(SCRIPT, 'utf8');
+    expect(script).toMatch(/applyDataMigration/);
+    expect(script).not.toMatch(/await migrate\(/);
+    expect(script).toMatch(/Backup ON by default/);
+    expect(script).toMatch(/roomsNotMigrated/);
   });
 });
 
@@ -79,7 +92,7 @@ d('legacy rooms data migrate against PostgreSQL', () => {
   const pool = new pg.Pool({ connectionString: url });
   afterAll(() => pool.end());
 
-  it('asserts status map, direct-kind, system author NULL, NULL employee_ids=all, idempotent second run', async () => {
+  it('asserts mapping + edge rows: seq<=0, mentions→seats, task timestamps, id collision skip', async () => {
     await migrate(pool, undefined, () => undefined);
 
     const tenant = '11111111-2222-4333-8444-555555555555';
@@ -88,6 +101,8 @@ d('legacy rooms data migrate against PostgreSQL', () => {
     const empC = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     const empD = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
     const owner = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const historicAt = '2024-06-15T12:00:00.000Z';
+    const completedAt = '2024-06-16T18:30:00.000Z';
 
     await pool.query('DELETE FROM groups WHERE tenant_id = $1', [tenant]);
     await pool.query('DELETE FROM room_messages WHERE tenant_id = $1', [tenant]);
@@ -107,13 +122,25 @@ d('legacy rooms data migrate against PostgreSQL', () => {
       [empA, empB, empC, empD, tenant, owner],
     );
 
-    // A: explicit employees; B: NULL employee_ids = all tenant employees; C: direct kind
+    // Pre-existing v2 group with the same id as a legacy room → that room must be skipped.
+    await pool.query(
+      `INSERT INTO groups (
+         tenant_id, id, kind, name, purpose, milestones, mode, visibility,
+         knowledge_scope, created_by, created_at, updated_at
+       ) VALUES (
+         $1, 'room-legacy-collision', 'project', 'Already Exists', '', '[]'::jsonb,
+         'open', 'private', '{}'::jsonb, 'preseed', now(), now()
+       ) ON CONFLICT (tenant_id, id) DO NOTHING`,
+      [tenant],
+    );
+
     await pool.query(
       `INSERT INTO rooms (tenant_id, id, name, purpose, employee_ids, member_user_ids, created_by, direct_employee_id)
        VALUES
          ($1, 'room-legacy-a', 'Alpha Project', 'seed', $2::jsonb, '["alice","bob"]'::jsonb, 'alice', null),
          ($1, 'room-legacy-b', 'Beta All Emps', 'seed', null, '["carol"]'::jsonb, 'carol', null),
-         ($1, 'room-legacy-c', 'Gamma Direct', 'seed', $3::jsonb, '["dave"]'::jsonb, 'dave', $4)
+         ($1, 'room-legacy-c', 'Gamma Direct', 'seed', $3::jsonb, '["dave"]'::jsonb, 'dave', $4),
+         ($1, 'room-legacy-collision', 'Should Skip', 'seed', $2::jsonb, '["alice"]'::jsonb, 'alice', null)
        ON CONFLICT (tenant_id, id) DO NOTHING`,
       [tenant, JSON.stringify([empA, empB]), JSON.stringify([empC]), empC],
     );
@@ -129,21 +156,37 @@ d('legacy rooms data migrate against PostgreSQL', () => {
         [tenant, roomId, userId],
       );
       await pool.query(
-        `INSERT INTO room_messages (id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments)
+        `INSERT INTO room_messages (id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments, sent_at)
          VALUES
-           ($1||'-m1', 1, $2, $1, $3, 'hello from human', $1||'-cm1', '[]'::jsonb, '[]'::jsonb, 'message', '[]'::jsonb),
-           ($1||'-m2', 2, $2, $1, 'super-agent', 'system note', $1||'-cm2', '[]'::jsonb, '[]'::jsonb, 'status', '[]'::jsonb)
+           ($1||'-m1', 1, $2, $1, $3, 'hello from human', $1||'-cm1', '[]'::jsonb, '[]'::jsonb, 'message', '[]'::jsonb, $4::timestamptz),
+           ($1||'-m2', 2, $2, $1, 'super-agent', 'system note', $1||'-cm2', '[]'::jsonb, '[]'::jsonb, 'status', '[]'::jsonb, $4::timestamptz)
          ON CONFLICT (tenant_id, id) DO NOTHING`,
-        [roomId, tenant, userId],
+        [roomId, tenant, userId, historicAt],
       );
       const emp = roomId === 'room-legacy-a' ? empA : roomId === 'room-legacy-b' ? empB : empC;
+      const ctx =
+        status === 'completed'
+          ? JSON.stringify({ doneWhen: 'done', completedAt })
+          : JSON.stringify({ doneWhen: 'done' });
       await pool.query(
         `INSERT INTO room_tasks (id, tenant_id, room_id, message_id, assignee_user_id, employee_id, title, status, waiting_reason, context)
-         VALUES ($1||'-t1', $2, $1, $1||'-m1', $3, $4, 'Seed task', $5, null, '{"doneWhen":"done"}'::jsonb)
+         VALUES ($1||'-t1', $2, $1, $1||'-m1', $3, $4, 'Seed task', $5, null, $6::jsonb)
          ON CONFLICT (tenant_id, id) DO NOTHING`,
-        [roomId, tenant, userId, emp, status],
+        [roomId, tenant, userId, emp, status, ctx],
       );
     }
+
+    // Edge: seq<=0 message + mentions with employee id and a display name
+    await pool.query(
+      `INSERT INTO room_messages (id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments, sent_at)
+       VALUES
+         ('room-legacy-a-m-neg', 0, $1, 'room-legacy-a', 'alice', 'zero seq', 'room-legacy-a-cm-neg',
+          $2::jsonb, '[]'::jsonb, 'message', '[]'::jsonb, $3::timestamptz),
+         ('room-legacy-a-m-neg2', -3, $1, 'room-legacy-a', 'alice', 'neg seq', 'room-legacy-a-cm-neg2',
+          '["AlphaBot","nobody-unknown"]'::jsonb, '[]'::jsonb, 'message', '[]'::jsonb, $3::timestamptz)
+       ON CONFLICT (tenant_id, id) DO NOTHING`,
+      [tenant, JSON.stringify([empA]), historicAt],
+    );
 
     const beforeGroups = await pool.query(
       `SELECT count(*)::int AS n FROM groups WHERE tenant_id=$1 AND legacy_room_id IS NOT NULL`,
@@ -160,6 +203,24 @@ d('legacy rooms data migrate against PostgreSQL', () => {
     expect(after.rows).toHaveLength(3);
     expect(after.rows.find((r) => r.id === 'room-legacy-c')?.kind).toBe('direct');
     expect(after.rows.find((r) => r.id === 'room-legacy-a')?.kind).toBe('project');
+    expect(after.rows.find((r) => r.id === 'room-legacy-collision')).toBeUndefined();
+
+    const skipped = await pool.query(
+      `SELECT count(*)::int AS n FROM rooms r
+       WHERE r.tenant_id=$1 AND NOT EXISTS (
+         SELECT 1 FROM groups g WHERE g.tenant_id=r.tenant_id AND g.legacy_room_id=r.id
+       )`,
+      [tenant],
+    );
+    expect(skipped.rows[0].n).toBe(1);
+
+    // collision group must stay without legacy_room_id
+    const collision = await pool.query(
+      `SELECT legacy_room_id, name FROM groups WHERE tenant_id=$1 AND id='room-legacy-collision'`,
+      [tenant],
+    );
+    expect(collision.rows[0].legacy_room_id).toBeNull();
+    expect(collision.rows[0].name).toBe('Already Exists');
 
     // NULL employee_ids → all 4 tenant employees as agent seats
     const allEmpSeats = await pool.query(
@@ -174,12 +235,43 @@ d('legacy rooms data migrate against PostgreSQL', () => {
 
     // status map via real SQL
     const states = await pool.query(
-      `SELECT id, state FROM group_tasks WHERE tenant_id=$1 ORDER BY id`,
+      `SELECT id, state, created_at, updated_at FROM group_tasks WHERE tenant_id=$1 ORDER BY id`,
       [tenant],
     );
     expect(states.rows.find((r) => r.id === 'room-legacy-a-t1')?.state).toBe('todo');
     expect(states.rows.find((r) => r.id === 'room-legacy-b-t1')?.state).toBe('in_progress');
     expect(states.rows.find((r) => r.id === 'room-legacy-c-t1')?.state).toBe('done');
+
+    // timestamps from room_tasks (backfilled from message.sent_at / context.completedAt), not now()
+    const aTask = states.rows.find((r) => r.id === 'room-legacy-a-t1')!;
+    expect(new Date(aTask.created_at).toISOString()).toBe(historicAt);
+    const cTask = states.rows.find((r) => r.id === 'room-legacy-c-t1')!;
+    expect(new Date(cTask.updated_at).toISOString()).toBe(completedAt);
+
+    // seq<=0 remapped to positive unique seqs
+    const seqs = await pool.query(
+      `SELECT seq, client_message_id, mentions FROM group_messages
+       WHERE tenant_id=$1 AND group_id='room-legacy-a' ORDER BY seq`,
+      [tenant],
+    );
+    expect(seqs.rows.every((r) => Number(r.seq) > 0)).toBe(true);
+    const neg = seqs.rows.find((r) => r.client_message_id === 'room-legacy-a-cm-neg');
+    const neg2 = seqs.rows.find((r) => r.client_message_id === 'room-legacy-a-cm-neg2');
+    expect(neg).toBeTruthy();
+    expect(neg2).toBeTruthy();
+    expect(Number(neg!.seq)).toBeGreaterThan(2);
+    expect(Number(neg2!.seq)).toBeGreaterThan(2);
+    expect(Number(neg!.seq)).not.toBe(Number(neg2!.seq));
+
+    // mentions mapped to seat ids; unknown name dropped
+    const agentSeat = await pool.query(
+      `SELECT id FROM group_seats WHERE tenant_id=$1 AND group_id='room-legacy-a'
+         AND legacy_employee_id=$2 AND removed_at IS NULL`,
+      [tenant, empA],
+    );
+    const seatId = agentSeat.rows[0].id as string;
+    expect(neg!.mentions).toEqual([seatId]);
+    expect(neg2!.mentions).toEqual([seatId]); // AlphaBot name → same seat; nobody-unknown dropped
 
     // super-agent → NULL author_seat_id
     for (const roomId of ['room-legacy-a', 'room-legacy-b', 'room-legacy-c']) {
@@ -188,8 +280,13 @@ d('legacy rooms data migrate against PostgreSQL', () => {
          FROM group_messages WHERE tenant_id=$1 AND group_id=$2`,
         [tenant, roomId],
       );
-      expect(msgs.rows[0].n).toBe(2);
-      expect(msgs.rows[0].sys).toBe(1);
+      if (roomId === 'room-legacy-a') {
+        expect(msgs.rows[0].n).toBe(4);
+        expect(msgs.rows[0].sys).toBe(1);
+      } else {
+        expect(msgs.rows[0].n).toBe(2);
+        expect(msgs.rows[0].sys).toBe(1);
+      }
       expect(
         (
           await pool.query(

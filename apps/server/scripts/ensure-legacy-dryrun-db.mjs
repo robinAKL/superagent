@@ -69,10 +69,24 @@ if (seed) {
      ON CONFLICT (id) DO NOTHING`,
     [empA, empB, empC, tenant, owner],
   );
+  // Pre-seed a v2 group that collides with a legacy room id → that room must be skipped.
+  await client.query(
+    `INSERT INTO groups (
+       tenant_id, id, kind, name, purpose, milestones, mode, visibility,
+       knowledge_scope, created_by, created_at, updated_at
+     ) VALUES (
+       $1, 'room-legacy-collision', 'project', 'Already Exists', '', '[]'::jsonb,
+       'open', 'private', '{}'::jsonb, 'preseed', now(), now()
+     )`,
+    [tenant],
+  );
+
+  const historicAt = '2024-06-15T12:00:00.000Z';
   const rooms = [
     { id: 'room-legacy-a', name: 'Alpha Project', employees: JSON.stringify([empA, empB]), members: JSON.stringify(['alice', 'bob']), createdBy: 'alice' },
     { id: 'room-legacy-b', name: 'Beta Topic', employees: JSON.stringify([empB]), members: JSON.stringify(['carol']), createdBy: 'carol' },
     { id: 'room-legacy-c', name: 'Gamma Direct', employees: JSON.stringify([empC]), members: JSON.stringify(['dave']), createdBy: 'dave', direct: empC },
+    { id: 'room-legacy-collision', name: 'Should Skip', employees: JSON.stringify([empA]), members: JSON.stringify(['alice']), createdBy: 'alice' },
   ];
   for (const r of rooms) {
     await client.query(
@@ -82,11 +96,11 @@ if (seed) {
     );
     await client.query(`INSERT INTO room_members (tenant_id, room_id, user_id) VALUES ($1,$2,$3)`, [tenant, r.id, r.createdBy]);
     await client.query(
-      `INSERT INTO room_messages (id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments)
+      `INSERT INTO room_messages (id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments, sent_at)
        VALUES
-         ($1||'-m1', 1, $2, $1, $3, 'hello from human', $1||'-cm1', '[]'::jsonb, '[]'::jsonb, 'message', '[]'::jsonb),
-         ($1||'-m2', 2, $2, $1, 'super-agent', 'system note', $1||'-cm2', '[]'::jsonb, '[]'::jsonb, 'status', '[]'::jsonb)`,
-      [r.id, tenant, r.createdBy],
+         ($1||'-m1', 1, $2, $1, $3, 'hello from human', $1||'-cm1', '[]'::jsonb, '[]'::jsonb, 'message', '[]'::jsonb, $4::timestamptz),
+         ($1||'-m2', 2, $2, $1, 'super-agent', 'system note', $1||'-cm2', '[]'::jsonb, '[]'::jsonb, 'status', '[]'::jsonb, $4::timestamptz)`,
+      [r.id, tenant, r.createdBy, historicAt],
     );
     const emp = JSON.parse(r.employees)[0];
     await client.query(
@@ -95,7 +109,18 @@ if (seed) {
       [r.id, tenant, r.createdBy, emp],
     );
   }
-  console.log('seeded synthetic legacy rooms (no groups_from_legacy yet)');
+
+  // Edge rows on Alpha: seq<=0 + mentions with employee id and a display name
+  await client.query(
+    `INSERT INTO room_messages (id, seq, tenant_id, room_id, author, body, client_message_id, mentions, task_ids, kind, attachments, sent_at)
+     VALUES
+       ('room-legacy-a-m-neg', 0, $1, 'room-legacy-a', 'alice', 'zero seq', 'room-legacy-a-cm-neg',
+        $2::jsonb, '[]'::jsonb, 'message', '[]'::jsonb, $3::timestamptz),
+       ('room-legacy-a-m-neg2', -3, $1, 'room-legacy-a', 'alice', 'neg seq', 'room-legacy-a-cm-neg2',
+        '["AlphaBot","nobody-unknown"]'::jsonb, '[]'::jsonb, 'message', '[]'::jsonb, $3::timestamptz)`,
+    [tenant, JSON.stringify([empA]), historicAt],
+  );
+  console.log('seeded synthetic legacy rooms + edge rows (no groups_from_legacy yet)');
 }
 
 const tables = ['rooms', 'room_members', 'room_messages', 'room_tasks', 'employees', 'groups', 'group_seats', 'group_messages', 'group_tasks'];
