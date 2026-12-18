@@ -6,10 +6,11 @@ import { groups, action, roomData, type Group, type Room, type Seat, type Args }
 import { Avatar, Thread, Ticket, type Run, type Words } from './GroupThread';
 import { GroupDocs } from './GroupDocs';
 import './groupWorkspace.css';
+import { EmployeePicker, GroupSettings } from './GroupDialogs';
 
 /** Member list badge: 「群主」only when seat.userId matches group.createdBy; other managers are「主持人」. */
 function seatBadge(person: Seat, group: Group, t: Words): string {
-  if (person.kind === 'agent') return person.adapter ?? 'agent';
+  if (person.kind === 'agent') return person.adapter === 'employee' ? t('数字员工', 'Digital employee') : person.adapter ?? 'agent';
   if (group.createdBy && person.userId && person.userId === group.createdBy) return t('群主', 'Owner');
   if (person.role === 'manager') return t('主持人', 'Host');
   return t('成员', 'Member');
@@ -25,7 +26,7 @@ const previewPalette = (): Palette | null => {
   const p = new URLSearchParams(location.search).get('palette');
   return p === 'gold' || p === 'base' ? p : null;
 };
-export function GroupWorkspace() {
+export function GroupWorkspace({ displayName }: { displayName?: string }) {
   const [lang] = useLang();
   const t: Words = (zh, en) => (lang === 'zh' ? zh : en);
   const [list, setList] = useState<Group[]>();
@@ -33,7 +34,6 @@ export function GroupWorkspace() {
   const [filter, search] = useState('');
   const [creating, create] = useState(false);
   const [error, fail] = useState('');
-  const [saving, save] = useState(false);
   const [preview] = useState(previewPalette);
   const [palette, paint] = useState<Palette>(preview ?? 'gold');
   const load = useCallback(async () => {
@@ -60,21 +60,6 @@ export function GroupWorkspace() {
   useEffect(() => {
     if (!selected && active) select(active.id);
   }, [active, selected]);
-  async function add(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    save(true);
-    try {
-      const r = await groups<{ group: Group }>('', Object.fromEntries(new FormData(e.currentTarget)));
-      await load();
-      search('');
-      selectGroup(r.group.id);
-      create(false);
-    } catch (e) {
-      fail(String(e));
-    } finally {
-      save(false);
-    }
-  }
   const modes: Record<string, string> = {
     open: t('自由协作', 'Open'),
     deliver: t('交付模式', 'Delivery'),
@@ -99,26 +84,6 @@ export function GroupWorkspace() {
           </div>
         )}
         {error && <p role="alert">{error}</p>}
-        {creating && (
-          <form onSubmit={add}>
-            <input name="name" required maxLength={120} placeholder={t('群名称', 'Group name')} />
-            <input name="displayName" maxLength={80} placeholder={t('我的群昵称', 'My display name')} />
-            <select name="kind" aria-label={t('群类型', 'Type')}>
-              <option value="project">{t('项目群', 'Project')}</option>
-              <option value="topic">{t('话题群', 'Topic')}</option>
-            </select>
-            <select name="mode" aria-label={t('协作方式', 'Mode')}>
-              {Object.entries(modes).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-            <button className="btn primary" disabled={saving}>
-              {t('创建群聊', 'Create group')}
-            </button>
-          </form>
-        )}
         <input
           type="search"
           aria-label={t('搜索群聊', 'Search groups')}
@@ -143,8 +108,17 @@ export function GroupWorkspace() {
           ) : null}
         </div>
       </aside>
+      {creating && (
+        <EmployeePicker t={t} close={() => create(false)} displayName={displayName} create={group => {
+          setList(current => [group, ...(current ?? []).filter(g => g.id !== group.id)]);
+          search('');
+          select(group.id);
+          selectGroup(group.id);
+        }} />
+      )}
       {active ? (
-        <Conversation key={active.id} id={active.id} t={t} mode={modes[active.mode] ?? active.mode} />
+        <Conversation key={active.id} id={active.id} t={t} modes={modes}
+          updated={group => setList(current => current?.map(g => g.id === group.id ? group : g))} />
       ) : (
         <div className="gw-empty">
           {list ? (
@@ -167,7 +141,10 @@ export function GroupWorkspace() {
   );
 }
 
-function Conversation({ id, t, mode }: { id: string; t: Words; mode: string }) {
+function Conversation({ id, t, modes, updated }: {
+  id: string; t: Words; modes: Record<string, string>; updated: (group: Group) => void;
+}) {
+  const [dialog, setDialog] = useState<'settings' | 'employees' | null>(null);
   const [room, setRoom] = useState<Room>();
   const [seatId, choose] = useState('');
   const [tab, show] = useState('chat');
@@ -392,6 +369,19 @@ function Conversation({ id, t, mode }: { id: string; t: Words; mode: string }) {
   };
   return (
     <>
+      {dialog === 'settings' && (live.canModerate || manage) && (
+        <GroupSettings t={t} group={live.group} modes={modes} close={() => setDialog(null)}
+          saved={group => {
+            version.current++;
+            cached.current = { ...live, group };
+            setRoom(cached.current);
+            updated(group);
+          }} />
+      )}
+      {dialog === 'employees' && manage && (
+        <EmployeePicker t={t} groupId={id} seats={seats} close={() => setDialog(null)}
+          added={() => { open(''); show('members'); void refresh(); }} />
+      )}
       <div className="gw-main">
         <button type="button" className="gw-compact" onClick={() => (tab === 'task' ? show('chat') : goBoard())}>
           <b>{tab === 'task' ? t('返回消息', 'Back to chat') : boardTitle}</b>
@@ -401,10 +391,15 @@ function Conversation({ id, t, mode }: { id: string; t: Words; mode: string }) {
           </span>
         </button>
         <header className="gw-row">
-          <div>
+          <div className="gw-heading">
             <h1>{room.group.name}</h1>
+            {(live.canModerate || manage) && (
+              <button className="gw-link" type="button" onClick={() => setDialog('settings')}>
+                {t('群设置', 'Group settings')}
+              </button>
+            )}
             <small>
-              {mode} / {room.group.kind === 'topic' ? t('话题群', 'Topic') : t('项目群', 'Project')}
+              {modes[room.group.mode] ?? room.group.mode} / {room.group.kind === 'topic' ? t('话题群', 'Topic') : t('项目群', 'Project')}
             </small>
           </div>
           {mine.length > 1 ? (
@@ -595,7 +590,10 @@ function Conversation({ id, t, mode }: { id: string; t: Words; mode: string }) {
               ))}
               {manage && (
                 <div className="gw-row">
-                  <button className="btn primary" disabled={busy} onClick={() => toggle('seats')}>
+                  <button className="btn primary" disabled={busy} onClick={() => setDialog('employees')}>
+                    {t('添加数字员工', 'Add digital employee')}
+                  </button>
+                  <button className="btn quiet" disabled={busy} onClick={() => toggle('seats')}>
                     {newMember}
                   </button>
                   <button className="btn quiet" disabled={busy} onClick={() => void deleteGroup()}>
@@ -765,7 +763,7 @@ function Conversation({ id, t, mode }: { id: string; t: Words; mode: string }) {
             {t('群成员', 'People')}　{seats.length}
           </strong>
           {manage && (
-            <button type="button" className="gw-link" onClick={() => toggle('seats')}>
+            <button type="button" className="gw-link" onClick={() => setDialog('employees')}>
               {t('＋ 添加', '＋ Add')}
             </button>
           )}

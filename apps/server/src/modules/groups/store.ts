@@ -35,6 +35,7 @@ export interface Group {
 }
 
 export interface Seat {
+  employeeId?: string | null;
   id: string;
   groupId: string;
   kind: SeatKind;
@@ -107,7 +108,7 @@ export interface AppendResult { message: Message; duplicate: boolean; task: Grou
 export type GroupPatch = Partial<Pick<Group, 'name' | 'purpose' | 'mode' | 'leadSeatId' | 'visibility' | 'retentionDays'>>;
 
 export interface GroupStore {
-  createGroup(tenantId: string, input: NewGroup, creatorSeat: NewSeat): Promise<{ group: Group; seat: Seat }>;
+  createGroup(tenantId: string, input: NewGroup, creatorSeat: NewSeat, agents?: NewSeat[]): Promise<{ group: Group; seat: Seat }>;
   getGroup(tenantId: string, groupId: string): Promise<Group | null>;
   /** Groups the user created or has a seat in (as a person or as an agent's owner), plus tenant-visible ones. Admins see all. */
   listGroups(tenantId: string, userId: string, all: boolean): Promise<Group[]>;
@@ -172,15 +173,21 @@ export class MemoryGroupStore implements GroupStore {
   private key =(tenantId: string, groupId: string) => `${tenantId}\u0000${groupId}`;
   private get(tenantId: string, groupId: string) { const g = this.groups.get(this.key(tenantId, groupId)); return g && !g.deleted ? g : undefined; }
 
-  async createGroup(tenantId: string, input: NewGroup, creatorSeat: NewSeat) {
+  async createGroup(tenantId: string, input: NewGroup, creatorSeat: NewSeat, agents: NewSeat[] = []) {
     const group: Group = {
       id: newId('g'), kind: input.kind ?? 'project', name: input.name, purpose: input.purpose ?? '', mode: input.mode ?? 'open',
       leadSeatId: null, visibility: input.visibility ?? 'private', retentionDays: input.retentionDays ?? null,
       createdBy: input.createdBy, createdAt: new Date().toISOString(), archivedAt: null, planStartedAt: null,
     };
     this.groups.set(this.key(tenantId, group.id), { group, seats: new Map(), messages: [], tasks: [], events: [], nextTaskNo: 0, tenantId, discussions: [], discussionEvents: [], nextDiscussionNo: 0 });
-    const seat = await this.addSeat(tenantId, group.id, creatorSeat);
-    return { group: { ...group }, seat };
+    try {
+      const seat = await this.addSeat(tenantId, group.id, creatorSeat);
+      for (const agent of agents) await this.addSeat(tenantId, group.id, agent);
+      return { group: { ...group }, seat };
+    } catch (error) {
+      this.groups.delete(this.key(tenantId, group.id));
+      throw error;
+    }
   }
   async getGroup(tenantId: string, groupId: string) { const g = this.get(tenantId, groupId); return g ? { ...g.group } : null; }
   async listGroups(tenantId: string, userId: string, all: boolean) {
@@ -209,6 +216,7 @@ export class MemoryGroupStore implements GroupStore {
   async addSeat(tenantId: string, groupId: string, input: NewSeat) {
     const g = this.get(tenantId, groupId); if (!g) throw new Error('group_not_found');
     const live = [...g.seats.values()].filter((s) => !s.removed);
+    if (input.employeeId && live.some((s) => s.employeeId === input.employeeId)) throw new SeatConflictError('already_member');
     if (live.some((s) => s.displayName.toLowerCase() === input.displayName.toLowerCase())) throw new SeatConflictError('display_name_taken');
     if (input.kind === 'human' && live.some((s) => s.kind === 'human' && s.userId === input.userId)) throw new SeatConflictError('already_member');
     const seat: Seat = { ...seatDefaults(input), id: newId('s'), groupId, createdAt: new Date().toISOString() };
@@ -316,7 +324,7 @@ const eventDetail = (tr: TaskTransition): Record<string, unknown> =>
 
 function seatDefaults(input: NewSeat): Omit<Seat, 'id' | 'groupId' | 'createdAt'> {
   return {
-    kind: input.kind, displayName: input.displayName.trim(), role: input.role ?? 'member', wakeRules: input.wakeRules ?? {},
+    kind: input.kind, employeeId: input.employeeId ?? null, displayName: input.displayName.trim(), role: input.role ?? 'member', wakeRules: input.wakeRules ?? {},
     permissionMode: input.permissionMode ?? null, userId: input.userId ?? null, ownerUserId: input.ownerUserId ?? null,
     deviceId: input.deviceId ?? null, adapter: input.adapter ?? null, workspacePath: input.workspacePath ?? null,
   };
@@ -325,7 +333,7 @@ function seatDefaults(input: NewSeat): Omit<Seat, 'id' | 'groupId' | 'createdAt'
 // ---------------------------------------------------------------- PostgreSQL
 
 const GROUP_COLS = `id, kind, name, purpose, mode, lead_seat_id, visibility, retention_days, created_by, created_at, archived_at, plan_started_at`;
-const SEAT_COLS = `id, group_id, kind, user_id, owner_user_id, device_id, adapter, workspace_path, display_name, role, wake_rules, permission_mode, created_at`;
+const SEAT_COLS = `id, group_id, kind, user_id, owner_user_id, device_id, adapter, workspace_path, display_name, role, wake_rules, permission_mode, legacy_employee_id, created_at`;
 const MSG_COLS = `id, group_id, seq, author_seat_id, kind, body, mentions, tags, reply_to_seq, client_message_id, action, created_at`;
 const TASK_COLS = `id, group_id, title, done_when, owner_seat_id, verifier_seat_id, state, evidence, verdict, requires_plan_start, created_by_seat_id, source_message_seq, created_at, updated_at`;
 
@@ -336,6 +344,7 @@ const toGroup = (r: any): Group => ({
   retentionDays: r.retention_days, createdBy: r.created_by, createdAt: iso(r.created_at)!, archivedAt: iso(r.archived_at), planStartedAt: iso(r.plan_started_at),
 });
 const toSeat = (r: any): Seat => ({
+  employeeId: r.legacy_employee_id,
   id: r.id, groupId: r.group_id, kind: r.kind, userId: r.user_id, ownerUserId: r.owner_user_id, deviceId: r.device_id, adapter: r.adapter,
   workspacePath: r.workspace_path, displayName: r.display_name, role: r.role, wakeRules: r.wake_rules, permissionMode: r.permission_mode, createdAt: iso(r.created_at)!,
 });
@@ -372,7 +381,7 @@ export class PgGroupStore implements GroupStore {
     } finally { c.release(); }
   }
 
-  async createGroup(tenantId: string, input: NewGroup, creatorSeat: NewSeat) {
+  async createGroup(tenantId: string, input: NewGroup, creatorSeat: NewSeat, agents: NewSeat[] = []) {
     return this.tx(async (c) => {
       const g = await c.query(
         `INSERT INTO groups (tenant_id, id, kind, name, purpose, mode, visibility, retention_days, created_by)
@@ -381,6 +390,7 @@ export class PgGroupStore implements GroupStore {
       );
       const group = toGroup(g.rows[0]);
       const seat = await insertSeat(c, tenantId, group.id, creatorSeat);
+      for (const agent of agents) await insertSeat(c, tenantId, group.id, agent);
       return { group, seat };
     });
   }
@@ -613,14 +623,14 @@ async function insertSeat(c: pg.PoolClient, tenantId: string, groupId: string, i
   const s = seatDefaults(input);
   try {
     const r = await c.query(
-      `INSERT INTO group_seats (tenant_id, group_id, id, kind, user_id, owner_user_id, device_id, adapter, workspace_path, display_name, role, wake_rules, permission_mode)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13) RETURNING ${SEAT_COLS}`,
-      [tenantId, groupId, newId('s'), s.kind, s.userId, s.ownerUserId, s.deviceId, s.adapter, s.workspacePath, s.displayName, s.role, JSON.stringify(s.wakeRules), s.permissionMode],
+      `INSERT INTO group_seats (tenant_id, group_id, id, kind, user_id, owner_user_id, device_id, adapter, workspace_path, display_name, role, wake_rules, permission_mode, legacy_employee_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14) RETURNING ${SEAT_COLS}`,
+      [tenantId, groupId, newId('s'), s.kind, s.userId, s.ownerUserId, s.deviceId, s.adapter, s.workspacePath, s.displayName, s.role, JSON.stringify(s.wakeRules), s.permissionMode, s.employeeId],
     );
     return toSeat(r.rows[0]);
   } catch (e) {
     const err = e as { code?: string; constraint?: string };
-    if (err.code === '23505') throw new SeatConflictError(err.constraint === 'group_seats_one_human' ? 'already_member' : 'display_name_taken');
+    if (err.code === '23505') throw new SeatConflictError(err.constraint === 'group_seats_name' ? 'display_name_taken' : 'already_member');
     throw e;
   }
 }

@@ -6,6 +6,7 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import type { UserContext } from '@superagent/shared';
 import { mountGroupMcp } from './mcp.js';
+import { employeeSeats, groupEmployees } from './employees.js';
 import { groupAccess, holds, isCompanyAdmin, speakingSeat, type GroupAccess } from './access.js';
 import { MemoryGroupStore, SeatConflictError, type GroupKind, type GroupMode, type GroupStore, type MessageKind, type NewSeat, type PermissionMode, type SeatRole, type Visibility } from './store.js';
 
@@ -54,20 +55,39 @@ export const groupsModule: FastifyPluginAsync = async (app) => {
     return { groups: await store.listGroups(user.tenantId, user.userId, isCompanyAdmin(user)) };
   });
 
+  app.get('/employees', async (req) => ({
+    employees: groupEmployees(userOf(req)).map(({ id, name, status, duty }) => ({ id, name: name.trim() || id, status, duty })),
+  }));
+
   app.post<{ Body: Body }>('/', async (req, reply) => {
     const user = userOf(req);
     const b = req.body ?? {};
-    const name = str(b.name, 120);
+    const displayName = str(b.displayName, 80) ?? user.userId;
+    const title = b.name ?? b.topic ?? '';
+    if (typeof title !== 'string' || title.trim().length > 120) return bad(reply, 'invalid_name');
+    const ids = b.employeeIds;
+    if (ids !== undefined && (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length)) {
+      return bad(reply, 'invalid_employees');
+    }
+    const agents = ids ? await employeeSeats(user, ids, [displayName]) : [];
+    if (!agents) return forbidden(reply);
+    const suggested = agents.slice(0, 3).map(a => a.displayName).join('、');
+    const name = title.trim() || suggested.slice(0, 120).replace(/[\uD800-\uDBFF]$/, '').trim();
     if (!name) return bad(reply, 'name_required');
     const kind = b.kind === undefined ? 'project' : oneOf(b.kind, KINDS);
     const mode = b.mode === undefined ? 'open' : oneOf(b.mode, MODES);
     const visibility = b.visibility === undefined ? 'private' : oneOf(b.visibility, VISIBILITIES);
     if (!kind || !mode || !visibility) return bad(reply, 'invalid_field');
-    const displayName = str(b.displayName, 80) ?? user.userId;
-    const created = await store.createGroup(user.tenantId,
-      { kind, name, purpose: typeof b.purpose === 'string' ? b.purpose.slice(0, 4000) : '', mode, visibility, createdBy: user.userId },
-      { kind: 'human', userId: user.userId, displayName, role: 'manager' });
-    return reply.code(201).send(created);
+    try {
+      const created = await store.createGroup(user.tenantId,
+        { kind, name, purpose: typeof b.purpose === 'string' ? b.purpose.slice(0, 4000) : '', mode, visibility, createdBy: user.userId },
+        { kind: 'human', userId: user.userId, displayName, role: 'manager' }, agents);
+      // Preserve 201 for existing name-only API clients.
+      return reply.code(ids ? 200 : 201).send(created);
+    } catch (e) {
+      if (e instanceof SeatConflictError) return reply.code(409).send({ error: e.message });
+      throw e;
+    }
   });
 
   app.get<{ Params: { id: string } }>('/:id', async (req, reply) => {
@@ -80,7 +100,7 @@ export const groupsModule: FastifyPluginAsync = async (app) => {
     if (!access.manage) return forbidden(reply);
     const b = req.body ?? {};
     const patch: Record<string, unknown> = {};
-    if (b.name !== undefined) { const n = str(b.name, 120); if (!n) return bad(reply, 'invalid_name'); patch.name = n; }
+    if (b.name !== undefined || b.topic !== undefined) { const n = str(b.name ?? b.topic, 120); if (!n) return bad(reply, 'invalid_name'); patch.name = n; }
     if (b.purpose !== undefined) { if (typeof b.purpose !== 'string') return bad(reply, 'invalid_purpose'); patch.purpose = b.purpose.slice(0, 4000); }
     if (b.mode !== undefined) { const m = oneOf(b.mode, MODES); if (!m) return bad(reply, 'invalid_mode'); patch.mode = m; }
     if (b.visibility !== undefined) { const v = oneOf(b.visibility, VISIBILITIES); if (!v) return bad(reply, 'invalid_visibility'); patch.visibility = v; }
@@ -121,6 +141,16 @@ export const groupsModule: FastifyPluginAsync = async (app) => {
     if (!access.administer) return forbidden(reply);
     if (access.group.archivedAt) return reply.code(409).send({ error: 'archived' });
     const b = req.body ?? {};
+    if (b.employeeId !== undefined) {
+      const seats = await employeeSeats(user, [b.employeeId], access.seats.map(s => s.displayName));
+      if (!seats) return forbidden(reply);
+      try {
+        return reply.code(201).send({ seat: await store.addSeat(user.tenantId, access.group.id, seats[0]!) });
+      } catch (e) {
+        if (e instanceof SeatConflictError) return reply.code(409).send({ error: e.message });
+        throw e;
+      }
+    }
     const kind = oneOf(b.kind, ['human', 'agent'] as const);
     const displayName = str(b.displayName, 80);
     if (!kind || !displayName) return bad(reply, 'kind_and_display_name_required');

@@ -7,6 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { buildApp } from '../src/app.js';
+import { employeesState } from '../src/modules/employees/index.js';
+import { EmployeeService } from '../src/modules/employees/employees.js';
 import { migrate } from '../src/migrate.js';
 import { bindGroupStore } from '../src/modules/groups/index.js';
 import { MemoryGroupStore, PgGroupStore, type GroupStore } from '../src/modules/groups/store.js';
@@ -53,6 +55,41 @@ describe.each(backends)('v2 groups on %s', (_name, open) => {
 
   const inject = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, headers: Record<string, string>, payload?: object) =>
     app.inject({ method, url: `/api/v1/groups${path}`, headers, ...(payload ? { payload } : {}) });
+
+  it('creates from a scoped employee selection, then renames, switches mode and changes members', async ({ onTestFinished }) => {
+    const previous = employeesState.of(A);
+    const registry = new EmployeeService();
+    employeesState.set(A, registry);
+    onTestFinished(() => employeesState.set(A, previous));
+    const employee = (name: string, owner = 'alice') => registry.create({ name, owner, duty: 'test', prompt: 'test' }).id;
+    const first = employee('小林'), second = employee('小陈'), third = employee('小林'), other = employee('小周', 'carol');
+    const roster = (await inject('GET', '/employees', alice)).json().employees;
+    expect(roster.map((e: { id: string }) => e.id)).toEqual([first, second, third]);
+    expect((await inject('POST', '/', alice, { employeeIds: [first, other] })).statusCode).toBe(403);
+    expect((await inject('POST', '/', bob, { employeeIds: [first], tenantId: A })).statusCode).toBe(403);
+    expect((await inject('POST', '/', alice, { employeeIds: [first, first] })).statusCode).toBe(400);
+    expect((await inject('POST', '/', alice, { employeeIds: [] })).statusCode).toBe(400);
+    const created = await inject('POST', '/', alice, { topic: '', employeeIds: [second, first] });
+    expect(created.statusCode, created.body).toBe(200);
+    expect(created.json().group).toMatchObject({ name: '小陈、小林', mode: 'open', purpose: '' });
+    const path = '/' + created.json().group.id;
+    const seated = (await inject('GET', path, alice)).json().seats;
+    expect(seated).toHaveLength(3);
+    expect(seated).toContainEqual(expect.objectContaining({ employeeId: first, ownerUserId: 'alice', displayName: '小林' }));
+    expect((await inject('POST', path + '/seats', alice, { employeeId: first })).statusCode).toBe(409);
+    expect((await inject('POST', path + '/seats', alice, { employeeId: other })).statusCode).toBe(403);
+    const added = await inject('POST', path + '/seats', alice, { employeeId: third, ownerUserId: 'carol', deviceId: 'forged' });
+    expect(added.json().seat).toMatchObject({ displayName: '小林 (2)', ownerUserId: 'alice', deviceId: null });
+    expect((await inject('DELETE', path + '/seats/' + added.json().seat.id, alice)).statusCode).toBe(200);
+    expect((await inject('POST', path + '/seats', alice, { employeeId: third })).statusCode).toBe(201);
+    const patch = { name: '产品组', mode: 'sequential', purpose: '产品讨论' };
+    expect((await inject('PATCH', path, alice, patch)).json().group).toMatchObject(patch);
+    expect((await inject('GET', path, alice)).json().group).toMatchObject(patch);
+    const named = await inject('POST', '/', adminA, { employeeIds: [other], topic: ' 测试组 ' });
+    expect(named.json().group).toMatchObject({ name: '测试组', mode: 'open' });
+    await inject('DELETE', '/' + named.json().group.id, adminA);
+    await inject('DELETE', path, alice);
+  });
 
   it('creates a group with the creator as manager seat and seats an agent', async () => {
     const created = await inject('POST', '/', alice, { name: 'v2 重构', kind: 'project', purpose: 'P1', displayName: 'Alice' });

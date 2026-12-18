@@ -152,7 +152,7 @@ function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
   const page: PageId = allowed.has(requested) ? requested : 'room';
   const current = PARENT[page] ?? page;
   const pages: Record<PageId, () => ReactNode> = {
-    room: () => <GroupWorkspace />,
+    room: () => <GroupWorkspace displayName={user.name} />,
     work: () => <WorkInboxPage />,
     calendar: () => <CalendarPage />,
     employees: () => <EmployeesPage />,

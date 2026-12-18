@@ -1,0 +1,72 @@
+.gw-heading {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, auto) max-content;
+  gap: 0 12px;
+  min-width: 0;
+}
+.gw-heading small { grid-column: 1/-1; }
+.gw-heading button { color: var(--gold-deep, var(--color-accent)); }
+.gw-dialog {
+  box-sizing: border-box;
+  width: min(460px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: clamp(16px, 4vw, 24px);
+  border: 1px solid var(--color-rule);
+  border-radius: 16px;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  box-shadow: 0 18px 64px #14263330;
+}
+.gw-dialog::backdrop { background: #15253166; }
+.gw-dialog form { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.gw-dialog footer { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.gw-dialog .gw-field { display: grid; gap: 6px; font-weight: 600; min-width: 0; }
+.gw-dialog .gw-field :is(input, textarea, select) { font-weight: 400; }
+.gw-choices {
+  max-height: clamp(118px, 100dvh - 360px, 330px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-block: var(--gw-edge);
+  padding-block: 4px;
+}
+.gw-choices p { padding: 20px 8px; color: var(--color-muted); text-align: center; }
+.gw-choices label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--radius-sm);
+  padding: 10px 8px;
+}
+.gw-choices label:hover { background: var(--color-paper-2); }
+.gw-choices label:has(:checked) { background: var(--gold-wash, var(--color-well)); }
+.gw-choices strong { overflow-wrap: anywhere; }
+.gw-choices span small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gw-choices [data-status] { white-space: nowrap; }
+.gw-choices [data-status='active'] { color: var(--color-success); }
+.gw-choices [data-status]::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+  margin: 0 5px 2px 0;
+}
+.gw .gw-choices input:is([type='checkbox'], [type='radio']) {
+  width: 19px;
+  height: 19px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--gold-deep, var(--color-accent));
+  cursor: pointer;
+}
+@media (max-width: 540px) {
+  .gw-dialog :is(input, textarea, select) { font-size: 16px; }
+  .gw-choices label { gap: 8px; }
+  .gw-main > header select { max-width: 100%; }
+}

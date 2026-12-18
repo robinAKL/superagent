@@ -12,6 +12,7 @@ export type Group = {
   createdBy?: string;
 };
 export type Seat = {
+  employeeId?: string | null;
   id: string;
   displayName: string;
   kind: string;
@@ -19,7 +20,7 @@ export type Seat = {
   adapter: string | null;
   userId?: string | null;
 };
-export type Info = { group: Group; seats: Seat[]; mySeatIds: string[]; canManage: boolean };
+export type Info = { group: Group; seats: Seat[]; mySeatIds: string[]; canManage: boolean; canModerate?: boolean };
 export type Message = {
   id: string;
   seq: number;
