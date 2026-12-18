@@ -517,6 +517,11 @@ body:has(.gw) {
 :is(.gw-board, .gw-scroll:has(> .gw-kanban), .gw-kanban, .gw-kanban *)::-webkit-scrollbar {
   display: none;
 }
+/* The compact task tab can also overflow the document on short screens. */
+@media (max-width: 1000px) {
+  html:has(.gw-scroll > .gw-kanban) { scrollbar-width: none; }
+  html:has(.gw-scroll > .gw-kanban)::-webkit-scrollbar { display: none; }
+}
 .gw-roster {
   border-right: var(--gw-edge);
   border-top: var(--gw-edge);
