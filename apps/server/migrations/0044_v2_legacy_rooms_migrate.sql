@@ -1,0 +1,212 @@
+-- P4 data migration (refactor plan §4–§5): copy legacy command-room rows into v2 groups.
+-- Idempotent: safe to re-run. Does not DROP legacy tables. Marks llm_* as deprecated (brain removed).
+-- Backup before production: see apps/server/docs/legacy-rooms-migration.md and scripts/legacy-rooms-migrate.mjs --backup.
+
+-- Extra uniqueness so a second run cannot double-insert agent seats for the same employee.
+CREATE UNIQUE INDEX IF NOT EXISTS group_seats_legacy_employee
+  ON group_seats (tenant_id, group_id, legacy_employee_id)
+  WHERE legacy_employee_id IS NOT NULL AND removed_at IS NULL;
+
+-- ---------------------------------------------------------------------------
+-- 1) rooms → groups
+-- ---------------------------------------------------------------------------
+INSERT INTO groups (
+  tenant_id, id, kind, name, purpose, milestones, mode, visibility,
+  knowledge_scope, legacy_room_id, created_by, created_at, updated_at, archived_at
+)
+SELECT
+  r.tenant_id,
+  r.id,
+  CASE WHEN nullif(btrim(coalesce(r.direct_employee_id, '')), '') IS NOT NULL THEN 'direct' ELSE 'project' END,
+  r.name,
+  coalesce(r.purpose, ''),
+  coalesce(r.milestones, '[]'::jsonb),
+  'open',
+  'private',
+  '{}'::jsonb,
+  r.id,
+  r.created_by,
+  coalesce(r.created_at, now()),
+  coalesce(r.created_at, now()),
+  r.archived_at
+FROM rooms r
+WHERE NOT EXISTS (
+  SELECT 1 FROM groups g WHERE g.tenant_id = r.tenant_id AND g.legacy_room_id = r.id
+)
+ON CONFLICT (tenant_id, id) DO NOTHING;
+
+-- ---------------------------------------------------------------------------
+-- 2) human seats from member_user_ids + room_members + room creator
+-- ---------------------------------------------------------------------------
+WITH human_ids AS (
+  SELECT r.tenant_id, r.id AS group_id, r.created_by AS user_id, true AS is_creator
+  FROM rooms r
+  WHERE r.created_by IS NOT NULL AND btrim(r.created_by) <> ''
+  UNION ALL
+  SELECT r.tenant_id, r.id, u.user_id, (u.user_id = r.created_by) AS is_creator
+  FROM rooms r
+  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(r.member_user_ids, '[]'::jsonb)) AS u(user_id)
+  WHERE btrim(u.user_id) <> ''
+  UNION ALL
+  SELECT m.tenant_id, m.room_id, m.user_id, false AS is_creator
+  FROM room_members m
+  WHERE btrim(m.user_id) <> ''
+),
+humans AS (
+  SELECT tenant_id, group_id, user_id, bool_or(is_creator) AS is_creator
+  FROM human_ids
+  GROUP BY tenant_id, group_id, user_id
+)
+INSERT INTO group_seats (
+  tenant_id, group_id, id, kind, user_id, display_name, role, wake_rules
+)
+SELECT
+  h.tenant_id,
+  h.group_id,
+  'seat_h_' || substr(md5(h.tenant_id || ':' || h.group_id || ':' || h.user_id), 1, 20),
+  'human',
+  h.user_id,
+  h.user_id,
+  CASE WHEN h.is_creator THEN 'manager' ELSE 'member' END,
+  '{}'::jsonb
+FROM humans h
+JOIN groups g ON g.tenant_id = h.tenant_id AND g.id = h.group_id AND g.legacy_room_id IS NOT NULL
+WHERE NOT EXISTS (
+  SELECT 1 FROM group_seats s
+  WHERE s.tenant_id = h.tenant_id AND s.group_id = h.group_id
+    AND s.kind = 'human' AND s.user_id = h.user_id AND s.removed_at IS NULL
+);
+
+-- ---------------------------------------------------------------------------
+-- 3) agent seats from employee_ids (NULL = all tenant employees)
+-- ---------------------------------------------------------------------------
+WITH room_emps AS (
+  SELECT r.tenant_id, r.id AS group_id, e.id::text AS employee_id, e.name, e.owner_user_id::text AS owner_user_id
+  FROM rooms r
+  JOIN employees e ON e.tenant_id::text = r.tenant_id
+  WHERE r.employee_ids IS NULL
+  UNION
+  SELECT r.tenant_id, r.id, x.employee_id, e.name, e.owner_user_id::text
+  FROM rooms r
+  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(r.employee_ids, '[]'::jsonb)) AS x(employee_id)
+  LEFT JOIN employees e ON e.id::text = x.employee_id AND e.tenant_id::text = r.tenant_id
+  WHERE r.employee_ids IS NOT NULL AND btrim(x.employee_id) <> ''
+)
+INSERT INTO group_seats (
+  tenant_id, group_id, id, kind, owner_user_id, adapter, display_name, role, wake_rules, legacy_employee_id
+)
+SELECT
+  re.tenant_id,
+  re.group_id,
+  'seat_a_' || substr(md5(re.tenant_id || ':' || re.group_id || ':' || re.employee_id), 1, 20),
+  'agent',
+  coalesce(nullif(btrim(coalesce(re.owner_user_id, '')), ''), 'unknown'),
+  'codex',
+  CASE
+    WHEN nullif(btrim(coalesce(re.name, '')), '') IS NULL THEN re.employee_id
+    ELSE btrim(re.name) || ' (' || left(re.employee_id, 8) || ')'
+  END,
+  'member',
+  '{}'::jsonb,
+  re.employee_id
+FROM room_emps re
+JOIN groups g ON g.tenant_id = re.tenant_id AND g.id = re.group_id AND g.legacy_room_id IS NOT NULL
+WHERE NOT EXISTS (
+  SELECT 1 FROM group_seats s
+  WHERE s.tenant_id = re.tenant_id AND s.group_id = re.group_id
+    AND s.legacy_employee_id = re.employee_id AND s.removed_at IS NULL
+);
+
+-- ---------------------------------------------------------------------------
+-- 4) room_messages → group_messages
+-- ---------------------------------------------------------------------------
+INSERT INTO group_messages (
+  tenant_id, group_id, seq, id, author_seat_id, kind, body, mentions, tags,
+  attachments, client_message_id, created_at, action
+)
+SELECT
+  m.tenant_id,
+  m.room_id,
+  m.seq::bigint,
+  m.id,
+  CASE
+    WHEN lower(btrim(coalesce(m.author, ''))) IN ('', 'super-agent', 'superagent', 'system') THEN NULL
+    ELSE coalesce(
+      (SELECT s.id FROM group_seats s
+        WHERE s.tenant_id = m.tenant_id AND s.group_id = m.room_id AND s.removed_at IS NULL
+          AND s.kind = 'human' AND s.user_id = m.author
+        LIMIT 1),
+      (SELECT s.id FROM group_seats s
+        WHERE s.tenant_id = m.tenant_id AND s.group_id = m.room_id AND s.removed_at IS NULL
+          AND s.legacy_employee_id = m.author
+        LIMIT 1)
+    )
+  END,
+  CASE
+    WHEN lower(coalesce(m.kind, '')) IN ('status', 'system', 'plan') THEN lower(m.kind)
+    ELSE 'message'
+  END,
+  coalesce(m.body, ''),
+  coalesce(m.mentions, '[]'::jsonb),
+  '[]'::jsonb,
+  coalesce(m.attachments, '[]'::jsonb),
+  m.client_message_id,
+  coalesce(m.sent_at, now()),
+  'plain'
+FROM room_messages m
+JOIN groups g ON g.tenant_id = m.tenant_id AND g.id = m.room_id AND g.legacy_room_id IS NOT NULL
+WHERE NOT EXISTS (
+  SELECT 1 FROM group_messages gm
+  WHERE gm.tenant_id = m.tenant_id AND gm.group_id = m.room_id AND gm.client_message_id = m.client_message_id
+);
+
+-- ---------------------------------------------------------------------------
+-- 5) room_tasks → group_tasks
+-- ---------------------------------------------------------------------------
+INSERT INTO group_tasks (
+  tenant_id, group_id, id, title, done_when, owner_seat_id, state,
+  created_by_seat_id, created_at, updated_at, requires_plan_start
+)
+SELECT
+  t.tenant_id,
+  t.room_id,
+  t.id,
+  coalesce(nullif(btrim(t.title), ''), t.id),
+  coalesce(t.context->>'doneWhen', t.context->>'done_when', ''),
+  (SELECT s.id FROM group_seats s
+    WHERE s.tenant_id = t.tenant_id AND s.group_id = t.room_id AND s.removed_at IS NULL
+      AND s.legacy_employee_id = t.employee_id
+    LIMIT 1),
+  CASE lower(coalesce(t.status, ''))
+    WHEN 'running' THEN 'in_progress'
+    WHEN 'completed' THEN 'done'
+    WHEN 'reported' THEN 'done'
+    WHEN 'cancelled' THEN 'cancelled'
+    ELSE 'todo'
+  END,
+  NULL,
+  now(),
+  now(),
+  false
+FROM room_tasks t
+JOIN groups g ON g.tenant_id = t.tenant_id AND g.id = t.room_id AND g.legacy_room_id IS NOT NULL
+WHERE NOT EXISTS (
+  SELECT 1 FROM group_tasks gt WHERE gt.tenant_id = t.tenant_id AND gt.group_id = t.room_id AND gt.id = t.id
+);
+
+-- ---------------------------------------------------------------------------
+-- 6) bump group counters from migrated content
+-- ---------------------------------------------------------------------------
+UPDATE groups g SET
+  next_seq = GREATEST(g.next_seq, coalesce((SELECT max(seq) FROM group_messages gm WHERE gm.tenant_id = g.tenant_id AND gm.group_id = g.id), 0)),
+  next_task_no = GREATEST(g.next_task_no, coalesce((SELECT count(*)::int FROM group_tasks gt WHERE gt.tenant_id = g.tenant_id AND gt.group_id = g.id), 0)),
+  updated_at = now()
+WHERE g.legacy_room_id IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- 7) deprecate platform-brain / LLM billing tables (keep data; Agents own keys)
+-- ---------------------------------------------------------------------------
+COMMENT ON TABLE llm_budget IS 'DEPRECATED (v2): platform brain/budget removed; Agents hold their own model keys. Do not use for new writes.';
+COMMENT ON TABLE llm_config IS 'DEPRECATED (v2): platform LLM config removed with the Super Agent brain.';
+COMMENT ON TABLE llm_usage IS 'DEPRECATED (v2): platform LLM usage metering retired with the brain.';
+COMMENT ON TABLE model_capabilities IS 'DEPRECATED (v2): model capability catalog was brain-side; unused in AgentRoom enterprise edition.';
