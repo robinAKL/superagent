@@ -12,3 +12,5 @@ packages/*/src/**/*.js
 packages/*/src/**/*.d.ts
 packages/*/src/**/*.js.map
 dist-linux/
+
+apps/server/tmp-t26/
