@@ -103,10 +103,11 @@ it('assigns once to the bound device while offline and accepts only its report',
     reloadRoom(roomState.current.snapshot());
     await link.runNext();
     expect(roomState.current.snapshot().messages.filter(message => message.kind === 'report')).toHaveLength(1);
+    // Link already closed the task with its report; a second HTTP report is refused as task_closed.
     const result = await report(target.token);
-    expect(result.statusCode).toBe(200);
-    expect(result.json()).toMatchObject({ kind: 'report', taskIds: [task.id] });
-    expect((await report(target.token)).json().id).toBe(result.json().id);
+    expect(result.statusCode).toBe(409);
+    expect(result.json()).toMatchObject({ error: 'task_closed' });
+    expect((await report(wrongProject.token)).statusCode).toBe(404);
   } finally {
     delete process.env.SUPERAGENT_BROWSER_DISABLED;
     delete process.env.SUPERAGENT_ROOM_DOCS_DISABLED;

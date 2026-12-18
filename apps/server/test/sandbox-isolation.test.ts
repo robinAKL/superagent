@@ -23,19 +23,24 @@ const ROLE = {
 };
 
 (hasArm ? describe : describe.skip)('sandbox identity RBAC (compiled template)', () => {
-  const arm = JSON.parse(fs.readFileSync(armPath, 'utf8'));
-  const resources: any[] = Array.isArray(arm.resources) ? arm.resources : Object.values(arm.resources);
-  const assignments = resources.filter((r) => r.type === 'Microsoft.Authorization/roleAssignments');
-  const forSandbox = assignments.filter((r) => JSON.stringify(r.properties.principalId).includes('-sandbox-id'));
-  // Role ids may be referenced through template variables; resolve them so the check sees the real GUID.
-  const resolve = (expr: string) => expr.replace(/variables\('([^']+)'\)/g, (_m, k: string) => JSON.stringify(arm.variables?.[k] ?? k));
-  const roleOf = (r: any) => resolve(String(r.properties.roleDefinitionId));
+  // Read inside each test so describe.skip does not throw when infra/main.json is absent locally.
+  const loadArm = () => {
+    const arm = JSON.parse(fs.readFileSync(armPath, 'utf8'));
+    const resources: any[] = Array.isArray(arm.resources) ? arm.resources : Object.values(arm.resources);
+    const assignments = resources.filter((r) => r.type === 'Microsoft.Authorization/roleAssignments');
+    const forSandbox = assignments.filter((r) => JSON.stringify(r.properties.principalId).includes('-sandbox-id'));
+    const resolve = (expr: string) => expr.replace(/variables\('([^']+)'\)/g, (_m, k: string) => JSON.stringify(arm.variables?.[k] ?? k));
+    const roleOf = (r: any) => resolve(String(r.properties.roleDefinitionId));
+    return { arm, resources, forSandbox, roleOf };
+  };
 
   it('finds the sandbox role assignments', () => {
+    const { forSandbox } = loadArm();
     expect(forSandbox.length).toBe(2);
   });
 
   it('grants the sandbox only AcrPull and Blob contributor on the screenshots container', () => {
+    const { forSandbox, roleOf } = loadArm();
     const roles = forSandbox.map(roleOf);
     expect(roles.some((x) => x.includes(ROLE.acrPull))).toBe(true);
     const blob = forSandbox.find((r) => roleOf(r).includes(ROLE.blobContributor));
@@ -43,6 +48,7 @@ const ROLE = {
   });
 
   it('never grants the sandbox any Key Vault or database role', () => {
+    const { resources, forSandbox, roleOf } = loadArm();
     for (const r of forSandbox) {
       expect(roleOf(r)).not.toContain(ROLE.kvSecretsOfficer);
       expect(String(r.scope ?? '')).not.toMatch(/Microsoft\.KeyVault|DBforPostgreSQL/);
@@ -52,12 +58,14 @@ const ROLE = {
   });
 
   it('the sandbox job does not receive Key Vault or database settings', () => {
+    const { resources } = loadArm();
     const job = resources.find((r) => r.type === 'Microsoft.App/jobs' && JSON.stringify(r.name).includes('-sandbox'));
     const env = JSON.stringify(job.properties.template.containers[0].env);
     expect(env).not.toMatch(/KEY_VAULT_URL|PG_HOST|DATABASE_URL/);
   });
 
   it('keeps the knowledge container private and out of reach of the sandbox identity', () => {
+    const { resources, forSandbox } = loadArm();
     const containers = resources.filter((r) => r.type === 'Microsoft.Storage/storageAccounts/blobServices/containers');
     const knowledge = containers.find((r) => JSON.stringify(r.name).includes('knowledge'));
     expect(knowledge).toBeDefined();
