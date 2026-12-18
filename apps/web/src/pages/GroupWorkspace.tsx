@@ -114,7 +114,6 @@ export function GroupWorkspace({ displayName }: { displayName?: string }) {
   const t: Words = (zh, en) => (lang === 'zh' ? zh : en);
   const [list, setList] = useState<Group[]>();
   const [selected, select] = useState(queryGroup);
-  const [filter, search] = useState('');
   const [creating, create] = useState(false);
   const [error, fail] = useState('');
   const [preview] = useState(previewPalette);
@@ -167,34 +166,21 @@ export function GroupWorkspace({ displayName }: { displayName?: string }) {
           </div>
         )}
         {error && <p role="alert">{error}</p>}
-        <input
-          type="search"
-          aria-label={t('搜索群聊', 'Search groups')}
-          placeholder={t('搜索群聊', 'Search groups')}
-          value={filter}
-          onChange={(e) => search(e.target.value)}
-        />
         <div className="gw-groups">
-          {list
-            ?.filter((g) => g.name.toLowerCase().includes(filter.trim().toLowerCase()))
-            .map((g) => (
-              <a href={'#room?group=' + g.id} key={g.id} aria-current={g.id === active?.id ? 'page' : undefined}>
-                <span aria-hidden>#</span>
-                <div>
-                  {g.name}
-                  <small>{modes[g.mode]}</small>
-                </div>
-              </a>
-            ))}
-          {list?.length && !list.some((g) => g.name.toLowerCase().includes(filter.trim().toLowerCase())) ? (
-            <small>{t('没有匹配的群', 'No groups found')}</small>
-          ) : null}
+          {list?.map((g) => (
+            <a href={'#room?group=' + g.id} key={g.id} aria-current={g.id === active?.id ? 'page' : undefined}>
+              <span aria-hidden>#</span>
+              <div>
+                {g.name}
+                <small>{modes[g.mode]}</small>
+              </div>
+            </a>
+          ))}
         </div>
       </aside>
       {creating && (
         <EmployeePicker t={t} close={() => create(false)} displayName={displayName} create={group => {
           setList(current => [group, ...(current ?? []).filter(g => g.id !== group.id)]);
-          search('');
           select(group.id);
           selectGroup(group.id);
         }} />
