@@ -505,10 +505,15 @@ body:has(.gw) {
 .gw-roster,
 .gw-board {
   overflow: auto;
+  overscroll-behavior: contain;
   min-height: 0;
   min-width: 0;
+  max-height: 100%;
   padding: 16px;
   background: var(--color-paper-2);
+}
+.gw-board .gw-timeline {
+  min-width: 0;
 }
 .gw-roster {
   border-right: var(--gw-edge);
@@ -608,14 +613,35 @@ body:has(.gw) {
   align-items: baseline;
   gap: 4px 8px;
   overflow-wrap: anywhere;
+  cursor: pointer;
 }
 .gw-tl-item summary b {
   font-weight: 600;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  min-width: 0;
 }
 .gw-tl-item summary span {
   grid-column: 1/-1;
   font-size: var(--text-caption);
   color: var(--color-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  overflow: hidden;
+}
+/* Collapsed board cards stay short; expanded body scrolls inside the panel. */
+.gw-tl-item > details:not([open]) > summary b {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.gw-board .gw-tl-item > details[open] .gw-ticket {
+  max-height: min(42vh, 360px);
+  overflow: auto;
 }
 .gw-tl-state {
   font-style: normal;

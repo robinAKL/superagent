@@ -88,10 +88,17 @@ SELECT
   'seat_h_' || substr(md5(h.tenant_id || ':' || h.group_id || ':' || h.user_id), 1, 20),
   'human',
   h.user_id,
-  h.user_id,
+  -- Room member ids are Entra OIDs; prefer users.display_name. employees table is empty in prod
+  -- (org roster lives in knowledge_tenants), so never treat SQL employees as the human source.
+  CASE
+    WHEN h.user_id = 'super-agent' THEN 'Super Agent'
+    WHEN nullif(btrim(coalesce(u.display_name, '')), '') IS NOT NULL THEN btrim(u.display_name)
+    ELSE h.user_id
+  END,
   CASE WHEN h.is_creator THEN 'manager' ELSE 'member' END,
   '{}'::jsonb
 FROM humans h
+LEFT JOIN users u ON u.entra_oid = h.user_id AND u.tenant_id::text = h.tenant_id
 JOIN groups g ON g.tenant_id = h.tenant_id AND g.id = h.group_id AND g.legacy_room_id IS NOT NULL
 WHERE NOT EXISTS (
   SELECT 1 FROM group_seats s
@@ -102,16 +109,44 @@ WHERE NOT EXISTS (
 -- ---------------------------------------------------------------------------
 -- 3) agent seats from employee_ids (NULL = all tenant employees)
 -- ---------------------------------------------------------------------------
-WITH room_emps AS (
-  SELECT r.tenant_id, r.id AS group_id, e.id::text AS employee_id, e.name, e.owner_user_id::text AS owner_user_id
+WITH org_emps AS (
+  -- Confirmed org roster (source of truth). public.employees is often empty in Fly
+  -- because the registry is restored into process memory from this JSON.
+  SELECT
+    kt.tenant_id::text AS tenant_id,
+    e.value->>'employeeId' AS employee_id,
+    nullif(btrim(coalesce(e.value->>'name', '')), '') AS name,
+    nullif(btrim(coalesce(e.value->>'owner', '')), '') AS owner_user_id
+  FROM knowledge_tenants kt
+  CROSS JOIN LATERAL jsonb_each(coalesce(kt.doc->'organization'->'employees', '{}'::jsonb)) e
+  WHERE nullif(btrim(coalesce(e.value->>'employeeId', '')), '') IS NOT NULL
+),
+sql_emps AS (
+  SELECT e.tenant_id::text AS tenant_id, e.id::text AS employee_id,
+         nullif(btrim(coalesce(e.name, '')), '') AS name,
+         e.owner_user_id::text AS owner_user_id
+  FROM employees e
+),
+named_emps AS (
+  SELECT
+    coalesce(o.tenant_id, s.tenant_id) AS tenant_id,
+    coalesce(o.employee_id, s.employee_id) AS employee_id,
+    coalesce(o.name, s.name) AS name,
+    coalesce(o.owner_user_id, s.owner_user_id) AS owner_user_id
+  FROM org_emps o
+  FULL OUTER JOIN sql_emps s
+    ON s.tenant_id = o.tenant_id AND s.employee_id = o.employee_id
+),
+room_emps AS (
+  SELECT r.tenant_id, r.id AS group_id, n.employee_id, n.name, n.owner_user_id
   FROM rooms r
-  JOIN employees e ON e.tenant_id::text = r.tenant_id
+  JOIN named_emps n ON n.tenant_id = r.tenant_id
   WHERE r.employee_ids IS NULL
   UNION
-  SELECT r.tenant_id, r.id, x.employee_id, e.name, e.owner_user_id::text
+  SELECT r.tenant_id, r.id, x.employee_id, n.name, n.owner_user_id
   FROM rooms r
   CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(r.employee_ids, '[]'::jsonb)) AS x(employee_id)
-  LEFT JOIN employees e ON e.id::text = x.employee_id AND e.tenant_id::text = r.tenant_id
+  LEFT JOIN named_emps n ON n.tenant_id = r.tenant_id AND n.employee_id = x.employee_id
   WHERE r.employee_ids IS NOT NULL AND btrim(x.employee_id) <> ''
 )
 INSERT INTO group_seats (
@@ -126,7 +161,7 @@ SELECT
   'codex',
   CASE
     WHEN nullif(btrim(coalesce(re.name, '')), '') IS NULL THEN re.employee_id
-    ELSE btrim(re.name) || ' (' || left(re.employee_id, 8) || ')'
+    ELSE btrim(re.name)
   END,
   'member',
   '{}'::jsonb,
@@ -289,3 +324,64 @@ COMMENT ON TABLE llm_budget IS 'DEPRECATED (v2): platform brain/budget removed; 
 COMMENT ON TABLE llm_config IS 'DEPRECATED (v2): platform LLM config removed with the Super Agent brain.';
 COMMENT ON TABLE llm_usage IS 'DEPRECATED (v2): platform LLM usage metering retired with the brain.';
 COMMENT ON TABLE model_capabilities IS 'DEPRECATED (v2): model capability catalog was brain-side; unused in AgentRoom enterprise edition.';
+
+-- ---------------------------------------------------------------------------
+-- 8) Repair seat display names when a prior migrate wrote ids (idempotent)
+-- ---------------------------------------------------------------------------
+UPDATE group_seats s
+SET display_name = u.display_name
+FROM users u
+WHERE s.removed_at IS NULL
+  AND s.kind = 'human'
+  AND u.entra_oid = s.user_id
+  AND u.tenant_id::text = s.tenant_id
+  AND nullif(btrim(u.display_name), '') IS NOT NULL
+  AND (
+    s.display_name = s.user_id
+    OR s.display_name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM group_seats other
+    WHERE other.tenant_id = s.tenant_id
+      AND other.group_id = s.group_id
+      AND other.removed_at IS NULL
+      AND other.id <> s.id
+      AND lower(other.display_name) = lower(u.display_name)
+  );
+
+UPDATE group_seats
+SET display_name = 'Super Agent'
+WHERE removed_at IS NULL
+  AND kind = 'human'
+  AND user_id = 'super-agent'
+  AND display_name IN ('super-agent', 'Super-Agent');
+
+UPDATE group_seats s
+SET display_name = org.name
+FROM (
+  SELECT
+    kt.tenant_id::text AS tenant_id,
+    e.value->>'employeeId' AS employee_id,
+    btrim(e.value->>'name') AS name
+  FROM knowledge_tenants kt
+  CROSS JOIN LATERAL jsonb_each(coalesce(kt.doc->'organization'->'employees', '{}'::jsonb)) e
+  WHERE nullif(btrim(coalesce(e.value->>'employeeId', '')), '') IS NOT NULL
+    AND nullif(btrim(coalesce(e.value->>'name', '')), '') IS NOT NULL
+) org
+WHERE s.removed_at IS NULL
+  AND s.kind = 'agent'
+  AND s.tenant_id = org.tenant_id
+  AND s.legacy_employee_id = org.employee_id
+  AND (
+    s.display_name = s.legacy_employee_id
+    OR s.display_name LIKE 'emp-%'
+    OR s.display_name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM group_seats other
+    WHERE other.tenant_id = s.tenant_id
+      AND other.group_id = s.group_id
+      AND other.removed_at IS NULL
+      AND other.id <> s.id
+      AND lower(other.display_name) = lower(org.name)
+  );

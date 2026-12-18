@@ -540,8 +540,8 @@ function Conversation({ id, t, mode }: { id: string; t: Words; mode: string }) {
                     })
                     .map((a) => (
                       <li key={a.id} className="gw-tl-item" data-state={a.state}>
-                        <details open>
-                          <summary>
+                        <details>
+                          <summary title={a.title}>
                             <small>{a.id}</small>
                             <b>{a.title}</b>
                             <em className="gw-tl-state">{status[a.state] ?? a.state}</em>
@@ -819,7 +819,7 @@ function Conversation({ id, t, mode }: { id: string; t: Words; mode: string }) {
               .map((a) => (
                 <li key={a.id} className="gw-tl-item" data-state={a.state}>
                   <details>
-                    <summary>
+                    <summary title={a.title}>
                       <small>{a.id}</small>
                       <b>{a.title}</b>
                       <em className="gw-tl-state">{status[a.state] ?? a.state}</em>
