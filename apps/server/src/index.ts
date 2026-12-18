@@ -5,6 +5,10 @@ import { dispatchBound, runWorker } from './worker.js';
 import { bindRuntimeDb, runtimeState } from './modules/runtime/index.js';
 import { answerAwaiting, bindRoomBrain, bindRoomStore, catchUpRoom, hydrateRoom, startRoomSupervisor } from './modules/room/index.js';
 import { bindSecretValues } from './modules/room/secrets.js';
+import { bindGroupStore } from './modules/groups/index.js';
+import { PgGroupStore } from './modules/groups/store.js';
+import { bindDocStore, PgDocStore } from './modules/groups/docs.js';
+import { bindGroupEventHub, GroupEventHub } from './modules/groups/listen.js';
 import { gatewayBrain } from './modules/room/brain.js';
 import { answerFromMcp } from './modules/knowledge/mcp-answer.js';
 import { KnowledgeService } from './modules/knowledge/service.js';
@@ -46,7 +50,22 @@ if (role === 'web') {
   // Super Agent's reading of the company knowledge, always as someone: the person asking, or a digital employee as the
   // person responsible for it within its group (see room/index.ts employeeReader). Their access applies.
   const knowledgeSearch = new KnowledgeService(knowledge);
-  bindRoomBrain(gatewayBrain(runtime.llm, undefined, (why) => console.warn(`room brain: ${why}; using fixed rules`)), knowledge.liveMcp ? {
+  // v2 groups: PostgreSQL is the only source of truth (no hydration, no process-memory copy). Bound before the
+  // legacy room so the groups API never depends on the old command room or its brain.
+  if (runtime.groupsPool) {
+    const groupsPool = runtime.groupsPool;
+    bindGroupStore(new PgGroupStore(groupsPool));
+    bindDocStore(new PgDocStore(groupsPool));
+    // group_wait holds are woken by LISTEN group_events on one lazily opened connection (released when idle).
+    bindGroupEventHub(new GroupEventHub({ connect: () => groupsPool.connect() }));
+  }
+  console.log(JSON.stringify({ msg: 'groups store', store: runtime.groupsPool ? 'postgres' : 'memory' }));
+  // v2 has no platform brain: agents in a group decide and coordinate by the room protocol. The old command room
+  // falls back to its fixed rules; ROOM_BRAIN=legacy brings the model-driven brain back for the old room only.
+  const legacyBrain = process.env.ROOM_BRAIN === 'legacy'
+    ? gatewayBrain(runtime.llm, undefined, (why) => console.warn(`room brain: ${why}; using fixed rules`)) : null;
+  console.log(JSON.stringify({ msg: 'room brain', brain: legacyBrain ? 'legacy' : 'off' }));
+  bindRoomBrain(legacyBrain, knowledge.liveMcp ? {
     sources: async (user) => (await knowledge.liveMcp!.sources(user)).map(({ id, name, endpoint }) => ({ id, name, endpoint })),
     ask: (user, sourceId, question) => answerFromMcp(user, sourceId, question, knowledge.liveMcp!, runtime.llm, { quick: true }),
     knowledge: async (user, query) => (await knowledgeSearch.search(user, query)).hits.slice(0, 3)
@@ -139,7 +158,7 @@ if (role === 'web') {
   // Employees and tool placeholders live in process memory; the confirmed organization in the tenant document brings them back.
   void restoreConfirmedOrganizations(knowledge).then(n => { if (n) console.log(JSON.stringify({ msg: 'organization restored', restored: n })); }, (e: unknown) => console.log(JSON.stringify({ msg: 'organization restore failed', error: e instanceof Error ? e.message : String(e) })));
   const port = Number(process.env.PORT ?? 8080);
-  await app.listen({ host: '0.0.0.0', port });
+  await app.listen({ host: process.env.BIND_HOST ?? (runtime.config.mode === 'dev' ? '127.0.0.1' : '0.0.0.0'), port });
 } else if (role === 'worker') {
   const { createRuntime } = await import('./bootstrap.js');
   const runtime = await createRuntime(process.env);

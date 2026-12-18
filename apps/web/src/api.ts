@@ -16,7 +16,10 @@ export function chooseCompany(tenantId: string | null): void {
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<{ status: number; body: T }> {
-  const headers: Record<string, string> = { 'content-type': 'application/json', ...(init.headers as Record<string, string> | undefined) };
+  const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+  if (init.body !== undefined && !headers['content-type'] && !headers['Content-Type']) {
+    headers['content-type'] = 'application/json';
+  }
   const token = await bearerToken();
   if (token) headers.authorization = `Bearer ${token}`;
   else if (devUser) headers['x-dev-user'] = devUser;

@@ -76,6 +76,21 @@ describe('production bootstrap fails closed', () => {
     const rt = await createRuntime({ AUTH_MODE: 'dev' });
     expect(rt.config.mode).toBe('dev');
     expect(rt.pool).toBeNull();
+    expect(rt.groupsPool).toBeNull();
+  });
+
+  it('dev mode with DATABASE_URL keeps v2 groups in PostgreSQL; GROUPS_STORE=memory opts out', async () => {
+    const ended: string[] = [];
+    const fake = (tag: string) => ({ query: async () => ({ rows: [{ ok: 1 }] }), end: async () => { ended.push(tag); } }) as unknown as pg.Pool;
+    const rt = await createRuntime({ AUTH_MODE: 'dev', DATABASE_URL: 'postgres://local/x' }, { pool: () => fake('groups') });
+    expect(rt.pool).toBeNull();
+    expect(rt.groupsPool).not.toBeNull();
+    expect(rt.app.readiness.map((r) => r.name)).toContain('groups-postgres');
+    expect(await rt.app.readiness[0]!.check()).toBe(true);
+    await rt.close();
+    expect(ended).toEqual(['groups']);
+    const mem = await createRuntime({ AUTH_MODE: 'dev', DATABASE_URL: 'postgres://local/x', GROUPS_STORE: 'memory' }, { pool: () => fake('no') });
+    expect(mem.groupsPool).toBeNull();
   });
 });
 

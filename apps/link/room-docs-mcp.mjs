@@ -173,6 +173,22 @@ export const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: 'room_discuss_speak',
+    description: 'Submit your view in the current group discussion turn (group_discuss speak). Use only when woken for a discussion speak turn. Do not edit files or download into the project folder during a discussion.',
+    inputSchema: {
+      type: 'object', required: ['text'],
+      properties: { text: { type: 'string', description: 'Your view for this round (at most 6000 characters).' } },
+    },
+  },
+  {
+    name: 'room_discuss_summarize',
+    description: 'Submit the discussion conclusion (group_discuss summarize). Only the designated summarizer may call this; speakers are refused.',
+    inputSchema: {
+      type: 'object', required: ['text'],
+      properties: { text: { type: 'string', description: 'The conclusion for the group (at most 6000 characters).' } },
+    },
+  },
+  {
     name: 'room_document_upload',
     description: 'Upload a file from the project folder to the command room: it appears in the room conversation as your message, where the people and other employees can open and download it (for example the deliverable of this task). At most 20 MB.',
     inputSchema: {
@@ -246,7 +262,7 @@ async function call(op, body, env, fetcher) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.', secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.', too_many_requests: 'You already have many open credential requests. Wait for them first.', bad_label: 'label is required (at most 80 characters).', missing_title: 'title is required.', bad_schedule: 'The schedule request could not be read: give op, and for create also title, work and when.', no_person: 'This work was started by the calendar or by Super Agent, not asked by a person: a schedule can only be set up when a person asks for it.', task_closed: 'This work is already finished or cancelled: nothing to open.', not_found: 'This Super Agent does not offer that yet. Go on without it.', run_replaced: 'This run was replaced by a newer one of the same task: stop here and change nothing more.', already_done: 'This was already confirmed as done by an earlier run of this task. Do not do it again.', in_discussion: 'This is a turn in a discussion: give your view only.', missing_object: 'object is required.', missing_progress: 'text is required.', bad_state: 'state must be started, confirmed or failed.', invalid_topic: 'A discussion needs a question, two to six participants, a summarizer who is one of them, at least 2 minutes and 1 to 3 rounds.', employee_not_found: 'Someone named is not an employee of this group, or is paused. Use the names as in the group.', too_many_topics: 'This group already has many discussions running. Wait for one to end.', room_not_found: 'There is no discussion in this conversation: only in a group.' }[data?.error];
+    const reason = { knowledge_unavailable: 'The knowledge base is not available right now.', missing_query: 'query is required.', task_not_found: 'This task can no longer use the room documents.', document_not_found: 'No such document in this room.', too_large: 'The file is larger than 20 MB.', room_full: 'The room has too many documents.', invalid_name: 'The file name is not valid.', invalid_file: 'The file is empty or could not be read.', secret_not_found: 'No such credential was given to you.', not_provided: 'Nobody has filled this credential in yet: call room_secret_wait.', secret_unavailable: 'This credential was taken back or has expired. Ask again with room_secret_request.', too_many_requests: 'You already have many open credential requests. Wait for them first.', bad_label: 'label is required (at most 80 characters).', missing_title: 'title is required.', bad_schedule: 'The schedule request could not be read: give op, and for create also title, work and when.', no_person: 'This work was started by the calendar or by Super Agent, not asked by a person: a schedule can only be set up when a person asks for it.', task_closed: 'This work is already finished or cancelled: nothing to open.', not_found: 'This Super Agent does not offer that yet. Go on without it.', run_replaced: 'This run was replaced by a newer one of the same task: stop here and change nothing more.', already_done: 'This was already confirmed as done by an earlier run of this task. Do not do it again.', in_discussion: 'This is a turn in a discussion: give your view only.', discussion_speak_only: 'Discussion turns are speak-only: only read tools are allowed; file edits, write commands, uploads, downloads into the project folder, board writes, and nested discussions are denied.', discussion_not_summarizer: 'Only the designated summarizer may submit a discussion summary; this seat is speak-only for this turn.', discussion_nested_start: 'A discussion turn cannot start another discussion. Give your view only, or wait for the current one to end.', missing_object: 'object is required.', missing_progress: 'text is required.', bad_state: 'state must be started, confirmed or failed.', invalid_topic: 'A discussion needs a question, two to six participants, a summarizer who is one of them, at least 2 minutes and 1 to 3 rounds.', employee_not_found: 'Someone named is not an employee of this group, or is paused. Use the names as in the group.', too_many_topics: 'This group already has many discussions running. Wait for one to end.', room_not_found: 'There is no discussion in this conversation: only in a group.' }[data?.error];
     if (op === 'board' && data?.error === 'task_not_found' && body.task) throw new Error('No such task on the board, or it is not visible to you.');
     throw new Error(reason ?? `Room documents request failed (HTTP ${response.status}).`);
   }
@@ -360,6 +376,14 @@ export async function runTool(name, args = {}, { env = process.env, fetcher = fe
     return { topic, note: 'It runs by itself and ends in the group. Go on with your own work; room_topics shows how it ended.' };
   }
   if (name === 'room_topics') return call('topics', {}, env, fetcher);
+  if (name === 'room_discuss_speak') {
+    if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('text is required.');
+    return call('discuss-speak', { text: args.text.trim().slice(0, 6000) }, env, fetcher);
+  }
+  if (name === 'room_discuss_summarize') {
+    if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('text is required.');
+    return call('discuss-summarize', { text: args.text.trim().slice(0, 6000) }, env, fetcher);
+  }
   if (name === 'room_document_upload') {
     const path = insideFolder(folder, args.path, { mustExist: true });
     if (!path || !statSync(path).isFile()) throw new Error('path must be an existing file inside the project folder.');

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>预览 A · 铂银蓝 · Superagent v2 群聊</title>
+<link rel="stylesheet" href="a.css">
+</head>
+<body class="a-body" data-view="chat">
+<div class="a-app">
+  <!-- 左：群列表 -->
+  <aside class="a-groups" aria-label="群列表">
+    <div class="a-brand"><span class="a-mark" aria-hidden="true"></span><b>Superagent</b><span class="a-tag">金 · 铂银蓝</span></div>
+    <label class="a-search"><span class="a-sr">搜索群</span><input placeholder="搜索群 / 成员" /></label>
+    <div class="a-grouphead">我的群 <button class="a-icon" title="新建群" aria-label="新建群">＋</button></div>
+    <ul class="a-grouplist" id="aGroups"></ul>
+    <div class="a-me"><span class="a-av a-av-h">R</span><div><b>Robin</b><small>群主 · 在线</small></div></div>
+  </aside>
+
+  <!-- 中：消息 -->
+  <main class="a-chat" aria-label="群聊">
+    <header class="a-chathead">
+      <div class="a-title"><h1 id="aGroupName">Superagent v2</h1><span class="a-mode">deliver · 需 plan-start</span></div>
+      <div class="a-members" id="aMembers"></div>
+      <button class="a-btn a-btn-ghost" id="aDiscussBtn">发起讨论</button>
+      <button class="a-btn a-btn-ghost a-only-narrow" data-go="board">看板</button>
+    </header>
+    <div class="a-thread" id="aThread" aria-live="polite"></div>
+    <form class="a-composer" id="aComposer">
+      <div class="a-modes" role="radiogroup" aria-label="发送方式">
+        <button type="button" class="a-chip is-on" data-mode="ask" role="radio" aria-checked="true">@询问</button>
+        <button type="button" class="a-chip" data-mode="assign" role="radio" aria-checked="false">明确派工</button>
+        <button type="button" class="a-chip" data-mode="discuss" role="radio" aria-checked="false">发起讨论</button>
+      </div>
+      <div class="a-inputrow">
+        <textarea id="aInput" rows="1" placeholder="@Claude 询问，或输入任务标题后选择「明确派工」"></textarea>
+        <button class="a-btn a-btn-primary" type="submit">发送</button>
+      </div>
+    </form>
+  </main>
+
+  <!-- 右：常驻任务看板 -->
+  <section class="a-board" aria-label="任务看板">
+    <header class="a-boardhead">
+      <h2>任务看板</h2>
+      <button class="a-btn a-btn-primary a-btn-sm" id="aNewTask">＋ 新建</button>
+      <button class="a-btn a-btn-ghost a-btn-sm a-only-narrow" data-go="chat">返回聊天</button>
+    </header>
+    <div class="a-progress" id="aProgress"></div>
+    <div class="a-tabs" role="tablist" id="aTabs"></div>
+    <ul class="a-tasks" id="aTasks"></ul>
+    <div class="a-boardfoot">
+      <h3>讨论</h3>
+      <div id="aDiscussion"></div>
+    </div>
+  </section>
+</div>
+
+<!-- 任务详情抽屉 -->
+<div class="a-scrim" id="aScrim" hidden></div>
+<aside class="a-drawer" id="aDrawer" aria-hidden="true" aria-label="任务详情" tabindex="-1"></aside>
+
+<!-- 窄屏底部导航 -->
+<nav class="a-tabbar" aria-label="窄屏导航">
+  <button data-go="groups">群</button>
+  <button data-go="chat">聊天</button>
+  <button data-go="board">看板 <span class="a-badge" id="aBadge"></span></button>
+</nav>
+<script src="a.js"></script>
+</body>
+</html>

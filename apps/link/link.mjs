@@ -7,6 +7,23 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { launchAgent, launchCodexWithApprovals, launchLiveAgent, projectDirectory } from './agent.mjs';
 import { DEFAULT_POLICY, cleanPolicy, decide, describe, mcpToolsByServer, parseMcpList } from './policy.mjs';
+import {
+  assertDiscussionRoomOp,
+  canRestrictDiscussionTools,
+  decideDiscussionTool,
+  discussionOf,
+  discussionPromptHint,
+  groupDiscussActionForOp,
+  groupDiscussPayload,
+  isDiscussionJob,
+  isGroupDiscussOp,
+  withDiscussionPolicy,
+  DISCUSSION_NOT_SUMMARIZER,
+  DISCUSSION_REFUSED,
+  DISCUSSION_SPEAK_ONLY,
+} from './discussion.mjs';
+import { isDiscussionAlreadyApplied, readGroupCursor, writeGroupCursor } from './group-cursors.mjs';
+import { handleGroupWaitOnLink } from './group-discuss-flow.mjs';
 import { execFile } from 'node:child_process';
 import { AGENTS } from './agents.mjs';
 import { desktopNotice, desktopState } from './desktop.mjs';
@@ -367,6 +384,8 @@ export class WorkerLink {
    * run's log line and the admins say which update was lost and why, even where Link carries on without it.
    */
   async #update(job, kind, body) {
+    // group_wait has no legacy room-task dispatch. Its only receipt is group_discuss.
+    if (job.groupWaitTurn) return;
     try {
       return await this.#api('/room-tasks/' + encodeURIComponent(job.id) + '/' + kind, { body }, AbortSignal.timeout(TASK_UPDATE_TIMEOUT_MS));
     } catch (error) {
@@ -510,10 +529,26 @@ export class WorkerLink {
       const tool = String(body?.tool_name ?? '').slice(0, 128);
       const input = body?.input && typeof body.input === 'object' ? body.input : {};
       if (tool) seen.add(tool);
+      // Discussion turns: hard read-only whitelist — never ask, never apply employee allow-rules (§9.2).
+      if (isDiscussionJob(job)) {
+        const decision = decideDiscussionTool(tool, { role: job.discussion.role });
+        if (decision === 'allow') return reply(200, { behavior: 'allow' });
+        const summarizeDenied = job.discussion.role !== 'summarize'
+          && (decideDiscussionTool(tool, { role: 'summarize' }) === 'allow');
+        return reply(200, {
+          behavior: 'deny',
+          message: summarizeDenied ? DISCUSSION_NOT_SUMMARIZER : DISCUSSION_SPEAK_ONLY,
+        });
+      }
       let decision = decide(current, tool);
       if (decision !== 'allow') decision = decide(await fresh(), tool);
       if (decision === 'allow') return reply(200, { behavior: 'allow' });
-      if (decision === 'deny') return reply(200, { behavior: 'deny', message: 'This action is not allowed on this computer (authorisation settings).' });
+      if (decision === 'deny') {
+        return reply(200, {
+          behavior: 'deny',
+          message: 'This action is not allowed on this computer (authorisation settings).',
+        });
+      }
       const answer = await this.#approve(job, { tool, input, summary: describe(tool, input) }, signal).catch(() => 'deny');
       reply(200, answer === 'allow'
         ? { behavior: 'allow' }
@@ -540,7 +575,7 @@ export class WorkerLink {
     const expected = Buffer.from('Bearer ' + secret);
     const server = createServer(async (req, res) => {
       const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open|schedule|board|board-claim|progress|external|topic-start|topics|person-said|claim)$/.exec(req.url ?? '')?.[1];
+      const op = /^\/room-docs\/(list|read|download|upload|knowledge-search|knowledge-read|secret-list|secret-request|secret-wait|secret-value|task-open|schedule|board|board-claim|progress|external|topic-start|topic-summarize|discuss-speak|discuss-summarize|topics|person-said|claim)$/.exec(req.url ?? '')?.[1];
       const given = Buffer.from(String(req.headers.authorization ?? ''));
       if (req.method !== 'POST' || !op) return reply(404, {});
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, {});
@@ -553,10 +588,37 @@ export class WorkerLink {
       }
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return reply(400, {}); }
+      // Discussion turns: whitelist room ops before any local claim or Super Agent forward (0 downstream on deny).
+      if (isDiscussionJob(job)) {
+        const gate = assertDiscussionRoomOp(op, job.discussion.role);
+        if (!gate.ok) return reply(403, { error: gate.error });
+      }
       // Answered here, not by Super Agent: what is queued on this computer from the same person in the same conversation.
       if (op === 'person-said') return reply(200, { messages: await this.#heardWhileWaiting(job).catch(() => []) });
       // The browser or the screen, for this task: given unless another employee's task is driving it now.
       if (op === 'claim') return reply(200, this.#claim(job.id, body?.resource));
+      // Discussion speak/summarize → group_discuss-shaped worker API (T-10); id/action come from the wake when present.
+      if (isGroupDiscussOp(op)) {
+        const action = isDiscussionJob(job) ? (groupDiscussActionForOp(op) ?? job.discussion.role) : groupDiscussActionForOp(op);
+        const id = isDiscussionJob(job) ? job.discussion.id
+          : (typeof body?.id === 'string' && /^[\w-]{1,64}$/.test(body.id) ? body.id : null);
+        if (!action || !id) return reply(400, { error: 'invalid_discussion' });
+        const forwarded = {
+          tool: 'group_discuss',
+          action,
+          id,
+          text: typeof body?.text === 'string' ? body.text.slice(0, 6000) : '',
+          roomTaskId: job.id,
+          ...(job.discussion?.groupId || job.room?.id ? { groupId: job.discussion?.groupId ?? job.room.id } : {}),
+          ...(job.discussion?.seatId ? { seatId: job.discussion.seatId } : {}),
+        };
+        try {
+          reply(200, await this.#api('/room-documents/group-discuss', forwarded, AbortSignal.timeout(120_000)));
+        } catch (error) {
+          reply(error.status ?? 502, { error: typeof error.body?.error === 'string' ? error.body.error : 'unavailable' });
+        }
+        return;
+      }
       const forwarded = {
         ...(typeof body?.documentId === 'string' ? { documentId: body.documentId } : {}),
         ...(typeof body?.offset === 'number' ? { offset: body.offset } : {}),
@@ -658,9 +720,15 @@ export class WorkerLink {
     const said = WorkerLink.#saidOf(event.payload);
     // The conversation the task is in (a group, or a one-to-one chat): the client's session belongs to it.
     const chat = typeof event.payload?.chat === 'string' && /^[\w-]{1,64}$/.test(event.payload.chat) ? event.payload.chat : said?.roomId ?? room?.id;
+    // Discussion short-session (§9.1): separate from the seat's task session; speak/summarize only.
+    const discussion = discussionOf(event.payload);
     const known = this.#state.jobs.find((job) => job.id === roomTaskId);
     if (!known) {
-      this.#state.jobs.push({ id: roomTaskId, projectId, prompt, status: 'queued', attempt, ...(room ? { room } : {}), ...(said ? { said } : {}), ...(chat ? { chat } : {}) });
+      this.#state.jobs.push({
+        id: roomTaskId, projectId, prompt, status: 'queued', attempt,
+        ...(room ? { room } : {}), ...(said ? { said } : {}), ...(chat ? { chat } : {}),
+        ...(discussion ? { kind: 'discussion', discussion } : {}),
+      });
       return;
     }
     // Super Agent sends the same task again (resumed or retried) with a higher attempt: run it once more. A copy of
@@ -670,11 +738,19 @@ export class WorkerLink {
     if (room) known.room = room; else delete known.room;
     if (said) known.said = said; else delete known.said;
     if (chat) known.chat = chat;
+    if (discussion) { known.kind = 'discussion'; known.discussion = discussion; }
+    else { delete known.kind; delete known.discussion; }
     delete known.outcome;
   }
 
-  /** The conversation a job belongs to on this computer: its employee's project and the group or chat. Null from an older server. */
+  /**
+   * The conversation a job belongs to on this computer: its employee's project and the group or chat.
+   * Discussion turns use a separate key so they never resume (or inherit) the seat's task session (§9.1).
+   * Null from an older server.
+   */
   static #chatKey(job) {
+    if (job.groupWaitTurn) return [job.projectId, job.discussion.groupId, job.discussion.seatId, 'discussion:' + job.discussion.id].join('|');
+    if (isDiscussionJob(job)) return job.projectId + '|discussion:' + job.discussion.id;
     return job.chat ? job.projectId + '|' + job.chat : null;
   }
 
@@ -919,11 +995,134 @@ export class WorkerLink {
     }
   }
 
+  /**
+   * Last confirmed group_wait cursor for a seat in a group (T-10). Persisted in state.groupCursors.
+   */
+  groupCursor(groupId, seatId) {
+    return readGroupCursor(this.#state, groupId, seatId);
+  }
+
+  /**
+   * Confirm a group_wait cursor after the wake was handled (or safely skipped as already applied).
+   * Must be awaited before treating the reconnect as durable.
+   */
+  async confirmGroupCursor(groupId, seatId, cursor) {
+    const saved = writeGroupCursor(this.#state, groupId, seatId, cursor);
+    if (saved) await this.#save();
+    return saved;
+  }
+
+  /**
+   * Enqueue a wake from a group_wait discussion payload (no poll). Used by handleGroupWait.
+   * Replays after a crash bump `attempt` so a done job with the same roomTaskId is run again
+   * (speak then soft-fails as already applied; cursor can be confirmed).
+   */
+  enqueueWake(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const roomTaskId = typeof payload.roomTaskId === 'string' ? payload.roomTaskId : null;
+    const projectId = typeof payload.projectId === 'string' ? payload.projectId : null;
+    const prompt = typeof payload.prompt === 'string' ? payload.prompt : null;
+    if (!roomTaskId || !projectId || !prompt) return;
+    const known = this.#state.jobs.find((job) => job.id === roomTaskId);
+    const attempt = Number.isSafeInteger(payload.attempt) && payload.attempt > 0
+      ? payload.attempt
+      : (known && known.status === 'done' ? (known.attempt ?? 0) + 1 : (known?.attempt ?? 0));
+    this.#wake({
+      payload: {
+        ...payload,
+        roomTaskId,
+        projectId,
+        prompt,
+        attempt,
+        chat: payload.chat ?? payload.groupId,
+        room: payload.room ?? (payload.groupId ? { id: payload.groupId } : undefined),
+      },
+    });
+  }
+
+  /** Run this wake only. A busy project, refusal or missing receipt must leave the cursor untouched. */
+  async runGroupTurn(wake) {
+    this.enqueueWake(wake);
+    const job = this.#state.jobs.find(item => item.id === wake.roomTaskId);
+    if (!job || !isDiscussionJob(job) || job.discussion.groupId !== wake.groupId ||
+        job.discussion.seatId !== wake.seatId || job.projectId !== wake.projectId ||
+        this.#running.has(job.projectId) || !['queued', 'reporting'].includes(job.status)) {
+      throw new Error('Discussion turn is not ready');
+    }
+    job.groupWaitTurn = true;
+    delete job.groupReceipt;
+    await this.runNext(undefined, job);
+    if (!job.groupReceipt) throw new Error('Discussion turn was not acknowledged');
+  }
+
+  /**
+   * Held wait via the worker group-wait bridge (real MCP/PG on the server). Pass back
+   * `groupCursor(groupId, seatId)` as after/afterEvent on reconnect.
+   */
+  async groupWait(groupId, seatId, cursor = {}, timeoutMs = 25_000, signal) {
+    const body = {
+      groupId,
+      seatId,
+      after: Number.isInteger(cursor.after) ? cursor.after : 0,
+      afterEvent: Number.isInteger(cursor.afterEvent) ? cursor.afterEvent : 0,
+      timeoutMs,
+    };
+    return this.#api('/room-documents/group-wait', body, signal ?? AbortSignal.timeout(Math.min(60_000, timeoutMs + 10_000)));
+  }
+
+  /**
+   * group_wait result → discussion short-sessions → confirm cursor (T-10).
+   * `hooks.afterSpeakBeforeCursorConfirm` can simulate crash before cursor save.
+   */
+  async handleGroupWait(groupId, seatId, wait, hooks = {}) {
+    return handleGroupWaitOnLink({
+      link: this,
+      groupId,
+      seatId,
+      projectId: hooks.projectId,
+      wait,
+      hooks,
+    });
+  }
+
+  /**
+   * Discussion turn result → group_discuss (speak | summarize). Failures are noted on the run like other updates;
+   * the ordinary /report still runs so an older room-task dispatch can be released. 404/409 = older Super Agent
+   * without the worker group_discuss path — speech still lands via /report.
+   * `discussion_not_your_turn` / closed: already applied (reconnect after speak landed) — not a hard failure.
+   * `discussion_not_summarizer` stays a hard failure (never treated as already applied).
+   */
+  async #submitGroupDiscuss(job, text) {
+    const body = groupDiscussPayload(job, text);
+    if (!body) return;
+    try {
+      await this.#api('/room-documents/group-discuss', body, AbortSignal.timeout(TASK_UPDATE_TIMEOUT_MS));
+      if (job.groupWaitTurn) job.groupReceipt = true;
+    } catch (error) {
+      if (isDiscussionAlreadyApplied(error)) {
+        if (job.groupWaitTurn) job.groupReceipt = true;
+        return;
+      }
+      if (job.groupWaitTurn) throw error;
+      const run = job.run ??= { startedAt: Date.now() };
+      run.rejected = addRejection(run.rejected ?? [], rejectionOf('group-discuss', error));
+      if (error.status !== 404 && error.status !== 409) {
+        error.runId = job.id;
+        throw error;
+      }
+    }
+  }
+
   async #finish(job, outcome = job.outcome) {
     // Taken either way, so a request from a cancelled task is not opened after a later one.
     const opened = await this.#openRequestedSignIn(job.status !== 'cancelled');
     if (job.status === 'cancelled') return;
-    if (outcome.result) await this.#reportPatiently(job, opened ? outcome.result : await this.#withSignInWindow(outcome.result));
+    if (outcome.result) {
+      const text = opened ? outcome.result : await this.#withSignInWindow(outcome.result);
+      // T-10: discussion wakes submit through the group_discuss path, then the usual report for dispatch cleanup.
+      if (isDiscussionJob(job)) await this.#submitGroupDiscuss(job, text);
+      if (!job.groupWaitTurn) await this.#reportPatiently(job, text);
+    }
     else if (outcome.authentication) {
       // Tell the tray first: it opens the CLI's own sign-in and restarts Link, which re-queues this task.
       const agent = this.#projects.get(job.projectId)?.agent;
@@ -968,13 +1167,17 @@ export class WorkerLink {
         await this.#update(job, 'progress', 'Link received the task.');
       } catch (error) {
         if (error.status !== 404 && error.status !== 409) throw error;
-        // Super Agent no longer has this run for this computer: not retried, but said in the log and to the admins.
-        job.status = 'done';
-        delete job.prompt;
-        this.#recordRun(job, { refused: true, reported: false });
-        await this.#save();
-        void this.flushRunEvents();
-        return;
+        // Discussion wakes are not room-task dispatches (progress 404 is expected). Prefer runGroupTurn
+        // which sets groupWaitTurn and skips #update; this guard covers enqueueWake+runNext too.
+        if (!isDiscussionJob(job)) {
+          // Super Agent no longer has this run for this computer: not retried, but said in the log and to the admins.
+          job.status = 'done';
+          delete job.prompt;
+          this.#recordRun(job, { refused: true, reported: false });
+          await this.#save();
+          void this.flushRunEvents();
+          return;
+        }
       }
       if (job.status === 'cancelled' || signal?.aborted) return;
       let approver = null;
@@ -1020,8 +1223,15 @@ export class WorkerLink {
         const model = job.modelFallback ?? (read.model && !this.#modelRefused(project.agent, read.model) ? read.model : null);
         if (read.model && !model && !job.modelRetried) say(`The model ${read.model} is not available to this account in ${project.agent}; using the client's default model. Choose another model in My console.`);
         job.model = model;
-        if (project.agent === 'claude-code') policy = read;
-        else if (!(project.agent === 'codex' && project.approvals === 'room')) mode = read.mode;
+        // Discussion (§9.1–9.2): adapters that cannot enforce speak-only limits refuse the wake; others run under
+        // read-only / deny-write policy and a short session key separate from the seat's task session.
+        if (isDiscussionJob(job) && !canRestrictDiscussionTools(project.agent)) {
+          job.outcome = { failure: DISCUSSION_REFUSED };
+        } else {
+        if (project.agent === 'claude-code') policy = isDiscussionJob(job) ? withDiscussionPolicy(read) : read;
+        else if (!(project.agent === 'codex' && project.approvals === 'room')) mode = isDiscussionJob(job) ? 'strict' : read.mode;
+        // Codex App Server: discussion still forces a read-only sandbox via launchLive / launch path mode.
+        if (isDiscussionJob(job) && project.agent === 'codex' && project.approvals === 'room') mode = 'strict';
         const session = this.#sessionOf(job, project);
         resumed = Boolean(session);
         // A locked or disconnected screen is said up front: the room hears why, the client does not try the screen.
@@ -1030,9 +1240,11 @@ export class WorkerLink {
         // A window the person can watch, unless they chose the background or nobody can see this screen now.
         const visible = this.#browserMode === 'visible' && desktop !== 'locked' && desktop !== 'disconnected';
         if (screen) say(screen.progress);
-        const prompt = screen ? `${screen.hint}\n\n${job.prompt}` : job.prompt;
+        let prompt = screen ? `${screen.hint}\n\n${job.prompt}` : job.prompt;
+        if (isDiscussionJob(job)) prompt = `${discussionPromptHint(job.discussion.role)}\n\n${prompt}`;
         // Claude Code and Codex get the room's shared documents as a tool (agent.mjs adds it to their MCP servers).
-        const appServer = project.agent === 'codex' && project.approvals === 'room';
+        // Discussion turns skip Codex App Server so read-only sandbox (`mode: strict`) is applied on the exec path.
+        const appServer = project.agent === 'codex' && project.approvals === 'room' && !isDiscussionJob(job);
         // Claude Code and Codex stay running for the conversation: this message goes to the client already there.
         live = await this.#liveFor(job, project, { policy, mode, model }, session, visible);
         if (!live && !appServer && (project.agent === 'claude-code' || project.agent === 'codex') && globalThis.process.env.SUPERAGENT_ROOM_DOCS_DISABLED !== '1') {
@@ -1055,6 +1267,7 @@ export class WorkerLink {
         say('Agent started.');
         job.outcome = await process.completed;
         await sessionWrite;
+        }
       } catch {
         if (this.#storageFailure) throw this.#storageFailure;
         job.outcome = { failure: 'Project directory or local agent is unavailable.' };

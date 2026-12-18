@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>预览 B · 香槟金 · Superagent v2 群聊</title>
+<link rel="stylesheet" href="b.css">
+</head>
+<body class="b-body" data-view="chat">
+<!-- 窄屏顶部分段切换 -->
+<nav class="b-seg" aria-label="窄屏切换">
+  <button data-go="groups">群</button><button data-go="chat">聊天</button><button data-go="board">看板 <em id="bSegCount"></em></button>
+</nav>
+
+<div class="b-app">
+  <aside class="b-groups" aria-label="群列表">
+    <div class="b-brand"><span class="b-seal" aria-hidden="true">金</span><div><b>Superagent</b><small>香槟金 · 留白分组</small></div></div>
+    <div id="bGroups"></div>
+    <button class="b-newgroup">＋ 新建群</button>
+  </aside>
+
+  <main class="b-chat" aria-label="群聊">
+    <header class="b-chathead">
+      <div>
+        <p class="b-eyebrow">deliver 模式 · 4 位成员</p>
+        <h1 id="bGroupName">Superagent v2</h1>
+      </div>
+      <div class="b-headact">
+        <div class="b-faces" id="bFaces"></div>
+        <button class="b-btn b-btn-line" id="bDiscussBtn">发起讨论</button>
+      </div>
+    </header>
+    <div class="b-thread" id="bThread" aria-live="polite"></div>
+    <form class="b-composer" id="bComposer">
+      <textarea id="bInput" rows="2" placeholder="写点什么… 用 @ 询问成员；需要交付就选「派工」"></textarea>
+      <div class="b-assign" id="bAssign" hidden>
+        <label>负责人 <select id="bOwner"><option>Cursor</option><option>Claude</option><option>Codex</option></select></label>
+        <label>验收人 <select id="bVerifier"><option>Claude</option><option>Cursor</option><option>Robin</option></select></label>
+        <span>发送后在看板「待办」出现新卡片</span>
+      </div>
+      <div class="b-compbar">
+        <div class="b-acts" role="radiogroup" aria-label="发送方式">
+          <button type="button" data-mode="ask" class="is-on" role="radio" aria-checked="true"><i>@</i>询问</button>
+          <button type="button" data-mode="assign" role="radio" aria-checked="false"><i>◆</i>派工</button>
+          <button type="button" data-mode="discuss" role="radio" aria-checked="false"><i>◎</i>讨论</button>
+        </div>
+        <button type="submit" class="b-btn b-btn-gold">发送</button>
+      </div>
+    </form>
+  </main>
+
+  <section class="b-board" aria-label="任务看板">
+    <header class="b-boardhead">
+      <div><p class="b-eyebrow">常驻看板</p><h2>本群任务</h2></div>
+      <button class="b-btn b-btn-gold b-btn-sm" id="bNewTask">＋ 新任务</button>
+    </header>
+    <div class="b-summary" id="bSummary"></div>
+    <div class="b-lanes" id="bLanes"></div>
+    <div class="b-side">
+      <h3>进行中的讨论</h3>
+      <div id="bDisc"></div>
+      <h3>成员</h3>
+      <ul class="b-people" id="bPeople"></ul>
+    </div>
+  </section>
+</div>
+
+<button class="b-fab" data-go="board" aria-label="打开任务看板">看板 <b id="bFabCount"></b></button>
+
+<div class="b-modal" id="bModal" hidden>
+  <div class="b-sheet" role="dialog" aria-modal="true" aria-labelledby="bSheetTitle" tabindex="-1" id="bSheet"></div>
+</div>
+<script src="b.js"></script>
+</body>
+</html>

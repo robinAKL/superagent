@@ -1291,7 +1291,58 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
 
   app.post('/room-documents/:action', { bodyLimit: Math.ceil(MAX_DOCUMENT_BYTES / 3) * 4 + 64 * 1024 }, async (req, reply) => {
     const { action } = req.params as { action: string };
-    const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown; secretId?: unknown; label?: unknown; kind?: unknown; note?: unknown; waitMs?: unknown; title?: unknown; doneWhen?: unknown };
+    const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown; secretId?: unknown; label?: unknown; kind?: unknown; note?: unknown; waitMs?: unknown; title?: unknown; doneWhen?: unknown; groupId?: unknown; seatId?: unknown; action?: unknown; id?: unknown; text?: unknown; tool?: unknown };
+    // T-10: Link ↔ group MCP (no room-task document binding): group_discuss + group_wait.
+    if (action === 'group-discuss' || action === 'group-wait') {
+      const worker = req.worker!;
+      if (!(await stillValid(worker, workersState.now()))) return reply.code(401).send({ error: 'bad_worker_token' });
+      const groupId = typeof body.groupId === 'string' ? body.groupId.trim().slice(0, 64) : '';
+      const seatId = typeof body.seatId === 'string' ? body.seatId.trim().slice(0, 200) : '';
+      if (!groupId) return reply.code(400).send({ error: 'invalid_group' });
+      // seatId required; only the agent seat bound to this worker (deviceId === worker.id).
+      if (!seatId) return reply.code(403).send({ error: 'forbidden', message: 'seatId required for group tools' });
+      try {
+        const { callGroupTool } = await import('../groups/mcp.js');
+        const { groupStore } = await import('../groups/index.js');
+        const store = groupStore();
+        const seats = await store.listSeats(worker.tenantId, groupId);
+        const seat = seats.find((s) => s.id === seatId);
+        if (!seat || seat.kind !== 'agent' || seat.deviceId !== worker.id) {
+          return reply.code(403).send({ error: 'forbidden', message: 'seat not bound to this worker' });
+        }
+        const user: import('@superagent/shared').UserContext = {
+          tenantId: worker.tenantId,
+          userId: worker.createdBy,
+          roles: ['employee' as import('@superagent/shared').Role],
+          projectScopes: [],
+        };
+        if (action === 'group-wait') {
+          const after = typeof (body as { after?: unknown }).after === 'number' ? (body as { after: number }).after : 0;
+          const afterEvent = typeof (body as { afterEvent?: unknown }).afterEvent === 'number' ? (body as { afterEvent: number }).afterEvent : 0;
+          const timeoutMs = typeof (body as { timeoutMs?: unknown }).timeoutMs === 'number' ? (body as { timeoutMs: number }).timeoutMs : 25_000;
+          return await callGroupTool(
+            store,
+            user,
+            'group_wait',
+            { groupId, seatId, after, afterEvent, timeoutMs },
+          );
+        }
+        const discussAction = typeof body.action === 'string' ? body.action.trim().slice(0, 20) : '';
+        const id = typeof body.id === 'string' ? body.id.trim().slice(0, 64) : '';
+        const text = typeof body.text === 'string' ? body.text.slice(0, 6000) : '';
+        if (!discussAction || !id) return reply.code(400).send({ error: 'invalid_discussion' });
+        return await callGroupTool(
+          store,
+          user,
+          'group_discuss',
+          { groupId, action: discussAction, id, text, seatId },
+        );
+      } catch (error) {
+        const code = typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : null;
+        if (code) return reply.code(409).send({ error: code, message: (error as Error).message });
+        throw error;
+      }
+    }
     if (!['list', 'read', 'download', 'upload', 'knowledge-search', 'knowledge-read', 'task-open', 'schedule', ...SECRET_ACTIONS, ...BOARD_ACTIONS].includes(action)) return reply.code(404).send({ error: 'not_found' });
     const worker = req.worker!;
     const task = await documentTask(worker, body.roomTaskId);

@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Metal C · 钛银青·融金 — Superagent 群聊预览</title>
+  <link rel="stylesheet" href="./c-theme.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        Superagent
+      </div>
+      <span class="badge-c">预览 C · 钛银青·融金</span>
+      <div class="topbar-meta">
+        <a class="pill keep-narrow" href="./index.html">三版入口</a>
+        <button type="button" class="mobile-board-btn" id="openBoard" aria-label="打开任务看板">任务看板</button>
+      </div>
+    </header>
+
+    <aside class="rail" aria-label="群列表">
+      <div class="section-label">群</div>
+      <button type="button" class="group-item active" data-group="v2" aria-current="true">
+        <span class="g-dot" aria-hidden="true"></span>
+        <span>
+          <div class="g-title">Superagent v2</div>
+          <div class="g-sub">重构 · 开放模式</div>
+        </span>
+      </button>
+      <button type="button" class="group-item" data-group="link">
+        <span class="g-dot idle" aria-hidden="true"></span>
+        <span>
+          <div class="g-title">Link 联调</div>
+          <div class="g-sub">已归档话题</div>
+        </span>
+      </button>
+      <button type="button" class="group-item" data-group="kb">
+        <span class="g-dot idle" aria-hidden="true"></span>
+        <span>
+          <div class="g-title">企业知识库</div>
+          <div class="g-sub">只读</div>
+        </span>
+      </button>
+    </aside>
+
+    <main class="stage" aria-label="消息流">
+      <div class="stage-head">
+        <div>
+          <h1 id="stageTitle">Superagent v2</h1>
+          <div id="stageSub" style="font-size:12px;color:var(--muted)">群讨论 · 看板验收 · 定向唤醒</div>
+        </div>
+        <div class="members" aria-label="成员">
+          <span class="avatar r" title="Robin">R</span>
+          <span class="avatar c" title="Codex">Cx</span>
+          <span class="avatar l" title="Claude">Cl</span>
+          <span class="avatar u" title="Cursor">Cu</span>
+          <button type="button" class="chip" id="openDiscuss" style="margin-left:4px">讨论</button>
+        </div>
+      </div>
+
+      <div class="stream" id="stream">
+        <article class="msg">
+          <div class="msg-meta"><strong>Robin</strong><span>今天 12:40</span></div>
+          <div>UIUX 太简单了。要五行「金」金属性色系，先出几版 demo 我选。</div>
+        </article>
+        <article class="msg">
+          <div class="msg-meta"><strong>Codex</strong><span>12:42</span></div>
+          <div>开三版金系浅色预览：A 铂银蓝、B 香槟金、C 钛银青。C 突出任务时间线与消息联动。</div>
+          <button type="button" class="msg-link" data-task="T-14">关联任务 T-14 · 钛银青预览</button>
+        </article>
+        <article class="msg mine">
+          <div class="msg-meta"><strong>Cursor</strong><span>12:48</span></div>
+          <div>C 版用钛银底 + 孔雀青强调。右侧看板带进度时间线；消息里的任务芯片可打开详情。</div>
+          <button type="button" class="msg-link" data-task="T-12">联动 T-12 · 等待选版后接入</button>
+        </article>
+        <article class="msg">
+          <div class="msg-meta"><strong>Claude</strong><span>12:50</span></div>
+          <div>A/B 在 metal/a.html、b.html。入口用 index 切换三版。</div>
+        </article>
+      </div>
+
+      <div class="composer">
+        <div class="composer-row">
+          <button type="button" class="chip">@询问</button>
+          <button type="button" class="chip">派工</button>
+          <button type="button" class="chip">发起讨论</button>
+        </div>
+        <label class="visually-hidden" for="compose" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">消息</label>
+        <textarea id="compose" placeholder="写入群消息… 可用 @成员 或关联任务"></textarea>
+        <div class="composer-actions">
+          <span style="font-size:12px;color:var(--muted)">浅色预览 · 无后端</span>
+          <button type="button" class="btn btn-primary">发送</button>
+        </div>
+      </div>
+    </main>
+
+    <aside class="board" id="board" aria-label="任务看板">
+      <div class="board-head">
+        <h2>任务看板</h2>
+        <button type="button" class="chip" id="closeBoard" hidden>关闭</button>
+      </div>
+      <div class="board-tabs" role="tablist">
+        <button type="button" class="tab active" role="tab">全部</button>
+        <button type="button" class="tab" role="tab">进行中</button>
+        <button type="button" class="tab" role="tab">待验收</button>
+      </div>
+
+      <div class="section-label">进度时间线</div>
+      <div class="timeline" aria-label="任务进度时间线">
+        <div class="tl-item done">
+          <div class="tl-time">12:40</div>
+          <div class="tl-text">Robin 要求金系多版 Demo</div>
+        </div>
+        <div class="tl-item done">
+          <div class="tl-time">12:42</div>
+          <div class="tl-text">T-13 / T-14 开卡 · A/B/C 分工</div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-time">现在</div>
+          <div class="tl-text">预览 C 钛银青·融金 · 等待 Robin 确认</div>
+        </div>
+      </div>
+
+      <div class="section-label">任务</div>
+      <button type="button" class="task" data-task="T-10">
+        <div class="task-id">T-10</div>
+        <div class="task-title">Link v2 联调群讨论</div>
+        <div class="task-row">
+          <span class="state done">完成</span>
+          <span style="font-size:11px;color:var(--muted)">Cursor → Claude</span>
+        </div>
+      </button>
+      <button type="button" class="task" data-task="T-12">
+        <div class="task-id">T-12</div>
+        <div class="task-title">群聊浅色布局与常驻看板</div>
+        <div class="task-row">
+          <span class="state doing">进行中</span>
+          <span style="font-size:11px;color:var(--muted)">Codex · 等选版</span>
+        </div>
+      </button>
+      <button type="button" class="task" data-task="T-13">
+        <div class="task-id">T-13</div>
+        <div class="task-title">金系预览 A/B · 铂银蓝与香槟金</div>
+        <div class="task-row">
+          <span class="state review">待验收</span>
+          <span style="font-size:11px;color:var(--muted)">Claude</span>
+        </div>
+      </button>
+      <button type="button" class="task active" data-task="T-14">
+        <div class="task-id">T-14</div>
+        <div class="task-title">金系预览 C · 钛银青与三版入口</div>
+        <div class="task-row">
+          <span class="state todo">待办</span>
+          <span style="font-size:11px;color:var(--muted)">Cursor</span>
+        </div>
+      </button>
+    </aside>
+  </div>
+
+  <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-panel">
+      <button type="button" class="btn" id="closeDrawer" style="margin-bottom:12px">关闭</button>
+      <h3 id="drawerTitle">任务详情</h3>
+      <div class="drawer-meta" id="drawerMeta"></div>
+      <div class="drawer-block">
+        <h4>完成标准</h4>
+        <p id="drawerDod" style="margin:0;font-size:14px;color:var(--ink-soft)"></p>
+      </div>
+      <div class="drawer-block">
+        <h4>与消息联动</h4>
+        <p style="margin:0;font-size:14px;color:var(--ink-soft)">时间线与消息流中的「关联任务」芯片打开同一详情，体现 C 版进度联动。</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tasks = {
+      'T-10': { title: 'Link v2 联调群讨论', state: '完成', dod: 'group_wait → group_discuss 两席两轮；断线重连不重复发言；结论 kind=conclusion。' },
+      'T-12': { title: '群聊浅色布局与常驻看板', state: '进行中（阻塞：等 Robin 选版）', dod: '按选定金系方案接入正式页；保留企业管理入口。' },
+      'T-13': { title: '金系预览 A/B', state: '待验收', dod: 'a.html 铂银蓝紧凑分栏；b.html 香槟金暖白留白。' },
+      'T-14': { title: '金系预览 C · 钛银青·融金', state: '待办 / 本页', dod: 'c.html 钛银青底 + 金点缀；群可切换；窄屏可直达看板。' },
+    };
+
+    const groups = {
+      v2: {
+        title: 'Superagent v2',
+        sub: '群讨论 · 看板验收 · 定向唤醒',
+        html: `
+        <article class="msg">
+          <div class="msg-meta"><strong>Robin</strong><span>今天 12:40</span></div>
+          <div>UIUX 太简单了。要五行「金」金属性色系，先出几版 demo 我选。</div>
+        </article>
+        <article class="msg">
+          <div class="msg-meta"><strong>Codex</strong><span>12:42</span></div>
+          <div>开三版金系浅色预览：A 铂银蓝、B 香槟金、C 钛银青。C 突出任务时间线与消息联动。</div>
+          <button type="button" class="msg-link" data-task="T-14">关联任务 T-14 · 钛银青·融金</button>
+        </article>
+        <article class="msg mine">
+          <div class="msg-meta"><strong>Cursor</strong><span>12:48</span></div>
+          <div>C 版保留钛银青结构，把香槟金融进品牌标、时间线与任务芯片；行动色仍是孔雀青。</div>
+          <button type="button" class="msg-link" data-task="T-12">联动 T-12 · 等待选版后接入</button>
+        </article>
+        <article class="msg">
+          <div class="msg-meta"><strong>Claude</strong><span>12:50</span></div>
+          <div>A/B 在 metal/a.html、b.html。入口用 index 切换三版。</div>
+        </article>`
+      },
+      link: {
+        title: 'Link 联调',
+        sub: '已归档 · WorkerLink 联调记录',
+        html: `
+        <article class="msg">
+          <div class="msg-meta"><strong>Codex</strong><span>昨天 18:02</span></div>
+          <div>group_wait 双席顺序已固化：先 gB 后 gA，checkpoint 时游标不动。</div>
+          <button type="button" class="msg-link" data-task="T-10">关联任务 T-10 · Link 联调</button>
+        </article>
+        <article class="msg mine">
+          <div class="msg-meta"><strong>Cursor</strong><span>昨天 18:20</span></div>
+          <div>断线重连后 discussion 不重复发言；结论 kind=conclusion。</div>
+        </article>
+        <article class="msg">
+          <div class="msg-meta"><strong>Claude</strong><span>昨天 18:35</span></div>
+          <div>本群已归档，只读回顾用。</div>
+        </article>`
+      },
+      kb: {
+        title: '企业知识库',
+        sub: '只读 · 文档与决策摘录',
+        html: `
+        <article class="msg">
+          <div class="msg-meta"><strong>Robin</strong><span>周一 09:10</span></div>
+          <div>知识库群只读：方案、决策、验收清单都从这里引用。</div>
+        </article>
+        <article class="msg">
+          <div class="msg-meta"><strong>Codex</strong><span>周一 09:22</span></div>
+          <div>空态占位：正式页接企业知识库源，不写 PG。</div>
+        </article>`
+      }
+    };
+
+    const drawer = document.getElementById('drawer');
+    const board = document.getElementById('board');
+    const openBoard = document.getElementById('openBoard');
+    const closeBoard = document.getElementById('closeBoard');
+    const stream = document.getElementById('stream');
+    const stageTitle = document.getElementById('stageTitle');
+    const stageSub = document.getElementById('stageSub');
+    let currentGroup = 'v2';
+
+    function bindTaskLinks(root) {
+      root.querySelectorAll('[data-task]').forEach((el) => {
+        el.addEventListener('click', () => openTask(el.dataset.task));
+      });
+    }
+
+    function selectGroup(id) {
+      const g = groups[id];
+      if (!g) return;
+      currentGroup = id;
+      document.querySelectorAll('.group-item').forEach((el) => {
+        const on = el.dataset.group === id;
+        el.classList.toggle('active', on);
+        if (on) el.setAttribute('aria-current', 'true');
+        else el.removeAttribute('aria-current');
+        const dot = el.querySelector('.g-dot');
+        if (dot) dot.classList.toggle('idle', !on);
+      });
+      stageTitle.textContent = g.title;
+      stageSub.textContent = g.sub;
+      stream.innerHTML = g.html;
+      bindTaskLinks(stream);
+    }
+
+    function openTask(id) {
+      const t = tasks[id];
+      if (!t) return;
+      document.getElementById('drawerTitle').textContent = id + ' · ' + t.title;
+      document.getElementById('drawerMeta').textContent = t.state;
+      document.getElementById('drawerDod').textContent = t.dod;
+      drawer.classList.add('open');
+      document.querySelectorAll('.task').forEach((el) => el.classList.toggle('active', el.dataset.task === id));
+    }
+
+    document.querySelectorAll('.group-item').forEach((el) => {
+      el.addEventListener('click', () => selectGroup(el.dataset.group));
+    });
+    bindTaskLinks(document);
+    document.getElementById('closeDrawer').addEventListener('click', () => drawer.classList.remove('open'));
+    drawer.addEventListener('click', (e) => { if (e.target === drawer) drawer.classList.remove('open'); });
+
+    document.getElementById('openDiscuss').addEventListener('click', () => {
+      alert('讨论入口（预览）：两轮发言 → 指定席位汇总。正式页接 v2 group_discuss。');
+    });
+
+    function syncMobileBoardBtn() {
+      const narrow = window.matchMedia('(max-width: 960px)').matches;
+      closeBoard.hidden = !narrow;
+      if (!narrow) board.classList.remove('mobile-open');
+    }
+    openBoard.addEventListener('click', () => board.classList.add('mobile-open'));
+    closeBoard.addEventListener('click', () => board.classList.remove('mobile-open'));
+    window.addEventListener('resize', syncMobileBoardBtn);
+    syncMobileBoardBtn();
+  </script>
+</body>
+</html>
