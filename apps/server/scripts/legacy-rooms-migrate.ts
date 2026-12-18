@@ -1,9 +1,15 @@
 /**
- * Legacy rooms → v2 groups: backup, count, apply (via migrate), spot-check.
+ * Legacy rooms → v2 groups: backup, count, apply data migration (manual only), spot-check.
+ *
+ * Data SQL is NOT under migrations/ and is never run by fly.toml migrate.js.
  *
  *   npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url postgres://… --backup
- *   npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url postgres://… --apply
+ *   npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url postgres://… --backup --apply --i-confirm-legacy-data-migrate
+ *   npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url postgres://… --spot-check
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { migrate } from '../src/migrate.js';
 
@@ -21,6 +27,9 @@ if (!url) {
   console.error('DATABASE_URL or --url required');
   process.exit(2);
 }
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DATA_SQL = path.resolve(here, '../data-migrations/legacy_rooms_to_groups.sql');
 
 const TABLES = [
   'rooms', 'room_members', 'room_messages', 'room_tasks', 'employees',
@@ -58,7 +67,7 @@ async function backup(client: pg.PoolClient) {
 
 async function spotCheck(client: pg.PoolClient, limit = 3) {
   const groups = await client.query(
-    `select tenant_id, id, name, legacy_room_id from groups where legacy_room_id is not null order by created_at limit $1`,
+    `select tenant_id, id, name, kind, legacy_room_id from groups where legacy_room_id is not null order by created_at limit $1`,
     [limit],
   );
   const rows = [];
@@ -85,28 +94,56 @@ async function spotCheck(client: pg.PoolClient, limit = 3) {
   return rows;
 }
 
+async function applyDataMigration(client: pg.PoolClient) {
+  if (!fs.existsSync(DATA_SQL)) {
+    throw new Error(`missing data migration file: ${DATA_SQL}`);
+  }
+  const sql = fs.readFileSync(DATA_SQL, 'utf8');
+  await client.query('BEGIN');
+  try {
+    await client.query(sql);
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  }
+  return path.basename(DATA_SQL);
+}
+
 const pool = new pg.Pool({ connectionString: url });
 
 if (has('--apply')) {
-  const beforeClient = await pool.connect();
-  let before;
+  if (!has('--i-confirm-legacy-data-migrate')) {
+    console.error(
+      'Refusing --apply without --i-confirm-legacy-data-migrate.\n' +
+        'Data migration is manual-only (not run by migrate.js / fly boot).\n' +
+        'Example:\n' +
+        '  npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url "$DATABASE_URL" --backup --apply --i-confirm-legacy-data-migrate',
+    );
+    await pool.end();
+    process.exit(2);
+  }
+
+  // Ensure DDL indexes exist (safe auto-migrations) before data copy.
+  const appliedDdl = await migrate(pool, undefined, (m) => console.error(m));
+  console.log(JSON.stringify({ appliedDdl }));
+
+  const client = await pool.connect();
   try {
-    if (has('--backup')) await backup(beforeClient);
-    before = await counts(beforeClient);
+    if (has('--backup')) await backup(client);
+    const before = await counts(client);
     console.log(JSON.stringify({ before }));
+
+    const appliedData = await applyDataMigration(client);
+    console.log(JSON.stringify({ appliedData }));
+
+    const after = await counts(client);
+    console.log(JSON.stringify({ after }));
+    console.log(JSON.stringify({ spotCheck: await spotCheck(client) }, null, 2));
   } finally {
-    beforeClient.release();
+    client.release();
+    await pool.end();
   }
-  const applied = await migrate(pool, undefined, (m) => console.error(m));
-  console.log(JSON.stringify({ applied }));
-  const afterClient = await pool.connect();
-  try {
-    console.log(JSON.stringify({ after: await counts(afterClient) }));
-    console.log(JSON.stringify({ spotCheck: await spotCheck(afterClient) }, null, 2));
-  } finally {
-    afterClient.release();
-  }
-  await pool.end();
   process.exit(0);
 }
 

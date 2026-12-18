@@ -1,11 +1,7 @@
--- P4 data migration (refactor plan §4–§5): copy legacy command-room rows into v2 groups.
--- Idempotent: safe to re-run. Does not DROP legacy tables. Marks llm_* as deprecated (brain removed).
--- Backup before production: see apps/server/docs/legacy-rooms-migration.md and scripts/legacy-rooms-migrate.mjs --backup.
-
--- Extra uniqueness so a second run cannot double-insert agent seats for the same employee.
-CREATE UNIQUE INDEX IF NOT EXISTS group_seats_legacy_employee
-  ON group_seats (tenant_id, group_id, legacy_employee_id)
-  WHERE legacy_employee_id IS NOT NULL AND removed_at IS NULL;
+-- MANUAL data migration (refactor plan §4–§5): copy legacy command-room rows into v2 groups.
+-- NOT applied by migrate.js / fly boot. Run only via:
+--   npx tsx apps/server/scripts/legacy-rooms-migrate.ts --url … --backup --apply --i-confirm-legacy-data-migrate
+-- Idempotent: safe to re-run. Does not DROP legacy tables.
 
 -- ---------------------------------------------------------------------------
 -- 1) rooms → groups
