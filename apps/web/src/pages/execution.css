@@ -722,10 +722,15 @@
 .workspace-folder-list small { color: var(--color-muted); overflow-wrap: anywhere; }
 
 /* My console: my computers, what my digital employees may do there, and what waits for my decision. */
-.console-page { display: grid; gap: var(--space-lg); }
-.console-section { display: grid; gap: var(--space-sm); }
-.console-link-download { border: 1px solid var(--color-accent, var(--color-rule)); overflow-x: clip; }
-.console-link-download-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin: var(--space-sm) 0; max-width: 100%; }
+.console-page { display: grid; gap: var(--space-lg); max-width: 100%; }
+.console-section { display: grid; gap: var(--space-sm); min-width: 0; max-width: 100%; }
+/* Grid items default to min-width:auto, so one long command line widened the whole page past a 390px viewport. */
+.console-page > *, .console-section > *, .console-link-download .link-linux,
+.console-link-download .link-linux-step, .console-link-download .link-linux-command { min-width: 0; max-width: 100%; }
+.console-link-download { border: 1px solid var(--color-accent, var(--color-rule)); overflow-x: clip; width: 100%; box-sizing: border-box; }
+.console-link-download .helper { overflow-wrap: anywhere; }
+.console-link-download pre, .console-link-download code { max-width: 100%; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.console-link-download-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin: var(--space-sm) 0; max-width: 100%; width: 100%; }
 .console-link-download-actions .btn { box-sizing: border-box; min-height: 44px; min-width: 0; max-width: 100%; flex: 1 1 10rem; justify-content: center; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 480px) {
   .console-link-download-actions { flex-direction: column; align-items: stretch; }
