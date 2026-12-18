@@ -122,6 +122,20 @@ describe('link-desktop Windows installer & tray', () => {
     assert.match(nsi, /IfSilent 0 \+2\s+Call LaunchLink/, 'a silent upgrade starts Link again');
   });
 
+  it('migrates retired azurecontainerapps.io serverUrl to superagent4u.com and keeps other config fields', () => {
+    const cs = readFileSync(path.join(linkDesktopDir, 'tray', 'LinkTray.cs'), 'utf8');
+    assert.match(cs, /MigrateRetiredServerUrlInFile/);
+    assert.match(cs, /IsRetiredServerUrl/);
+    assert.match(cs, /azurecontainerapps\.io/);
+    assert.match(cs, /DefaultProdServerUrl = "https:\/\/superagent4u\.com"/);
+    assert.match(cs, /--migrate-retired-server/);
+    // SaveConfiguredServerUrl must merge into existing JSON (Codex: do not clobber other fields).
+    const save = cs.slice(cs.indexOf('private void SaveConfiguredServerUrl('), cs.indexOf('private static string PromptServerUrl('));
+    assert.match(save, /JavaScriptSerializer/);
+    assert.match(save, /config\["serverUrl"\] = url/);
+    assert.doesNotMatch(save, /File\.WriteAllText\(cfgPath, "\{\\"serverUrl\\":/);
+  });
+
   it('offers the three authorisation modes in the tray and switches them through the worker channel', () => {
     const cs = readFileSync(path.join(linkDesktopDir, 'tray', 'LinkTray.cs'), 'utf8');
     assert.match(cs, /Authorisation \/ 授权模式/);

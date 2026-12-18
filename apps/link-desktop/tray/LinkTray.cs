@@ -161,7 +161,16 @@ namespace SuperAgentLinkTray
 
             _nodeExe = Path.Combine(_installDir, "runtime", "node.exe");
             _linkEntry = Path.Combine(_installDir, "app", "link", "start.mjs");
+            // Rewrite retired Azure Container Apps staging hosts in config before we read it.
+            MigrateConfiguredServerUrlIfRetired();
             _serverUrl = Environment.GetEnvironmentVariable("SUPERAGENT_ORIGIN") ?? ReadConfiguredServerUrl();
+            if (IsRetiredServerUrl(_serverUrl))
+            {
+                // Env can still point at a shut-down host; use prod in-memory so Open Console / link child are correct.
+                Log("Ignoring retired SUPERAGENT_ORIGIN host; using " + DefaultProdServerUrl);
+                _serverUrl = DefaultProdServerUrl;
+                SaveConfiguredServerUrl(_serverUrl);
+            }
             if (string.IsNullOrEmpty(_serverUrl))
             {
                 _serverUrl = PromptServerUrl("https://");
@@ -242,6 +251,66 @@ namespace SuperAgentLinkTray
             _updateTimer = new System.Threading.Timer(_ => CheckForUpdatesSafe(false), null, TimeSpan.FromSeconds(15), TimeSpan.FromHours(6));
         }
 
+        internal const string DefaultProdServerUrl = "https://superagent4u.com";
+
+        /// <summary>Shut-down SuperAgent Azure Container Apps hosts (e.g. sa-staging-web…azurecontainerapps.io).</summary>
+        internal static bool IsRetiredServerUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return false;
+            Uri uri;
+            if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out uri)) return false;
+            var host = uri.Host ?? "";
+            return host.EndsWith(".azurecontainerapps.io", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// If config.json still points at a retired Azure Container Apps host, rewrite serverUrl to prod
+        /// and keep every other field. Returns true when a rewrite happened.
+        /// </summary>
+        internal static bool MigrateRetiredServerUrlInFile(string cfgPath, out string before, out string after)
+        {
+            before = null;
+            after = null;
+            if (string.IsNullOrEmpty(cfgPath) || !File.Exists(cfgPath)) return false;
+            Dictionary<string, object> config;
+            try
+            {
+                config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+            }
+            catch
+            {
+                // Fall back to the regex reader used historically.
+                var text = File.ReadAllText(cfgPath, Encoding.UTF8);
+                var m = Regex.Match(text, "\"serverUrl\"\\s*:\\s*\"([^\"]+)\"");
+                if (!m.Success || !IsRetiredServerUrl(m.Groups[1].Value)) return false;
+                before = m.Groups[1].Value;
+                after = DefaultProdServerUrl;
+                File.WriteAllText(cfgPath, "{\"serverUrl\":\"" + after + "\"}\r\n", Encoding.UTF8);
+                return true;
+            }
+            if (config == null) return false;
+            object raw;
+            if (!config.TryGetValue("serverUrl", out raw) || raw == null) return false;
+            before = Convert.ToString(raw);
+            if (!IsRetiredServerUrl(before)) return false;
+            after = DefaultProdServerUrl;
+            config["serverUrl"] = after;
+            File.WriteAllText(cfgPath, new JavaScriptSerializer().Serialize(config) + "\r\n", Encoding.UTF8);
+            return true;
+        }
+
+        private void MigrateConfiguredServerUrlIfRetired()
+        {
+            try
+            {
+                var cfgPath = Path.Combine(_dataDir, "config.json");
+                string before, after;
+                if (!MigrateRetiredServerUrlInFile(cfgPath, out before, out after)) return;
+                Log("Migrated retired serverUrl host → " + after);
+            }
+            catch { }
+        }
+
         private string ReadConfiguredServerUrl()
         {
             try
@@ -260,8 +329,18 @@ namespace SuperAgentLinkTray
             try
             {
                 var cfgPath = Path.Combine(_dataDir, "config.json");
-                var escaped = url.Replace("\\", "\\\\").Replace("\"", "\\\"");
-                File.WriteAllText(cfgPath, "{\"serverUrl\":\"" + escaped + "\"}\r\n", Encoding.UTF8);
+                Dictionary<string, object> config = null;
+                if (File.Exists(cfgPath))
+                {
+                    try
+                    {
+                        config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                    }
+                    catch { }
+                }
+                if (config == null) config = new Dictionary<string, object>();
+                config["serverUrl"] = url;
+                File.WriteAllText(cfgPath, new JavaScriptSerializer().Serialize(config) + "\r\n", Encoding.UTF8);
             }
             catch { }
         }
@@ -1750,6 +1829,22 @@ namespace SuperAgentLinkTray
             if (args != null && args.Length > 0 && args[0] == "--self-check")
             {
                 Console.WriteLine("{\"ok\":true,\"version\":\"" + TrayApp.AppVersion + "\"}");
+                return;
+            }
+            if (args != null && args.Length >= 2 && args[0] == "--migrate-retired-server")
+            {
+                // Evidence / ops: migrate a config.json path and print before/after (no tray UI).
+                string before, after;
+                var changed = TrayApp.MigrateRetiredServerUrlInFile(args[1], out before, out after);
+                var ser = new JavaScriptSerializer();
+                Console.WriteLine(ser.Serialize(new Dictionary<string, object>
+                {
+                    { "changed", changed },
+                    { "beforeServerUrl", before },
+                    { "afterServerUrl", after ?? (changed ? TrayApp.DefaultProdServerUrl : before) },
+                    { "prod", TrayApp.DefaultProdServerUrl },
+                    { "retired", before != null && TrayApp.IsRetiredServerUrl(before) },
+                }));
                 return;
             }
             if (args.Length == 0 || args[0] != "--tray")
