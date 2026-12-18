@@ -191,11 +191,13 @@ describe.each(backends)('v2 groups on %s', (_name, open) => {
     expect((await inject('DELETE', `/${groupId}/seats/${carolSeatId}`, alice)).json().removed).toBe(true);
     expect((await inject('GET', `/${groupId}/messages`, carol)).statusCode).toBe(403);
 
-    // Historical author still resolves by name on GET group / messages; no device/workspace metadata.
+    // Historical author still resolves by name on GET group / messages; name-book is {id, displayName} only.
     const groupGet = await inject('GET', `/${groupId}`, alice);
     expect(groupGet.statusCode, groupGet.body).toBe(200);
     const authorSeats = groupGet.json().authorSeats as Array<Record<string, unknown>>;
-    expect(authorSeats).toContainEqual(expect.objectContaining({ id: carolSeatId, displayName: 'Carol', deviceId: null, workspacePath: null }));
+    const carolAuthor = authorSeats.find((s) => s.id === carolSeatId);
+    expect(carolAuthor).toEqual({ id: carolSeatId, displayName: 'Carol' });
+    expect(Object.keys(carolAuthor || {}).sort()).toEqual(['displayName', 'id']);
     expect(groupGet.json().seats.every((s: { id: string }) => s.id !== carolSeatId)).toBe(true);
     const named = (await inject('GET', `/${groupId}/messages`, alice)).json().messages as Array<{ authorSeatId: string; authorDisplayName?: string | null }>;
     expect(named.find((m) => m.authorSeatId === carolSeatId)?.authorDisplayName).toBe('Carol');

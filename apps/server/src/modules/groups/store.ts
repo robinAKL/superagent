@@ -51,6 +51,9 @@ export interface Seat {
   createdAt: string;
 }
 
+/** Name-book entry for a removed seat that still authored messages — id + displayName only. */
+export type AuthorSeatName = { id: string; displayName: string };
+
 export interface Message {
   id: string;
   groupId: string;
@@ -126,8 +129,8 @@ export interface GroupStore {
   /** Soft-deletes the group: getGroup/listGroups stop returning it and every write refuses it. False if already gone. */
   deleteGroup(tenantId: string, groupId: string, by: string): Promise<boolean>;
   listSeats(tenantId: string, groupId: string): Promise<Seat[]>;
-  /** Live seats plus historical (removed) agent seats that authored a message — for name resolution only. */
-  listAuthorSeats(tenantId: string, groupId: string): Promise<Seat[]>;
+  /** Removed seats that authored a message — {id, displayName} only (no device/workspace/owner leak). */
+  listAuthorSeats(tenantId: string, groupId: string): Promise<AuthorSeatName[]>;
   addSeat(tenantId: string, groupId: string, seat: NewSeat): Promise<Seat>;
   removeSeat(tenantId: string, groupId: string, seatId: string): Promise<boolean>;
   /** Appends a message; a repeated clientMessageId returns the stored one with duplicate = true. Null if the group is gone or archived. */
@@ -227,28 +230,12 @@ export class MemoryGroupStore implements GroupStore {
     const g = this.get(tenantId, groupId); if (!g) return [];
     return [...g.seats.values()].filter((s) => !s.removed).map(({ removed: _r, ...s }) => ({ ...s }));
   }
-  async listAuthorSeats(tenantId: string, groupId: string) {
+  async listAuthorSeats(tenantId: string, groupId: string): Promise<AuthorSeatName[]> {
     const g = this.get(tenantId, groupId); if (!g) return [];
     const authorIds = new Set(g.messages.filter((m) => m.authorSeatId).map((m) => m.authorSeatId!));
-    // Name-book only: id + displayName; never device/workspace/owner metadata for removed seats.
     return [...g.seats.values()]
       .filter((s) => s.removed && authorIds.has(s.id))
-      .map((s) => ({
-        id: s.id,
-        groupId: s.groupId,
-        kind: s.kind,
-        userId: null,
-        ownerUserId: null,
-        deviceId: null,
-        adapter: null,
-        workspacePath: null,
-        displayName: s.displayName,
-        role: s.role,
-        wakeRules: {},
-        permissionMode: null,
-        createdAt: s.createdAt,
-        employeeId: null,
-      }));
+      .map((s) => ({ id: s.id, displayName: s.displayName }));
   }
   async addSeat(tenantId: string, groupId: string, input: NewSeat) {
     const g = this.get(tenantId, groupId); if (!g) throw new Error('group_not_found');
@@ -582,36 +569,20 @@ export class PgGroupStore implements GroupStore {
     );
     return r.rows.map(toMessage);
   }
-  async listAuthorSeats(tenantId: string, groupId: string) {
-    // Name-book only (id + display_name). EXISTS avoids joining messages (ambiguous id) and
-    // deliberately omits device/workspace/owner columns for former members.
+  async listAuthorSeats(tenantId: string, groupId: string): Promise<AuthorSeatName[]> {
+    // Name-book only. EXISTS avoids joining messages (ambiguous id); return id+displayName only.
     const r = await this.pool.query(
-      `SELECT s.id, s.group_id, s.kind, s.display_name, s.role, s.created_at
+      `SELECT s.id, s.display_name AS "displayName"
          FROM group_seats s
         WHERE s.tenant_id = $1 AND s.group_id = $2 AND s.removed_at IS NOT NULL
           AND EXISTS (
             SELECT 1 FROM group_messages m
-             WHERE m.tenant_id = s.tenant_id AND m.group_id = s.group_id AND m.author_seat_id = s.id
+             WHERE (m.tenant_id, m.group_id, m.author_seat_id) = (s.tenant_id, s.group_id, s.id)
           )
         ORDER BY s.id`,
       [tenantId, groupId],
     );
-    return r.rows.map((row) => ({
-      id: row.id,
-      groupId: row.group_id,
-      kind: row.kind,
-      userId: null,
-      ownerUserId: null,
-      deviceId: null,
-      adapter: null,
-      workspacePath: null,
-      displayName: row.display_name,
-      role: row.role,
-      wakeRules: {},
-      permissionMode: null,
-      createdAt: iso(row.created_at)!,
-      employeeId: null,
-    }));
+    return r.rows.map((row) => ({ id: row.id as string, displayName: row.displayName as string }));
   }
   async getMessage(tenantId: string, groupId: string, seq: number) {
     const r = await this.pool.query(`SELECT ${MSG_COLS} FROM group_messages WHERE tenant_id = $1 AND group_id = $2 AND seq = $3`, [tenantId, groupId, seq]);

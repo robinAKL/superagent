@@ -20,11 +20,13 @@ export type Seat = {
   adapter: string | null;
   userId?: string | null;
 };
+/** Historical (removed) author — id + displayName only. */
+export type AuthorSeatName = { id: string; displayName: string };
 export type Info = {
   group: Group;
   seats: Seat[];
   /** Historical (removed) author seats — names only; not shown in People. */
-  authorSeats?: Seat[];
+  authorSeats?: AuthorSeatName[];
   mySeatIds: string[];
   canManage: boolean;
   canModerate?: boolean;
