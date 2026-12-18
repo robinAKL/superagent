@@ -174,6 +174,56 @@ WHERE NOT EXISTS (
     AND s.legacy_employee_id = re.employee_id AND s.removed_at IS NULL
 );
 
+-- Historical agent seats for workers who replied in this room but were not on rooms.employee_ids.
+-- removed_at is set so they do not join the live roster / gain access.
+INSERT INTO group_seats (
+  tenant_id, group_id, id, kind, owner_user_id, adapter, display_name, role,
+  wake_rules, legacy_employee_id, removed_at, created_at
+)
+SELECT DISTINCT
+  t.tenant_id,
+  t.room_id,
+  'seat_a_' || substr(md5(t.tenant_id || ':' || t.room_id || ':hist:' || t.employee_id), 1, 20),
+  'agent',
+  coalesce(
+    nullif(btrim((
+      SELECT e.value->>'owner' FROM knowledge_tenants kt
+      CROSS JOIN LATERAL jsonb_each(coalesce(kt.doc->'organization'->'employees', '{}'::jsonb)) e
+      WHERE kt.tenant_id::text = t.tenant_id AND e.value->>'employeeId' = t.employee_id
+      LIMIT 1
+    )), ''),
+    nullif(btrim((SELECT e.owner_user_id::text FROM employees e WHERE e.tenant_id::text = t.tenant_id AND e.id::text = t.employee_id LIMIT 1)), ''),
+    'unknown'
+  ),
+  'codex',
+  coalesce(
+    nullif(btrim((
+      SELECT e.value->>'name' FROM knowledge_tenants kt
+      CROSS JOIN LATERAL jsonb_each(coalesce(kt.doc->'organization'->'employees', '{}'::jsonb)) e
+      WHERE kt.tenant_id::text = t.tenant_id AND e.value->>'employeeId' = t.employee_id
+      LIMIT 1
+    )), ''),
+    nullif(btrim((SELECT e.name FROM employees e WHERE e.tenant_id::text = t.tenant_id AND e.id::text = t.employee_id LIMIT 1)), ''),
+    t.employee_id
+  ),
+  'member',
+  '{}'::jsonb,
+  t.employee_id,
+  now(),
+  now()
+FROM room_messages m
+JOIN room_tasks t
+  ON t.tenant_id = m.tenant_id AND t.room_id = m.room_id
+ AND t.id = m.task_ids->>0 AND t.assignee_user_id = m.author
+JOIN groups g ON g.tenant_id = m.tenant_id AND g.id = m.room_id AND g.legacy_room_id IS NOT NULL
+WHERE lower(coalesce(m.kind, '')) IN ('reply', 'report')
+  AND nullif(btrim(t.employee_id), '') IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM group_seats s
+    WHERE s.tenant_id = t.tenant_id AND s.group_id = t.room_id
+      AND s.legacy_employee_id = t.employee_id AND s.kind = 'agent'
+  );
+
 -- ---------------------------------------------------------------------------
 -- 4) room_messages → group_messages
 --    seq > 0 kept; seq <= 0 remapped to max(positive)+rank so PK (tenant,group,seq) is safe.
@@ -251,16 +301,18 @@ SELECT
       (SELECT s.id
          FROM room_tasks t
          JOIN group_seats s
-           ON s.tenant_id = t.tenant_id AND s.group_id = t.room_id AND s.removed_at IS NULL
+           ON s.tenant_id = t.tenant_id AND s.group_id = t.room_id
           AND s.kind = 'agent' AND s.legacy_employee_id = t.employee_id
         WHERE t.tenant_id = m.tenant_id AND t.room_id = m.room_id
           AND t.id = m.task_ids->>0
           AND t.assignee_user_id = m.author
           AND lower(coalesce(m.kind, '')) IN ('reply', 'report')
+        ORDER BY (s.removed_at IS NULL) DESC, s.created_at
         LIMIT 1),
       (SELECT s.id FROM group_seats s
-        WHERE s.tenant_id = m.tenant_id AND s.group_id = m.room_id AND s.removed_at IS NULL
+        WHERE s.tenant_id = m.tenant_id AND s.group_id = m.room_id
           AND s.legacy_employee_id = m.author
+        ORDER BY (s.removed_at IS NULL) DESC, s.created_at
         LIMIT 1),
       (SELECT s.id FROM group_seats s
         WHERE s.tenant_id = m.tenant_id AND s.group_id = m.room_id AND s.removed_at IS NULL

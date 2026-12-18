@@ -306,7 +306,9 @@ function Conversation({ id, t, modes, updated }: {
   const { seats, messages, discussions, tasks } = live;
   const mine = seats.filter((s) => live.mySeatIds.includes(s.id));
   const me = mine.find((s) => s.id === seatId) ?? mine.find((s) => s.kind === 'human') ?? mine[0];
-  const name = (key: string) => seats.find((s) => s.id === key)?.displayName ?? t('系统', 'System');
+  const nameBook = [...seats, ...(live.authorSeats ?? [])];
+  const name = (key: string | null | undefined, fallback?: string | null) =>
+    fallback || nameBook.find((s) => s.id === key)?.displayName || t('系统', 'System');
   const manage = Boolean(live.canManage);
   const canChangeMode = live.canModerate || manage;
   function groupSaved(group: Group) {
@@ -566,7 +568,7 @@ function Conversation({ id, t, modes, updated }: {
                   {t('协作方式已切换', 'Mode changed')} · {modes[from!] ?? from} → {modes[to!] ?? to}
                 </div>;
               }
-              const who = name(m.authorSeatId),
+              const who = name(m.authorSeatId, m.authorDisplayName),
                 topic = discussions.find((d) => d.sourceMessageSeq === m.seq);
               return (
                 <article key={m.id} className="gw-post">

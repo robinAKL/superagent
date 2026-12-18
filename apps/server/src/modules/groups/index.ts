@@ -92,7 +92,15 @@ export const groupsModule: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { id: string } }>('/:id', async (req, reply) => {
     const access = await readable(req, reply); if (!access) return;
-    return { group: access.group, seats: access.seats, mySeatIds: access.mine.map((s) => s.id), canManage: access.administer, canModerate: access.manage };
+    const authorSeats = await store.listAuthorSeats(userOf(req).tenantId, access.group.id);
+    return {
+      group: access.group,
+      seats: access.seats,
+      authorSeats,
+      mySeatIds: access.mine.map((s) => s.id),
+      canManage: access.administer,
+      canModerate: access.manage,
+    };
   });
 
   app.patch<{ Params: { id: string }; Body: Body }>('/:id', async (req, reply) => {

@@ -56,6 +56,8 @@ export interface Message {
   groupId: string;
   seq: number;
   authorSeatId: string | null;
+  /** Display name resolved even when the author seat is historical (removed_at set). */
+  authorDisplayName?: string | null;
   kind: MessageKind;
   body: string;
   mentions: string[];
@@ -124,6 +126,8 @@ export interface GroupStore {
   /** Soft-deletes the group: getGroup/listGroups stop returning it and every write refuses it. False if already gone. */
   deleteGroup(tenantId: string, groupId: string, by: string): Promise<boolean>;
   listSeats(tenantId: string, groupId: string): Promise<Seat[]>;
+  /** Live seats plus historical (removed) agent seats that authored a message — for name resolution only. */
+  listAuthorSeats(tenantId: string, groupId: string): Promise<Seat[]>;
   addSeat(tenantId: string, groupId: string, seat: NewSeat): Promise<Seat>;
   removeSeat(tenantId: string, groupId: string, seatId: string): Promise<boolean>;
   /** Appends a message; a repeated clientMessageId returns the stored one with duplicate = true. Null if the group is gone or archived. */
@@ -223,6 +227,17 @@ export class MemoryGroupStore implements GroupStore {
     const g = this.get(tenantId, groupId); if (!g) return [];
     return [...g.seats.values()].filter((s) => !s.removed).map(({ removed: _r, ...s }) => ({ ...s }));
   }
+  async listAuthorSeats(tenantId: string, groupId: string) {
+    const g = this.get(tenantId, groupId); if (!g) return [];
+    const live = await this.listSeats(tenantId, groupId);
+    const authorIds = new Set(g.messages.filter((m) => m.authorSeatId).map((m) => m.authorSeatId!));
+    const hist = [...g.seats.values()]
+      .filter((s) => s.removed && authorIds.has(s.id))
+      .map(({ removed: _r, ...s }) => ({ ...s }));
+    const byId = new Map(live.map((s) => [s.id, s]));
+    for (const s of hist) if (!byId.has(s.id)) byId.set(s.id, s);
+    return [...byId.values()];
+  }
   async addSeat(tenantId: string, groupId: string, input: NewSeat) {
     const g = this.get(tenantId, groupId); if (!g) throw new Error('group_not_found');
     const live = [...g.seats.values()].filter((s) => !s.removed);
@@ -286,7 +301,12 @@ export class MemoryGroupStore implements GroupStore {
   }
   async listTaskEvents(tenantId: string, groupId: string) { return (this.get(tenantId, groupId)?.events ?? []).map((e) => ({ ...e })); }
   async listMessages(tenantId: string, groupId: string, afterSeq: number, limit: number) {
-    return (this.get(tenantId, groupId)?.messages ?? []).filter((m) => m.seq > afterSeq).slice(0, limit).map((m) => ({ ...m }));
+    const g = this.get(tenantId, groupId);
+    if (!g) return [];
+    return g.messages.filter((m) => m.seq > afterSeq).slice(0, limit).map((m) => ({
+      ...m,
+      authorDisplayName: m.authorSeatId ? (g.seats.get(m.authorSeatId)?.displayName ?? null) : null,
+    }));
   }
   async getMessage(tenantId: string, groupId: string, seq: number) {
     const m = this.get(tenantId, groupId)?.messages.find((x) => x.seq === seq); return m ? { ...m } : null;
@@ -345,6 +365,7 @@ function seatDefaults(input: NewSeat): Omit<Seat, 'id' | 'groupId' | 'createdAt'
 const GROUP_COLS = `id, kind, name, purpose, mode, lead_seat_id, visibility, retention_days, created_by, created_at, archived_at, plan_started_at`;
 const SEAT_COLS = `id, group_id, kind, user_id, owner_user_id, device_id, adapter, workspace_path, display_name, role, wake_rules, permission_mode, legacy_employee_id, created_at`;
 const MSG_COLS = `id, group_id, seq, author_seat_id, kind, body, mentions, tags, reply_to_seq, client_message_id, action, created_at`;
+const MSG_COLS_NAMED = `m.id, m.group_id, m.seq, m.author_seat_id, m.kind, m.body, m.mentions, m.tags, m.reply_to_seq, m.client_message_id, m.action, m.created_at, s.display_name AS author_display_name`;
 const TASK_COLS = `id, group_id, title, done_when, owner_seat_id, verifier_seat_id, state, evidence, verdict, requires_plan_start, created_by_seat_id, source_message_seq, created_at, updated_at`;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -359,7 +380,9 @@ const toSeat = (r: any): Seat => ({
   workspacePath: r.workspace_path, displayName: r.display_name, role: r.role, wakeRules: r.wake_rules, permissionMode: r.permission_mode, createdAt: iso(r.created_at)!,
 });
 const toMessage = (r: any): Message => ({
-  id: r.id, groupId: r.group_id, seq: Number(r.seq), authorSeatId: r.author_seat_id, kind: r.kind, body: r.body, mentions: r.mentions, tags: r.tags,
+  id: r.id, groupId: r.group_id, seq: Number(r.seq), authorSeatId: r.author_seat_id,
+  authorDisplayName: r.author_display_name ?? null,
+  kind: r.kind, body: r.body, mentions: r.mentions, tags: r.tags,
   replyToSeq: r.reply_to_seq == null ? null : Number(r.reply_to_seq), clientMessageId: r.client_message_id, action: r.action, createdAt: iso(r.created_at)!,
 });
 const toTask = (r: any): GroupTask => ({
@@ -537,8 +560,26 @@ export class PgGroupStore implements GroupStore {
     return r.rows.map(toEvent);
   }
   async listMessages(tenantId: string, groupId: string, afterSeq: number, limit: number) {
-    const r = await this.pool.query(`SELECT ${MSG_COLS} FROM group_messages WHERE tenant_id = $1 AND group_id = $2 AND seq > $3 ORDER BY seq LIMIT $4`, [tenantId, groupId, afterSeq, limit]);
+    const r = await this.pool.query(
+      `SELECT ${MSG_COLS_NAMED}
+         FROM group_messages m
+         LEFT JOIN group_seats s ON s.tenant_id = m.tenant_id AND s.group_id = m.group_id AND s.id = m.author_seat_id
+        WHERE m.tenant_id = $1 AND m.group_id = $2 AND m.seq > $3
+        ORDER BY m.seq LIMIT $4`,
+      [tenantId, groupId, afterSeq, limit],
+    );
     return r.rows.map(toMessage);
+  }
+  async listAuthorSeats(tenantId: string, groupId: string) {
+    const r = await this.pool.query(
+      `SELECT DISTINCT ON (s.id) ${SEAT_COLS}
+         FROM group_seats s
+         JOIN group_messages m ON m.tenant_id = s.tenant_id AND m.group_id = s.group_id AND m.author_seat_id = s.id
+        WHERE s.tenant_id = $1 AND s.group_id = $2 AND s.removed_at IS NOT NULL
+        ORDER BY s.id`,
+      [tenantId, groupId],
+    );
+    return r.rows.map(toSeat);
   }
   async getMessage(tenantId: string, groupId: string, seq: number) {
     const r = await this.pool.query(`SELECT ${MSG_COLS} FROM group_messages WHERE tenant_id = $1 AND group_id = $2 AND seq = $3`, [tenantId, groupId, seq]);

@@ -20,7 +20,15 @@ export type Seat = {
   adapter: string | null;
   userId?: string | null;
 };
-export type Info = { group: Group; seats: Seat[]; mySeatIds: string[]; canManage: boolean; canModerate?: boolean };
+export type Info = {
+  group: Group;
+  seats: Seat[];
+  /** Historical (removed) author seats — names only; not shown in People. */
+  authorSeats?: Seat[];
+  mySeatIds: string[];
+  canManage: boolean;
+  canModerate?: boolean;
+};
 export type Message = {
   kind?: string;
   tags?: string[];
@@ -28,6 +36,7 @@ export type Message = {
   seq: number;
   body: string;
   authorSeatId: string;
+  authorDisplayName?: string | null;
   createdAt: string;
   action: string;
   replyToSeq?: number;
