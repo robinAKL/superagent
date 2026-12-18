@@ -6,11 +6,13 @@
   "workspaces": ["packages/*", "apps/*"],
   "engines": { "node": ">=22" },
   "scripts": {
-    "build": "npm run build -w @superagent/shared && npm run build -w @superagent/web && npm run build -w @superagent/server",
+    "build": "npm run build -w @superagent/shared && npm run build -w @superagent/room-protocol && npm run build -w @superagent/web && npm run build -w @superagent/server",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "dev:server": "npm run dev -w @superagent/server",
     "dev:web": "npm run dev -w @superagent/web",
-    "db:generate": "npm run db:generate -w @superagent/server"
+    "db:generate": "npm run db:generate -w @superagent/server",
+    "db:migrate": "npm run db:migrate -w @superagent/server",
+    "test:groups": "npm run test:groups -w @superagent/server"
   }
 }

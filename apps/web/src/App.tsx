@@ -7,14 +7,13 @@ import { api, authHeaders, chooseCompany } from './api';
 import { Onboarding } from './pages/Onboarding';
 import type { MeView } from './company';
 import { SuperAgentPage } from './pages/SuperAgentPage';
-import { CommandRoomPage } from './pages/CommandRoomPage';
+import { GroupWorkspace } from './pages/GroupWorkspace';
 import { WorkInboxPage } from './pages/WorkInboxPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { EmployeesPage } from './pages/EmployeesPage';
 import { ConnectComputerPage } from './pages/ConnectComputerPage';
 import { ConsolePage } from './pages/ConsolePage';
-import { LangSwitch, useLang, useT, type Dict } from './i18n';
-import { IncomingBadge } from './pages/direct-unread';
+import { LangSwitch, useT, type Dict } from './i18n';
 
 type NavGroupId = 'daily' | 'build';
 type NavItemId = 'room' | 'work' | 'calendar' | 'employees' | 'knowledge' | 'settings';
@@ -41,7 +40,7 @@ const TEXT: Dict<ShellKey> = {
   en: {
     'group.daily': 'Daily work',
     'group.build': 'Team and setup',
-    'nav.room': 'Command room',
+    'nav.room': 'Groups',
     'nav.work': 'My work',
     'nav.calendar': 'Calendar',
     'nav.employees': 'Digital employees',
@@ -57,7 +56,7 @@ const TEXT: Dict<ShellKey> = {
   zh: {
     'group.daily': '日常工作',
     'group.build': '团队与配置',
-    'nav.room': '指挥室',
+    'nav.room': '群聊',
     'nav.work': '待我处理',
     'nav.calendar': '日历',
     'nav.employees': '数字员工',
@@ -141,7 +140,6 @@ export function App({ user = { mode: 'dev' } }: { user?: SignedIn }) {
 
 function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
   const t = useT(TEXT);
-  const [lang] = useLang();
   const requested = useHashPage();
   const roles = useRoles();
   const nav = navFor(roles);
@@ -154,7 +152,7 @@ function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
   const page: PageId = allowed.has(requested) ? requested : 'room';
   const current = PARENT[page] ?? page;
   const pages: Record<PageId, () => ReactNode> = {
-    room: () => <CommandRoomPage />,
+    room: () => <GroupWorkspace />,
     work: () => <WorkInboxPage />,
     calendar: () => <CalendarPage />,
     employees: () => <EmployeesPage />,
@@ -176,8 +174,6 @@ function Shell({ user, me }: { user: SignedIn; me: MeView | null }) {
               {g.items.map((i) => (
                 <a key={i.id} className="nav-item" href={`#${i.id}`} aria-current={i.id === current ? 'page' : undefined}>
                   {t(`nav.${i.id}`)}
-                  {/* Someone wrote to one of my digital employees: the command room link flashes with the count. */}
-                  {i.id === 'room' ? <IncomingBadge lang={lang} /> : null}
                 </a>
               ))}
             </div>

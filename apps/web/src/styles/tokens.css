@@ -1,40 +1,45 @@
-/* Hallmark · genre: modern-minimal · scope: app · brand: INNOPRO · redesign: restyle */
-/* Layered charcoal surfaces, champagne text and gold for active controls. */
+/* Hallmark · genre: modern-minimal · scope: app · brand: INNOPRO · T-24 */
+/* App-wide light Agent Room surfaces + champagne/deep gold accents (Robin-approved group UX). */
 :root {
-  color-scheme: dark;
-  --color-paper: #202124;
-  --color-paper-2: #27282c;
-  --color-paper-3: #2e3034;
-  --color-well: #36373c;
-  --color-ink: #f2eee6;
-  --color-muted: #c2bcb1;
-  --color-subtle: #aea89e;
-  --color-rule: #525156;
-  --color-soft-rule: #3c3d42;
-  --color-accent: #d6b574;
-  --color-accent-ink: #24201a;
-  --color-accent-hover: #e3c489;
-  --color-focus: #e9cb92;
-  --color-success: #8bc5a0;
-  --color-warning: #e2bd78;
-  --color-error: #e5a09b;
+  color-scheme: light;
+  --color-paper: #fcfefe;
+  --color-paper-2: #f5f7f9;
+  --color-paper-3: #ebf0f3;
+  --color-well: #fbf6ea;
+  --color-ink: #192b36;
+  --color-muted: #475966;
+  --color-subtle: #5d6c78;
+  --color-rule: #cdd7dd;
+  --color-soft-rule: #e2e8ec;
+  --color-accent: #8a6418;
+  --color-accent-ink: #fffdf8;
+  --color-accent-hover: #6f4f10;
+  --color-focus: #d2b06a;
+  --color-success: #187452;
+  --color-warning: #955408;
+  --color-error: #ac302b;
   /* Destructive actions and faults: one red, its edge, its quiet fill and the ink on it. */
-  --color-danger: #e5484d;
-  --color-danger-edge: rgba(239, 68, 68, 0.45);
-  --color-danger-fill: rgba(127, 29, 29, 0.35);
-  --color-danger-fill-hover: rgba(153, 27, 27, 0.55);
-  --color-danger-ink: #fecaca;
-  /* Overlays and elevation on the dark paper. */
-  --color-backdrop: rgba(19, 19, 22, 0.65);
-  --color-shadow: rgba(19, 19, 22, 0.35);
-  --color-shadow-soft: rgba(19, 19, 22, 0.13);
+  --color-danger: #ac302b;
+  --color-danger-edge: rgba(172, 48, 43, 0.4);
+  --color-danger-fill: rgba(172, 48, 43, 0.1);
+  --color-danger-fill-hover: rgba(172, 48, 43, 0.18);
+  --color-danger-ink: #7a1f1b;
+  /* Overlays and elevation on light paper. */
+  --color-backdrop: rgba(25, 43, 54, 0.35);
+  --color-shadow: rgba(24, 57, 73, 0.08);
+  --color-shadow-soft: rgba(24, 57, 73, 0.05);
   /* Entity types in the ontology and SOP graphs: one hue per type. */
-  --color-type-tool: #8fb4d9;
-  --color-type-employee: #c9a2e0;
-  --color-type-process: #7fc6b4;
-  --color-type-object: #d6b574;
-  --color-type-rule: #e39a8a;
-  --color-type-source: #9aa3ad;
+  --color-type-tool: #3157a4;
+  --color-type-employee: #7651a0;
+  --color-type-process: #10735d;
+  --color-type-object: #8d5216;
+  --color-type-rule: #ac302b;
+  --color-type-source: #5d6c78;
+  /* Gold metal accents (shared with group workspace palette). */
+  --gold-line: #d2b06a;
+  --gold-wash: #fbf6ea;
+  --gold-deep: #8a6418;
+  --gold-deep-hover: #6f4f10;
   --space-2xs: 4px;
   --space-xs: 8px;
   --space-sm: 12px;
@@ -62,13 +67,13 @@
 html, body { overflow-x: clip; }
 body {
   margin: 0;
-  background: var(--color-paper);
+  background: var(--color-paper-2);
   color: var(--color-ink);
   font: var(--text-body)/1.6 "DM Sans", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 a { color: var(--color-accent); }
 :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-::selection { background: color-mix(in srgb, var(--color-accent) 35%, transparent); }
+::selection { background: color-mix(in srgb, var(--color-accent) 28%, transparent); }
 input, textarea { caret-color: var(--color-accent); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }

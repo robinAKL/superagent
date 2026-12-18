@@ -38,7 +38,7 @@
 .field { display: grid; gap: var(--space-2xs); font-size: 14px; color: var(--color-muted); }
 input, select { min-height: var(--control); border-radius: var(--radius-sm); border: 1px solid var(--color-rule); background: var(--color-paper); color: var(--color-ink); padding: 0 var(--space-sm); font: inherit; }
 .btn { min-height: var(--control); border-radius: var(--radius-sm); border: 1px solid var(--color-rule); background: var(--color-well); color: var(--color-ink); padding: 0 var(--space-md); font: inherit; cursor: pointer; justify-self: start; }
-.btn.primary { background: var(--color-accent); color: var(--color-accent-ink); border-color: var(--color-accent); }
+.btn.primary { background: var(--gold-deep, var(--color-accent)); color: var(--color-accent-ink); border-color: var(--gold-deep, var(--color-accent)); }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .helper { margin: 0; font-size: 13px; color: var(--color-muted); }
 .warn { margin: 0; color: var(--color-warning); font-size: 14px; }
@@ -99,7 +99,7 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 /* Controls: every state, one filled primary per page, quiet and danger variants. */
 .btn { min-height: var(--control); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-xs); white-space: nowrap; transition: background-color var(--dur-micro) ease-out, border-color var(--dur-micro) ease-out, color var(--dur-micro) ease-out; }
 .btn:hover:not(:disabled) { border-color: var(--color-subtle); }
-.btn.primary:hover:not(:disabled) { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
+.btn.primary:hover:not(:disabled) { background: var(--gold-deep-hover, var(--color-accent-hover)); border-color: var(--gold-deep-hover, var(--color-accent-hover)); }
 .btn:active:not(:disabled) { transform: translateY(1px); }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
 .btn.quiet { background: transparent; border-color: transparent; color: var(--color-muted); padding-inline: var(--space-xs); }
@@ -141,13 +141,14 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 .disclosure[open] > summary { color: var(--color-ink); }
 
 /* Top bar navigation (UX plan step 2): five destinations, two groups split by a rule; text links in one weight. */
-.topbar { position: sticky; top: 0; z-index: 20; background: var(--color-paper); }
+.topbar { position: sticky; top: 0; z-index: 20; background: var(--color-paper); box-shadow: 0 2px 4px var(--color-shadow); }
+.topbar .brand { color: var(--gold-deep, var(--color-accent)); letter-spacing: 0; }
 .topnav { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-xs); min-width: 0; }
 .topnav-group { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs); }
 .topnav-group + .topnav-group { padding-left: var(--space-sm); border-left: 1px solid var(--color-rule); }
 .topnav .nav-item { min-height: var(--control); padding: 0 var(--space-xs); border-radius: var(--radius-sm); white-space: nowrap; font-size: 14px; transition: color var(--dur-micro) ease-out, background-color var(--dur-micro) ease-out; }
 .topnav .nav-item:hover { color: var(--color-ink); background: var(--color-paper-2); }
-.topnav .nav-item[aria-current="page"] { color: var(--color-ink); background: var(--color-well); box-shadow: inset 0 -2px var(--color-accent); }
+.topnav .nav-item[aria-current="page"] { color: var(--gold-deep, var(--color-accent)); background: var(--gold-wash, var(--color-well)); box-shadow: none; font-weight: 700; }
 /* The page fills the width under the bar; at very wide screens the gutters grow, the measure does not. */
 .content { width: 100%; max-width: 1480px; margin: 0 auto; padding: var(--space-lg); }
 .content--room { max-width: none; padding: var(--space-sm) clamp(12px, 1.25vw, 20px); }

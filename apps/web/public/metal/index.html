@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Metal 预览入口 · A / B / C</title>
+  <link rel="stylesheet" href="./index-theme.css" />
+</head>
+<body>
+  <main class="wrap">
+    <header class="hero">
+      <p class="eyebrow">Superagent v2 · 金系浅色 Demo</p>
+      <h1>五行「金」三版群聊预览</h1>
+      <p class="lede">同一中文场景（Superagent v2 · Robin / Codex / Claude / Cursor），浅色 Agent Room 三栏。请 Robin 选一版或组合后，再接入正式页（T-12）。</p>
+    </header>
+
+    <section class="grid" aria-label="三版切换">
+      <article class="card">
+        <div class="swatch a" aria-hidden="true"></div>
+        <h2>A · 铂银蓝</h2>
+        <p>紧凑分栏，冷铂银 + 钢蓝强调，信息密度高。</p>
+        <ul>
+          <li>左群 / 中消息 / 右看板</li>
+          <li>适合快速扫任务状态</li>
+        </ul>
+        <div class="actions">
+          <a class="btn" href="./a.html">打开 A</a>
+          <button type="button" class="btn ghost" data-embed="a.html">内嵌预览</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="swatch b" aria-hidden="true"></div>
+        <h2>B · 香槟金</h2>
+        <p>暖白留白分组，香槟金属点缀，节奏更松。</p>
+        <ul>
+          <li>分组标题与留白更明显</li>
+          <li>适合审阅与展示</li>
+        </ul>
+        <div class="actions">
+          <a class="btn" href="./b.html">打开 B</a>
+          <button type="button" class="btn ghost" data-embed="b.html">内嵌预览</button>
+        </div>
+      </article>
+
+      <article class="card featured">
+        <div class="swatch c" aria-hidden="true"></div>
+        <h2>C · 钛银青·融金</h2>
+        <p>钛银白底 + 孔雀青行动色；香槟金只点缀品牌标、时间线与任务芯片。</p>
+        <ul>
+          <li>右侧时间线串起事件</li>
+          <li>消息内「关联任务」打开详情</li>
+          <li>窄屏「任务看板」直达</li>
+        </ul>
+        <div class="actions">
+          <a class="btn primary" href="./c.html">打开 C</a>
+          <button type="button" class="btn ghost" data-embed="c.html">内嵌预览</button>
+        </div>
+      </article>
+    </section>
+
+    <section class="diff">
+      <h2>版本差异（一眼）</h2>
+      <table>
+        <thead>
+          <tr><th>版</th><th>金属调</th><th>强调色</th><th>布局重点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>A</td><td>铂银</td><td>钢蓝</td><td>紧凑分栏、高密度</td></tr>
+          <tr><td>B</td><td>香槟金</td><td>暖金</td><td>留白分组、展示感</td></tr>
+          <tr><td>C</td><td>钛银 + 金点缀</td><td>孔雀青（行动）/ 香槟金（点缀）</td><td>时间线 + 消息/任务联动</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="frame-wrap">
+      <div class="frame-bar">
+        <span id="frameLabel">内嵌：尚未选择</span>
+        <a id="frameFull" class="btn ghost" href="./c.html" target="_blank" rel="noopener">单独全屏</a>
+      </div>
+      <iframe id="frame" title="预览画布" src="./c.html"></iframe>
+    </section>
+  </main>
+  <script src="./index-switch.js"></script>
+</body>
+</html>

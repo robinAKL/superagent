@@ -14,6 +14,7 @@ import { workersModule } from './workers/index.js';
 import { accountsModule } from './accounts/index.js';
 import { schedulesModule } from './schedules/index.js';
 import { mailModule } from './accounts/mail.js';
+import { groupsModule } from './groups/index.js';
 
 export interface ModuleDef {
   prefix: string;
@@ -46,4 +47,6 @@ export const modules: ModuleDef[] = [
   { prefix: 'schedules', plugin: schedulesModule },
   // Reply drafts from mail automation: admins, and the person responsible for the employee (checked per draft).
   { prefix: 'mail', plugin: mailModule },
+  // v2 groups (refactor plan §5): groups, seats, permanent messages; company + seat membership checked per route.
+  { prefix: 'groups', plugin: groupsModule }, // v2 T-02 Claude
 ];

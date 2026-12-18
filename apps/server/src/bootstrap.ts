@@ -33,6 +33,12 @@ export interface Runtime {
   config: RuntimeConfig;
   /** The one PostgreSQL pool for this process (null in AUTH_MODE=dev). Modules receive it from here, never create their own. */
   pool: pg.Pool | null;
+  /**
+   * v2 groups store (groups, seats, messages, board, discussions). PostgreSQL is their only source of truth, so this
+   * is the production pool, and in AUTH_MODE=dev a separate pool whenever DATABASE_URL is set (GROUPS_STORE=memory
+   * keeps the in-process store for throwaway runs). Null only in dev without a database.
+   */
+  groupsPool: pg.Pool | null;
   /** Budgeted model access for every module (analysis, employees). Refuses with LlmUnavailable codes; never fakes. */
   llm: LlmGateway;
   app: AppOptions & { auth: AuthConfig; setupDeps: SetupDeps; readiness: ReadinessCheck[] };
@@ -59,7 +65,7 @@ export async function createRuntime(env: NodeJS.ProcessEnv = process.env, factor
   const auth = authConfigFromEnv(env); // throws for AUTH_MODE=dev in production
   const sourceDatabases = parseSourceDatabaseConfig(env.SOURCE_DATABASES_JSON);
   const sourceResources = parseSourceResources(env.KNOWLEDGE_SOURCES_JSON);
-  if (auth.mode === 'dev') { const runtime = await devRuntime(auth); if (sourceResources.length) runtime.config.sourceResources = sourceResources; if (sourceDatabases.length) runtime.config.sourceDatabases = sourceDatabases; return runtime; }
+  if (auth.mode === 'dev') { const runtime = await devRuntime(auth, env, factories); if (sourceResources.length) runtime.config.sourceResources = sourceResources; if (sourceDatabases.length) runtime.config.sourceDatabases = sourceDatabases; return runtime; }
 
   const missing = checkProductionEnv(env);
   if (missing.length) throw new BootstrapError(missing);
@@ -75,6 +81,7 @@ export async function createRuntime(env: NodeJS.ProcessEnv = process.env, factor
   const directoryStore = new PgDirectoryStore({ query: async <T>(text: string, params: readonly unknown[]) => ({ rows: (await pool.query(text, params as unknown[])).rows as T[] }) });
   return {
     pool,
+    groupsPool: pool,
     llm: createLlmGateway({ repo, secrets, budget: new PgBudgetStore(pool), prices: new PgPriceBook(pool) }),
     config: { mode: 'production', platformTenantId: env.PLATFORM_TENANT_ID!, blobUrl: env.BLOB_URL!, docIntelEndpoint: env.DOC_INTEL_ENDPOINT!, ...(sourceDatabases.length ? { sourceDatabases } : {}), ...(sourceResources.length ? { sourceResources } : {}) },
     app: {
@@ -87,19 +94,28 @@ export async function createRuntime(env: NodeJS.ProcessEnv = process.env, factor
   };
 }
 
-async function devRuntime(auth: AuthConfig): Promise<Runtime> {
+/** Dev: v2 groups go to PostgreSQL whenever DATABASE_URL is set, unless GROUPS_STORE=memory asks for the in-process store. */
+async function devGroupsPool(env: NodeJS.ProcessEnv, factories?: Partial<Factories>): Promise<pg.Pool | null> {
+  if (!env.DATABASE_URL || env.GROUPS_STORE === 'memory') return null;
+  return factories?.pool ? factories.pool(env) : (await import('./db/client.js')).createDb(env).pool;
+}
+
+async function devRuntime(auth: AuthConfig, env: NodeJS.ProcessEnv, factories?: Partial<Factories>): Promise<Runtime> {
   const { InMemoryConfigRepo, StaticAllowlist } = await import('./modules/setup/service.js');
   const { InMemorySecretStore } = await import('./modules/setup/secrets.js');
   const { InMemoryBudgetStore } = await import('./modules/setup/budget.js');
   const repo = new InMemoryConfigRepo();
   const secrets = new InMemorySecretStore();
-  console.warn(JSON.stringify({ msg: 'AUTH_MODE=dev: in-memory stores, x-dev-user header accepted. Never use outside local development.' }));
+  const groupsPool = await devGroupsPool(env, factories);
+  console.warn(JSON.stringify({ msg: 'AUTH_MODE=dev: in-memory stores, x-dev-user header accepted. Never use outside local development.', groupsStore: groupsPool ? 'postgres' : 'memory' }));
   return {
     pool: null,
+    groupsPool,
     // Dev: calls are refused (budget_not_set / price_unknown) until a cap is set in Setup and a priced model exists.
     llm: createLlmGateway({ repo, secrets, budget: new InMemoryBudgetStore({ capOf: async (t) => (await repo.get(t)).monthlyCapMicroUsd }), prices: new StaticPriceBook({}) }),
     config: { mode: 'dev', platformTenantId: auth.platformTenantId, blobUrl: null, docIntelEndpoint: null },
-    app: { auth, setupDeps: { repo, secrets, allowlist: new StaticAllowlist({}) }, readiness: [] },
-    close: async () => undefined,
+    app: { auth, setupDeps: { repo, secrets, allowlist: new StaticAllowlist({}) },
+      readiness: groupsPool ? [{ name: 'groups-postgres', check: async () => (await groupsPool.query('SELECT 1 AS ok')).rows[0]?.ok === 1 }] : [] },
+    close: async () => { await groupsPool?.end(); },
   };
 }
