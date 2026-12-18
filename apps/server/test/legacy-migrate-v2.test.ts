@@ -183,7 +183,12 @@ d('legacy rooms data migrate against PostgreSQL', () => {
          ('room-legacy-a-m-neg', 0, $1, 'room-legacy-a', 'alice', 'zero seq', 'room-legacy-a-cm-neg',
           $2::jsonb, '[]'::jsonb, 'message', '[]'::jsonb, $3::timestamptz),
          ('room-legacy-a-m-neg2', -3, $1, 'room-legacy-a', 'alice', 'neg seq', 'room-legacy-a-cm-neg2',
-          '["AlphaBot","nobody-unknown"]'::jsonb, '[]'::jsonb, 'message', '[]'::jsonb, $3::timestamptz)
+          '["AlphaBot","nobody-unknown"]'::jsonb, '[]'::jsonb, 'message', '[]'::jsonb, $3::timestamptz),
+         -- Worker reply/report: author is assignee OID (room.ts), not employee_id
+         ('room-legacy-a-m-reply', 3, $1, 'room-legacy-a', 'alice', 'Agent is processing', 'room-legacy-a-cm-reply',
+          '[]'::jsonb, '["room-legacy-a-t1"]'::jsonb, 'reply', '[]'::jsonb, $3::timestamptz),
+         ('room-legacy-a-m-report', 4, $1, 'room-legacy-a', 'alice', 'Done with evidence', 'room-legacy-a-cm-report',
+          '[]'::jsonb, '["room-legacy-a-t1"]'::jsonb, 'report', '[]'::jsonb, $3::timestamptz)
        ON CONFLICT (tenant_id, id) DO NOTHING`,
       [tenant, JSON.stringify([empA]), historicAt],
     );
@@ -273,6 +278,52 @@ d('legacy rooms data migrate against PostgreSQL', () => {
     expect(neg!.mentions).toEqual([seatId]);
     expect(neg2!.mentions).toEqual([seatId]); // AlphaBot name → same seat; nobody-unknown dropped
 
+    // Worker reply/report authored as assignee OID → agent seat (not human)
+    const replyAuthors = await pool.query(
+      `SELECT gm.client_message_id, s.kind, s.legacy_employee_id
+         FROM group_messages gm
+         JOIN group_seats s ON s.tenant_id=gm.tenant_id AND s.group_id=gm.group_id AND s.id=gm.author_seat_id
+        WHERE gm.tenant_id=$1 AND gm.group_id='room-legacy-a'
+          AND gm.client_message_id IN ('room-legacy-a-cm-reply','room-legacy-a-cm-report')
+        ORDER BY gm.client_message_id`,
+      [tenant],
+    );
+    expect(replyAuthors.rows).toHaveLength(2);
+    for (const row of replyAuthors.rows) {
+      expect(row.kind).toBe('agent');
+      expect(row.legacy_employee_id).toBe(empA);
+    }
+    // Plain human message still maps to human seat
+    const humanMsg = await pool.query(
+      `SELECT s.kind FROM group_messages gm
+         JOIN group_seats s ON s.tenant_id=gm.tenant_id AND s.group_id=gm.group_id AND s.id=gm.author_seat_id
+        WHERE gm.tenant_id=$1 AND gm.client_message_id='room-legacy-a-cm1'`,
+      [tenant],
+    );
+    expect(humanMsg.rows[0].kind).toBe('human');
+
+    // Backfill rewrites a wrongly-human reply without touching the human chat message
+    await pool.query(
+      `UPDATE group_messages SET author_seat_id=(
+         SELECT id FROM group_seats WHERE tenant_id=$1 AND group_id='room-legacy-a' AND kind='human' AND user_id='alice' AND removed_at IS NULL LIMIT 1
+       ) WHERE tenant_id=$1 AND client_message_id='room-legacy-a-cm-reply'`,
+      [tenant],
+    );
+    const backfillSql = fs.readFileSync(
+      path.resolve(here, '../data-migrations/backfill_group_message_authors.sql'),
+      'utf8',
+    );
+    await pool.query(backfillSql);
+    const afterBackfill = await pool.query(
+      `SELECT s.kind, s.legacy_employee_id FROM group_messages gm
+         JOIN group_seats s ON s.tenant_id=gm.tenant_id AND s.group_id=gm.group_id AND s.id=gm.author_seat_id
+        WHERE gm.tenant_id=$1 AND gm.client_message_id='room-legacy-a-cm-reply'`,
+      [tenant],
+    );
+    expect(afterBackfill.rows[0].kind).toBe('agent');
+    expect(afterBackfill.rows[0].legacy_employee_id).toBe(empA);
+    expect(humanMsg.rows[0].kind).toBe('human');
+
     // super-agent → NULL author_seat_id
     for (const roomId of ['room-legacy-a', 'room-legacy-b', 'room-legacy-c']) {
       const msgs = await pool.query(
@@ -281,7 +332,7 @@ d('legacy rooms data migrate against PostgreSQL', () => {
         [tenant, roomId],
       );
       if (roomId === 'room-legacy-a') {
-        expect(msgs.rows[0].n).toBe(4);
+        expect(msgs.rows[0].n).toBe(6);
         expect(msgs.rows[0].sys).toBe(1);
       } else {
         expect(msgs.rows[0].n).toBe(2);

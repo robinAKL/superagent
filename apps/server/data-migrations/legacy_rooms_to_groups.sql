@@ -246,13 +246,25 @@ SELECT
   CASE
     WHEN lower(btrim(coalesce(m.author, ''))) IN ('', 'super-agent', 'superagent', 'system') THEN NULL
     ELSE coalesce(
-      (SELECT s.id FROM group_seats s
-        WHERE s.tenant_id = m.tenant_id AND s.group_id = m.room_id AND s.removed_at IS NULL
-          AND s.kind = 'human' AND s.user_id = m.author
+      -- Worker reply/report rows store author = task.assignee_user_id (human OID), not employee_id
+      -- (room.ts push). Prefer the agent seat via the linked task when that match is unambiguous.
+      (SELECT s.id
+         FROM room_tasks t
+         JOIN group_seats s
+           ON s.tenant_id = t.tenant_id AND s.group_id = t.room_id AND s.removed_at IS NULL
+          AND s.kind = 'agent' AND s.legacy_employee_id = t.employee_id
+        WHERE t.tenant_id = m.tenant_id AND t.room_id = m.room_id
+          AND t.id = m.task_ids->>0
+          AND t.assignee_user_id = m.author
+          AND lower(coalesce(m.kind, '')) IN ('reply', 'report')
         LIMIT 1),
       (SELECT s.id FROM group_seats s
         WHERE s.tenant_id = m.tenant_id AND s.group_id = m.room_id AND s.removed_at IS NULL
           AND s.legacy_employee_id = m.author
+        LIMIT 1),
+      (SELECT s.id FROM group_seats s
+        WHERE s.tenant_id = m.tenant_id AND s.group_id = m.room_id AND s.removed_at IS NULL
+          AND s.kind = 'human' AND s.user_id = m.author
         LIMIT 1)
     )
   END,
