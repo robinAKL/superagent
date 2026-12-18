@@ -22,6 +22,8 @@ export type Seat = {
 };
 export type Info = { group: Group; seats: Seat[]; mySeatIds: string[]; canManage: boolean; canModerate?: boolean };
 export type Message = {
+  kind?: string;
+  tags?: string[];
   id: string;
   seq: number;
   body: string;

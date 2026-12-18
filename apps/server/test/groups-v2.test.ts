@@ -85,6 +85,15 @@ describe.each(backends)('v2 groups on %s', (_name, open) => {
     const patch = { name: '产品组', mode: 'sequential', purpose: '产品讨论' };
     expect((await inject('PATCH', path, alice, patch)).json().group).toMatchObject(patch);
     expect((await inject('GET', path, alice)).json().group).toMatchObject(patch);
+    await inject('POST', path + '/seats', alice, { kind: 'human', userId: 'carol', displayName: 'Carol' });
+    expect((await inject('PATCH', path, carol, { mode: 'open' })).statusCode).toBe(403);
+    await Promise.all([alice, adminA].map(actor => inject('PATCH', path, actor, { mode: 'deliver' })));
+    const events = (await inject('GET', path + '/messages', carol)).json().messages;
+    expect(events).toMatchObject([
+      { kind: 'system', authorSeatId: null, tags: ['MODE_CHANGE', 'open', 'sequential'] },
+      { kind: 'system', authorSeatId: null, tags: ['MODE_CHANGE', 'sequential', 'deliver'] },
+    ]);
+    expect((await inject('GET', path, carol)).json().group.mode).toBe('deliver');
     const named = await inject('POST', '/', adminA, { employeeIds: [other], topic: ' 测试组 ' });
     expect(named.json().group).toMatchObject({ name: '测试组', mode: 'open' });
     await inject('DELETE', '/' + named.json().group.id, adminA);
@@ -92,7 +101,7 @@ describe.each(backends)('v2 groups on %s', (_name, open) => {
   });
 
   it('creates a group with the creator as manager seat and seats an agent', async () => {
-    const created = await inject('POST', '/', alice, { name: 'v2 重构', kind: 'project', purpose: 'P1', displayName: 'Alice' });
+    const created = await inject('POST', '/', alice, { name: 'v2 重构', kind: 'project', purpose: 'P1', displayName: 'Alice', mode: 'deliver' });
     expect(created.statusCode, created.body).toBe(201);
     groupId = created.json().group.id;
     aliceSeat = created.json().seat.id;

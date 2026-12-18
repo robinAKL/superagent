@@ -112,7 +112,9 @@ export const groupsModule: FastifyPluginAsync = async (app) => {
       if (b.leadSeatId !== null && !access.seats.some((s) => s.id === b.leadSeatId && s.kind === 'agent')) return bad(reply, 'lead_must_be_agent_seat');
       patch.leadSeatId = b.leadSeatId;
     }
-    return { group: await store.updateGroup(userOf(req).tenantId, access.group.id, patch) };
+    const group = await store.updateGroup(userOf(req).tenantId, access.group.id, patch);
+    if (!group) return reply.code(409).send({ error: 'group_unavailable' });
+    return { group };
   });
 
   app.post<{ Params: { id: string } }>('/:id/archive', async (req, reply) => {

@@ -145,8 +145,8 @@ export function GroupWorkspace({ displayName }: { displayName?: string }) {
   }, [active, selected]);
   const modes: Record<string, string> = {
     open: t('自由协作', 'Open'),
-    deliver: t('交付模式', 'Delivery'),
     sequential: t('依次发言', 'Sequential'),
+    deliver: t('交付模式', 'Delivery'),
   };
   return (
     <div className="gw" data-palette={palette}>
@@ -322,6 +322,27 @@ function Conversation({ id, t, modes, updated }: {
   const me = mine.find((s) => s.id === seatId) ?? mine.find((s) => s.kind === 'human') ?? mine[0];
   const name = (key: string) => seats.find((s) => s.id === key)?.displayName ?? t('系统', 'System');
   const manage = Boolean(live.canManage);
+  const canChangeMode = live.canModerate || manage;
+  function groupSaved(group: Group) {
+    version.current++;
+    cached.current = { ...(cached.current ?? live), group };
+    setRoom(cached.current);
+    updated(group);
+    void refresh();
+  }
+  async function changeMode(mode: string) {
+    if (busy || !canChangeMode || mode === live.group.mode) return;
+    setBusy(true);
+    fail('');
+    try {
+      const result = await groups<{ group: Group }>(id, { mode }, 'PATCH');
+      groupSaved(result.group);
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   const run: Run = async (op, args, done) => {
     if (busy) return;
     setBusy(true);
@@ -452,14 +473,9 @@ function Conversation({ id, t, modes, updated }: {
   };
   return (
     <>
-      {dialog === 'settings' && (live.canModerate || manage) && (
+      {dialog === 'settings' && canChangeMode && (
         <GroupSettings t={t} group={live.group} modes={modes} close={() => setDialog(null)}
-          saved={group => {
-            version.current++;
-            cached.current = { ...live, group };
-            setRoom(cached.current);
-            updated(group);
-          }} />
+          saved={groupSaved} />
       )}
       {dialog === 'employees' && manage && (
         <EmployeePicker t={t} groupId={id} seats={seats} close={() => setDialog(null)}
@@ -476,14 +492,19 @@ function Conversation({ id, t, modes, updated }: {
         <header className="gw-row">
           <div className="gw-heading">
             <h1>{room.group.name}</h1>
-            {(live.canModerate || manage) && (
-              <button className="gw-link" type="button" onClick={() => setDialog('settings')}>
+            {canChangeMode && (
+              <button className="gw-link" type="button" disabled={busy} onClick={() => setDialog('settings')}>
                 {t('群设置', 'Group settings')}
               </button>
             )}
-            <small>
-              {modes[room.group.mode] ?? room.group.mode} / {room.group.kind === 'topic' ? t('话题群', 'Topic') : t('项目群', 'Project')}
-            </small>
+            {canChangeMode ? (
+              <div className="gw-modes" role="group" aria-label={t('协作方式', 'Mode')}>
+                {Object.entries(modes).map(([mode, label]) => (
+                  <button key={mode} type="button" data-mode={mode} aria-pressed={room.group.mode === mode}
+                    disabled={busy} onClick={() => void changeMode(mode)}>{label}</button>
+                ))}
+              </div>
+            ) : <small>{modes[room.group.mode]}</small>}
           </div>
           {mine.length > 1 ? (
             <select
@@ -563,6 +584,12 @@ function Conversation({ id, t, modes, updated }: {
         >
           {tab === 'chat' &&
             messages.map((m) => {
+              if (m.kind === 'system' && m.tags?.[0] === 'MODE_CHANGE') {
+                const [, from, to] = m.tags;
+                return <div key={m.id} className="gw-mode-event" role="status">
+                  {t('协作方式已切换', 'Mode changed')} · {modes[from!] ?? from} → {modes[to!] ?? to}
+                </div>;
+              }
               const who = name(m.authorSeatId),
                 topic = discussions.find((d) => d.sourceMessageSeq === m.seq);
               return (

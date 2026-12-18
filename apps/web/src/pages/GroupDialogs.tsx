@@ -118,20 +118,27 @@ export function GroupSettings({ t, close, group, modes, saved }: DialogProps & {
   group: Group; modes: Record<string, string>; saved: (updated: Group) => void;
 }) {
   const [name, rename] = useState(group.name);
+  const initial = useRef(group).current;
   return (
     <Dialog t={t} close={close} title={t('群设置', 'Group settings')} label={t('保存', 'Save')} disabled={!name.trim()}
       submit={async data => {
-        const result = await groups<{ group: Group }>(group.id, Object.fromEntries(data), 'PATCH');
+        // A rename must not undo another manager's mode change while this dialog was open.
+        const patch: Record<string, string> = {};
+        for (const key of ['name', 'purpose', 'mode'] as const) {
+          const value = data.get(key);
+          if (typeof value === 'string' && value !== initial[key]) patch[key] = value;
+        }
+        const result = await groups<{ group: Group }>(group.id, patch, 'PATCH');
         saved(result.group);
       }}>
       <label className="gw-field">{t('群名称', 'Group name')}
         <input name="name" required maxLength={120} value={name} onChange={e => rename(e.target.value)} />
       </label>
       <label className="gw-field">{t('群简介', 'Description')}
-        <textarea name="purpose" maxLength={4000} rows={3} defaultValue={group.purpose} />
+        <textarea name="purpose" maxLength={4000} rows={3} defaultValue={initial.purpose} />
       </label>
       <label className="gw-field">{t('协作方式', 'Mode')}
-        <select name="mode" defaultValue={group.mode}>
+        <select name="mode" defaultValue={initial.mode}>
           {Object.entries(modes).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
       </label>

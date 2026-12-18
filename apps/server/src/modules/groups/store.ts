@@ -107,6 +107,13 @@ export interface NewMessage { authorSeatId: string | null; kind?: MessageKind; a
 export interface AppendResult { message: Message; duplicate: boolean; task: GroupTask | null }
 export type GroupPatch = Partial<Pick<Group, 'name' | 'purpose' | 'mode' | 'leadSeatId' | 'visibility' | 'retentionDays'>>;
 
+function modeChange(from: GroupMode, to: GroupMode): NewMessage {
+  return {
+    kind: 'system', authorSeatId: null, body: `Group mode: ${from} → ${to}`,
+    tags: ['MODE_CHANGE', from, to], mentions: [], replyToSeq: null, clientMessageId: randomUUID(),
+  };
+}
+
 export interface GroupStore {
   createGroup(tenantId: string, input: NewGroup, creatorSeat: NewSeat, agents?: NewSeat[]): Promise<{ group: Group; seat: Seat }>;
   getGroup(tenantId: string, groupId: string): Promise<Group | null>;
@@ -197,7 +204,10 @@ export class MemoryGroupStore implements GroupStore {
   }
   async updateGroup(tenantId: string, groupId: string, patch: GroupPatch) {
     const g = this.get(tenantId, groupId); if (!g) return null;
+    const previous = g.group.mode;
+    if (patch.mode && g.group.archivedAt) return null;
     Object.assign(g.group, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)));
+    if (previous !== g.group.mode) await this.appendMessage(tenantId, groupId, modeChange(previous, g.group.mode));
     return { ...g.group };
   }
   async archiveGroup(tenantId: string, groupId: string) {
@@ -415,8 +425,19 @@ export class PgGroupStore implements GroupStore {
       params.push(patch[k]); sets.push(`${col} = $${params.length}`);
     }
     if (!sets.length) return this.getGroup(tenantId, groupId);
-    const r = await this.pool.query(`UPDATE groups SET ${sets.join(', ')}, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING ${GROUP_COLS}`, params);
-    return r.rows[0] ? toGroup(r.rows[0]) : null;
+    return this.tx(async c => {
+      // Serialize mode changes so simultaneous saves cannot announce the same transition twice.
+      const previous = patch.mode && (await c.query<{ mode: GroupMode }>(
+        'SELECT mode FROM groups WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE',
+        [tenantId, groupId],
+      )).rows[0]?.mode;
+      if (patch.mode && !previous) return null;
+      const r = await c.query(`UPDATE groups SET ${sets.join(', ')}, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING ${GROUP_COLS}`, params);
+      if (!r.rows[0]) return null;
+      const group = toGroup(r.rows[0]);
+      if (previous && previous !== group.mode) await appendIn(c, tenantId, groupId, modeChange(previous, group.mode));
+      return group;
+    });
   }
   async archiveGroup(tenantId: string, groupId: string) {
     const r = await this.pool.query(`UPDATE groups SET archived_at = now(), updated_at = now() WHERE tenant_id = $1 AND id = $2 AND archived_at IS NULL`, [tenantId, groupId]);
