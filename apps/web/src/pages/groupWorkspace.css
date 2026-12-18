@@ -509,6 +509,14 @@ body:has(.gw) {
 .gw-board .gw-kanban {
   min-width: 0;
 }
+/* Keep native scrolling. On mobile the board shares its scroll area with chat. */
+:is(.gw-board, .gw-scroll:has(> .gw-kanban), .gw-kanban, .gw-kanban *) {
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+}
+:is(.gw-board, .gw-scroll:has(> .gw-kanban), .gw-kanban, .gw-kanban *)::-webkit-scrollbar {
+  display: none;
+}
 .gw-roster {
   border-right: var(--gw-edge);
   border-top: var(--gw-edge);
