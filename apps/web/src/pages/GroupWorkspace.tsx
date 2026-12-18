@@ -419,10 +419,6 @@ function Conversation({ id, t, modes, updated }: {
         },
         () => show('discuss'),
       );
-    if (panel === 'task')
-      return run('send', { kind: 'assign', task: args, text: args.title, clientMessageId }, () =>
-        show(window.matchMedia('(min-width: 1001px)').matches ? 'chat' : 'task'),
-      );
     if (text.trim())
       run('send', { kind: 'chat', text: text.trim(), replyToSeq: reply, clientMessageId }, () => {
         write('');
@@ -440,7 +436,6 @@ function Conversation({ id, t, modes, updated }: {
     requestAnimationFrame(() => draft.current?.focus());
   };
   const newMember = t('添加成员', 'Add member'),
-    newTask = t('派工', 'Assign'),
     newTopic = t('发起讨论', 'Start discussion');
   const complete = tasks.filter((a) => a.state === 'done').length;
   const status: Record<string, string> = {
@@ -535,14 +530,9 @@ function Conversation({ id, t, modes, updated }: {
           </nav>
           <div>
             {me && (
-              <>
-                <button className="btn quiet" onClick={() => toggle('task')}>
-                  {newTask}
-                </button>
-                <button className="btn" onClick={() => toggle('discuss')}>
-                  {newTopic}
-                </button>
-              </>
+              <button className="btn" onClick={() => toggle('discuss')}>
+                {newTopic}
+              </button>
             )}
           </div>
         </div>
@@ -682,15 +672,15 @@ function Conversation({ id, t, modes, updated }: {
               {tab === 'chat'
                 ? t('和群成员打个招呼吧。', 'Send the first message.')
                 : tab === 'task'
-                  ? t('还没有任务。选择派工并指定验收人。', 'Assign a task and choose a reviewer.')
+                  ? t('还没有任务。在消息里派工即可创建到看板。', 'No tasks yet. Assign work in chat to create a board card.')
                   : t('尚无讨论。选择发起讨论，邀请成员。', 'Start a discussion with group members.')}
             </p>
           )}
         </div>
-        {panel ? (
+        {panel && panel !== 'task' ? (
           <form key={panel} className="gw-form" onSubmit={submit}>
             <div className="gw-row">
-              <b>{panel === 'task' ? newTask : panel === 'seats' ? newMember : newTopic}</b>
+              <b>{panel === 'seats' ? newMember : newTopic}</b>
               <button type="button" className="btn quiet" onClick={() => toggle(panel)}>
                 {t('取消', 'Cancel')}
               </button>
@@ -735,25 +725,6 @@ function Conversation({ id, t, modes, updated }: {
                   </>
                 )}
               </>
-            ) : panel === 'task' ? (
-              <>
-                <input name="title" required maxLength={200} placeholder={t('任务标题', 'Task title')} />
-                <input name="dod" required placeholder={t('验收标准', 'Definition of done')} />
-                <div className="gw-row">
-                  <label>
-                    {t('执行人', 'Owner')}
-                    <select name="owner" required>
-                      {options}
-                    </select>
-                  </label>
-                  <label>
-                    {t('验收人', 'Reviewer')}
-                    <select name="verifier" required defaultValue={seats[1]?.displayName}>
-                      {options}
-                    </select>
-                  </label>
-                </div>
-              </>
             ) : (
               <>
                 <input name="question" required maxLength={4000} placeholder={t('要讨论的问题', 'Question')} />
@@ -782,7 +753,7 @@ function Conversation({ id, t, modes, updated }: {
               </>
             )}
             <button disabled={busy} className="btn primary">
-              {panel === 'task' ? newTask : panel === 'seats' ? newMember : newTopic}
+              {panel === 'seats' ? newMember : newTopic}
             </button>
           </form>
         ) : (
@@ -857,11 +828,6 @@ function Conversation({ id, t, modes, updated }: {
       <aside className="gw-board" aria-label={boardTitle}>
         <div className="gw-row">
           <h2>{boardTitle}</h2>
-          {me && (
-            <button className="btn primary" onClick={() => toggle('task')}>
-              {t('＋ 新建', '＋ New')}
-            </button>
-          )}
         </div>
         <button className="gw-total" onClick={goBoard}>
           <span>
@@ -873,8 +839,8 @@ function Conversation({ id, t, modes, updated }: {
         {!tasks.length && (
           <p>
             {t(
-              '暂无任务。新建任务后，执行人和验收人会显示在这里。',
-              'Create a task to see its owner and reviewer here.',
+              '暂无任务。在消息里派工后，执行人和验收人会显示在这里。',
+              'No tasks yet. Assign work in chat to see owners and reviewers here.',
             )}
           </p>
         )}

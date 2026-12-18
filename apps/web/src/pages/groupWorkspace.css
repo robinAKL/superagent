@@ -498,16 +498,20 @@ body:has(.gw) {
 }
 .gw-roster,
 .gw-board {
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
   min-height: 0;
   min-width: 0;
+  max-width: 100%;
   max-height: 100%;
   padding: 16px;
   background: var(--color-paper-2);
 }
 .gw-board .gw-kanban {
   min-width: 0;
+  max-width: 100%;
+  width: 100%;
 }
 /* Keep native scrolling. On mobile the board shares its scroll area with chat. */
 :is(.gw-board, .gw-scroll:has(> .gw-kanban), .gw-kanban, .gw-kanban *) {
@@ -556,9 +560,16 @@ body:has(.gw) {
 /* Agent Room-style kanban: vertical state lanes with compact cards */
 .gw-kanban {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   margin: 14px 0 0;
   min-width: 0;
+  max-width: 100%;
+}
+.gw-lane {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .gw-lane-head {
   padding: 0 4px 6px;
@@ -573,8 +584,14 @@ body:has(.gw) {
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   min-width: 0;
+  max-width: 100%;
+}
+.gw-lane-cards > li {
+  min-width: 0;
+  max-width: 100%;
 }
 .gw-card {
   padding: 10px;
@@ -739,6 +756,10 @@ body:has(.gw) {
 .gw-kanban .gw-ticket {
   border: 0;
   padding: 8px 0 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .gw-board .gw-ticket > .gw-row,
 .gw-board .gw-ticket > small,
@@ -747,8 +768,26 @@ body:has(.gw) {
   display: none;
 }
 .gw-board .gw-ticket p,
-.gw-kanban .gw-ticket p {
+.gw-kanban .gw-ticket p,
+.gw-board .gw-ticket input,
+.gw-kanban .gw-ticket input,
+.gw-board .gw-ticket textarea,
+.gw-kanban .gw-ticket textarea {
   font-size: var(--text-caption);
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.gw-scroll:has(> .gw-kanban) {
+  overflow-x: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+.gw-scroll > .gw-kanban {
+  width: 100%;
+  max-width: 100%;
 }
 @media (min-width: 1001px) {
   .gw {
