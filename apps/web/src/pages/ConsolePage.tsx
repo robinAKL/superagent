@@ -6,7 +6,7 @@ import { IncomingNotice } from './direct-unread';
 import { LinkRunLog } from './LinkRunLog';
 import { LocalClients } from './LocalClients';
 import { LinkLinuxInstall } from './LinkLinuxInstall';
-import { agentLabel, clientUsers, lastSeenText, LINK_INSTALLER_URL, projectFolder, removeComputer, type LinkDevice } from './link-devices';
+import { agentLabel, clientUsers, lastSeenText, LINK_INSTALLER_URL, LINK_LINUX_URL, LINK_VERSION_LABEL, projectFolder, removeComputer, type LinkDevice } from './link-devices';
 import { EmployeeRename } from './EmployeeRename';
 import { ClientSwitch } from './ClientSwitch';
 import { ModelChoice } from './ModelChoice';
@@ -27,7 +27,7 @@ const TEXT = {
     role_owner: 'Owner', role_admin: 'Admin', role_employee: 'Employee', role_reviewer: 'Reviewer',
     title: 'My console', lead: 'Your computers and the digital employees working on them. Everything here applies to your own computers only.',
     approvals: 'Waiting for your decision', limit: 'Company limit', limitHelp: 'The most a digital employee may do without asking, on any computer in the company.',
-    computers: 'My computers', none: 'You have not connected a computer yet.', download: 'Download Link (Windows)', connect: 'Connect a computer',
+    computers: 'My computers', none: 'You have not connected a computer yet.', download: 'Download Link (Windows)', downloadCard: 'Download SuperAgent Link', downloadLead: 'Install Link on a computer, then pair it here so digital employees can work.', downloadWin: 'Windows (.exe)', downloadLinux: 'Linux (.tar.gz)', downloadLinuxHint: 'Or on Ubuntu/Debian: curl -fsSL {origin}/download/link/install.sh | bash', downloadVersion: 'Current installer {version}', connect: 'Connect a computer',
     employees: 'Digital employees on this computer', noEmployees: 'No digital employee works here yet.', newEmployee: 'Create a digital employee here',
     projectUnavailable: 'Project unavailable', remove: 'Remove this computer', failed: 'Could not save. Try again.',
     what: 'A computer with Link is where digital employees work: they use the local clients on it (Codex, Claude Code, …) in its work folders.',
@@ -48,7 +48,7 @@ const TEXT = {
     role_owner: '所有者', role_admin: '管理员', role_employee: '员工', role_reviewer: '审核人',
     title: '我的控制台', lead: '你连接的电脑，以及在上面干活的数字员工。这里的设置只作用于你自己的电脑。',
     approvals: '等你决定的请求', limit: '公司权限上限', limitHelp: '公司里任何电脑上，数字员工不经询问最多能做到哪一步。',
-    computers: '我的电脑', none: '你还没有连接电脑。', download: '下载 Link（Windows）', connect: '连接电脑',
+    computers: '我的电脑', none: '你还没有连接电脑。', download: '下载 Link（Windows）', downloadCard: '下载 SuperAgent Link', downloadLead: '在电脑上安装 Link，再在这里配对，数字员工就能在那台电脑上干活。', downloadWin: 'Windows（.exe）', downloadLinux: 'Linux（.tar.gz）', downloadLinuxHint: 'Ubuntu/Debian 也可用：curl -fsSL {origin}/download/link/install.sh | bash', downloadVersion: '当前安装包 {version}', connect: '连接电脑',
     employees: '在这台电脑上的数字员工', noEmployees: '这台电脑上还没有数字员工。', newEmployee: '在这台电脑上创建数字员工',
     projectUnavailable: '项目不可用', remove: '移除这台电脑', failed: '没有保存成功，请重试。',
     what: '装了 Link 的电脑就是数字员工的工位：员工用这台电脑上的本地客户端（Codex、Claude Code 等）在它的工作文件夹里干活。',
@@ -128,6 +128,18 @@ export function ConsolePage() {
         </div>
       </header>
       {error ? <p className="warn" role="alert">{error}</p> : null}
+
+      <section className="panel console-section console-link-download" aria-labelledby="console-link-download" data-console-link-download>
+        <h2 id="console-link-download" className="h2">{t('downloadCard')}</h2>
+        <p className="helper">{t('downloadLead')}</p>
+        <p className="helper" data-link-version>{t('downloadVersion').replace('{version}', LINK_VERSION_LABEL)}</p>
+        <div className="setup-actions console-link-download-actions">
+          <a className="btn primary" href={LINK_INSTALLER_URL} data-link-download="windows">{t('downloadWin')}</a>
+          <a className="btn" href={LINK_LINUX_URL} data-link-download="linux">{t('downloadLinux')}</a>
+        </div>
+        <p className="helper" data-link-linux-hint>{t('downloadLinuxHint').replace('{origin}', typeof window === 'undefined' ? 'https://superagent4u.com' : window.location.origin)}</p>
+        <LinkLinuxInstall open />
+      </section>
 
       {/* Someone wrote to one of my digital employees: it flashes here until I open the chat. */}
       <IncomingNotice lang={lang} />

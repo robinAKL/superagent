@@ -724,6 +724,13 @@
 /* My console: my computers, what my digital employees may do there, and what waits for my decision. */
 .console-page { display: grid; gap: var(--space-lg); }
 .console-section { display: grid; gap: var(--space-sm); }
+.console-link-download { border: 1px solid var(--color-accent, var(--color-rule)); }
+.console-link-download-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin: var(--space-sm) 0; }
+.console-link-download-actions .btn { min-height: 44px; min-width: 10rem; justify-content: center; }
+@media (max-width: 390px) {
+  .console-link-download-actions { flex-direction: column; align-items: stretch; }
+  .console-link-download-actions .btn { width: 100%; min-width: 0; }
+}
 .console-device { display: grid; gap: var(--space-sm); }
 .console-account-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-sm); margin: 0; }
 .console-account-facts dt { color: var(--color-muted); font-size: 12px; }

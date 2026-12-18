@@ -4,6 +4,10 @@ import { api } from '../api';
 
 /** Always the newest Link for Windows: the server redirects to the link-latest release, which the release workflow keeps current. */
 export const LINK_INSTALLER_URL = '/download/link';
+/** Linux tarball (same link-latest release). Prefer install.sh for Ubuntu/Debian; this is the packaged binary archive. */
+export const LINK_LINUX_URL = '/download/link/linux';
+/** Display label for the published installer (kept in sync with the link-latest release title). */
+export const LINK_VERSION_LABEL = 'v0.1.58';
 
 export interface LinkProject {
   id: string;

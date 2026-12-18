@@ -45,11 +45,19 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
   app.addHook('onRequest', (_req, _reply, done) => openRequestContext(done));
 
   app.get('/healthz', async () => ({ ok: true }));
-  // One address that always downloads the newest Link for Windows: the release workflow keeps link-latest current.
-  app.get('/download/link', async (_req, reply) => reply
+  // One address that always downloads the newest Link: the release workflow keeps link-latest current.
+  // ?os=linux (or /download/link/linux) → tarball; default / install.sh stay as before.
+  app.get<{ Querystring: { os?: string } }>('/download/link', async (req, reply) => {
+    const os = String(req.query.os || '').toLowerCase();
+    const target = os === 'linux'
+      ? 'https://github.com/robinAKL/superagent/releases/download/link-latest/SuperAgentLink-linux.tar.gz'
+      : 'https://github.com/robinAKL/superagent/releases/download/link-latest/SuperAgentLink-Setup-x64.exe';
+    return reply.header('cache-control', 'no-store').redirect(target, 302);
+  });
+  app.get('/download/link/linux', async (_req, reply) => reply
     .header('cache-control', 'no-store')
-    .redirect('https://github.com/robinAKL/superagent/releases/download/link-latest/SuperAgentLink-Setup-x64.exe', 302));
-  // The same for Linux, where Link is installed by a script: curl -fsSL <this address> | bash
+    .redirect('https://github.com/robinAKL/superagent/releases/download/link-latest/SuperAgentLink-linux.tar.gz', 302));
+  // Linux script install: curl -fsSL <this address> | bash
   app.get('/download/link/install.sh', async (_req, reply) => reply
     .header('cache-control', 'no-store')
     .redirect('https://github.com/robinAKL/superagent/releases/download/link-latest/install.sh', 302));
