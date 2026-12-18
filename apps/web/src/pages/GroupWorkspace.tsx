@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { useLang } from '../i18n';
-import { groups, action, roomData, type Group, type Room, type Seat, type Args } from './groupClient';
+import { groups, action, roomData, type Group, type Room, type Seat, type Task, type Args } from './groupClient';
 import { Avatar, Thread, Ticket, type Run, type Words } from './GroupThread';
 import { GroupDocs } from './GroupDocs';
 import './groupWorkspace.css';
@@ -14,6 +14,89 @@ function seatBadge(person: Seat, group: Group, t: Words): string {
   if (group.createdBy && person.userId && person.userId === group.createdBy) return t('群主', 'Owner');
   if (person.role === 'manager') return t('主持人', 'Host');
   return t('成员', 'Member');
+}
+
+/** Agent Room WorkPanel lane order: active work first, then backlog, then closed. */
+const LANE_ORDER = ['in_progress', 'awaiting_review', 'blocked', 'todo', 'rejected', 'done', 'cancelled'] as const;
+
+/** Kanban board matching Agent Room: state lanes with expandable cards (replaces timeline). */
+function TaskKanban({
+  tasks,
+  status,
+  me,
+  run,
+  t,
+}: {
+  tasks: Task[];
+  status: Record<string, string>;
+  me?: Seat;
+  run: Run;
+  t: Words;
+}) {
+  const [showAllDone, setShowAllDone] = useState(false);
+  return (
+    <div className="gw-kanban" aria-label={t('任务看板', 'Task board')}>
+      {LANE_ORDER.map((state) => {
+        const lane = tasks.filter((a) => a.state === state);
+        if (!lane.length) return null;
+        if (state === 'done') {
+          const visible = showAllDone ? lane : lane.slice(-3).reverse();
+          return (
+            <section key={state} className="gw-lane" data-state={state}>
+              <header className="gw-lane-head">
+                {status[state] ?? state} · {lane.length}
+              </header>
+              <div className="gw-lane-done">
+                {visible.map((a) => (
+                  <details key={a.id} className="gw-done-row">
+                    <summary title={a.title}>
+                      <span aria-hidden>✓</span>
+                      <small>{a.id}</small>
+                      <b>{a.title}</b>
+                    </summary>
+                    <Ticket task={a} me={me} run={run} t={t} />
+                  </details>
+                ))}
+                {lane.length > 3 && (
+                  <button type="button" className="gw-lane-more" onClick={() => setShowAllDone((s) => !s)}>
+                    {showAllDone ? t('收起', 'Show fewer') : t(`显示全部 ${lane.length} →`, `Show all ${lane.length} →`)}
+                  </button>
+                )}
+              </div>
+            </section>
+          );
+        }
+        return (
+          <section key={state} className="gw-lane" data-state={state}>
+            <header className="gw-lane-head">
+              {status[state] ?? state} · {lane.length}
+            </header>
+            <ul className="gw-lane-cards">
+              {lane.map((a) => (
+                <li key={a.id}>
+                  <details className="gw-card" data-state={a.state}>
+                    <summary title={a.title}>
+                      <div className="gw-card-meta">
+                        <small>{a.id}</small>
+                        {a.owner && <em>@{a.owner}</em>}
+                      </div>
+                      <b>{a.title}</b>
+                      <span>
+                        {a.verifier
+                          ? `${t('验收', 'Review')} ${a.verifier}`
+                          : status[a.state] ?? a.state}
+                      </span>
+                    </summary>
+                    <Ticket task={a} me={me} run={run} t={t} />
+                  </details>
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+    </div>
+  );
 }
 
 const queryGroup = () => new URLSearchParams(location.hash.split('?')[1]).get('group') || '';
@@ -525,31 +608,7 @@ function Conversation({ id, t, modes, updated }: {
                     {t('启动交付计划', 'Start plan')}
                   </button>
                 )}
-              {tasks.length > 0 && (
-                <ol className="gw-timeline" aria-label={t('任务时间线', 'Task timeline')}>
-                  {[...tasks]
-                    .sort((a, b) => {
-                      const order = Object.keys(status);
-                      const d = order.indexOf(a.state) - order.indexOf(b.state);
-                      return d !== 0 ? d : a.id.localeCompare(b.id);
-                    })
-                    .map((a) => (
-                      <li key={a.id} className="gw-tl-item" data-state={a.state}>
-                        <details>
-                          <summary title={a.title}>
-                            <small>{a.id}</small>
-                            <b>{a.title}</b>
-                            <em className="gw-tl-state">{status[a.state] ?? a.state}</em>
-                            <span>
-                              {a.owner}　/　{t('验收', 'Review')} {a.verifier}
-                            </span>
-                          </summary>
-                          <Ticket task={a} me={me} run={run} t={t} />
-                        </details>
-                      </li>
-                    ))}
-                </ol>
-              )}
+              {tasks.length > 0 && <TaskKanban tasks={tasks} status={status} me={me} run={run} t={t} />}
             </>
           )}
           {tab === 'docs' && (
@@ -806,31 +865,7 @@ function Conversation({ id, t, modes, updated }: {
             )}
           </p>
         )}
-        {tasks.length > 0 && (
-          <ol className="gw-timeline" aria-label={t('任务时间线', 'Task timeline')}>
-            {[...tasks]
-              .sort((a, b) => {
-                const order = Object.keys(status);
-                const d = order.indexOf(a.state) - order.indexOf(b.state);
-                return d !== 0 ? d : a.id.localeCompare(b.id);
-              })
-              .map((a) => (
-                <li key={a.id} className="gw-tl-item" data-state={a.state}>
-                  <details>
-                    <summary title={a.title}>
-                      <small>{a.id}</small>
-                      <b>{a.title}</b>
-                      <em className="gw-tl-state">{status[a.state] ?? a.state}</em>
-                      <span>
-                        {a.owner}　/　{t('验收', 'Review')} {a.verifier}
-                      </span>
-                    </summary>
-                    <Ticket task={a} me={me} run={run} t={t} />
-                  </details>
-                </li>
-              ))}
-          </ol>
-        )}
+        {tasks.length > 0 && <TaskKanban tasks={tasks} status={status} me={me} run={run} t={t} />}
       </aside>
     </>
   );

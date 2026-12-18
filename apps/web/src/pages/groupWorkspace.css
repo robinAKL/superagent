@@ -512,7 +512,7 @@ body:has(.gw) {
   padding: 16px;
   background: var(--color-paper-2);
 }
-.gw-board .gw-timeline {
+.gw-board .gw-kanban {
   min-width: 0;
 }
 .gw-roster {
@@ -546,77 +546,93 @@ body:has(.gw) {
   color: var(--color-muted);
   padding: 16px 0;
 }
-/* Single-column vertical task timeline (v2) */
-.gw-timeline {
-  position: relative;
+/* Agent Room-style kanban: vertical state lanes with compact cards */
+.gw-kanban {
+  display: grid;
+  gap: 14px;
+  margin: 14px 0 0;
+  min-width: 0;
+}
+.gw-lane-head {
+  padding: 0 4px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.gw-lane-cards {
   list-style: none;
-  margin: 16px 0 0;
-  padding: 4px 0 8px 18px;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
 }
-.gw-timeline::before {
-  content: '';
-  position: absolute;
-  left: 7px;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  border-radius: 2px;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--color-accent) 55%, var(--color-soft-rule)),
-    var(--color-soft-rule),
-    color-mix(in srgb, var(--color-success) 40%, var(--color-soft-rule))
-  );
-}
-.gw-tl-item {
-  position: relative;
-  padding: 0 0 12px 12px;
-}
-.gw-tl-item::before {
-  content: '';
-  position: absolute;
-  left: -15px;
-  top: 14px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--color-paper);
-  border: 2px solid var(--color-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent);
-}
-.gw-tl-item[data-state='in_progress']::before {
-  border-color: var(--color-type-tool);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-type-tool) 20%, transparent);
-}
-.gw-tl-item[data-state='awaiting_review']::before {
-  border-color: var(--color-warning);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-warning) 20%, transparent);
-}
-.gw-tl-item[data-state='done']::before {
-  background: color-mix(in srgb, var(--color-success) 75%, var(--color-paper));
-  border-color: var(--color-success);
-}
-.gw-tl-item > details {
-  padding: 12px;
+.gw-card {
+  padding: 10px;
   background: var(--color-paper);
   border: var(--gw-edge);
-  border-radius: var(--radius-sm);
+  border-radius: 12px;
   box-shadow: var(--gw-shadow);
+  min-width: 0;
 }
-.gw-tl-item > details:hover,
-.gw-tl-item > details[open] {
+.gw-card[data-state='in_progress'] {
+  border-color: color-mix(in srgb, var(--color-type-tool) 55%, var(--color-rule));
+  background: color-mix(in srgb, var(--color-type-tool) 8%, var(--color-paper));
+}
+.gw-card[data-state='awaiting_review'] {
+  border-color: color-mix(in srgb, var(--color-warning) 50%, var(--color-rule));
+}
+.gw-card[data-state='blocked'] {
+  border-color: color-mix(in srgb, var(--color-danger, #c0392b) 40%, var(--color-rule));
+  background: color-mix(in srgb, var(--color-danger, #c0392b) 6%, var(--color-paper));
+}
+.gw-card:hover,
+.gw-card[open] {
   border-color: var(--color-rule);
 }
-.gw-tl-item > details > summary {
+.gw-card > summary {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 4px 8px;
-  overflow-wrap: anywhere;
+  gap: 4px;
   cursor: pointer;
+  min-width: 0;
+  list-style: none;
 }
-.gw-tl-item summary b {
+.gw-card > summary::-webkit-details-marker {
+  display: none;
+}
+.gw-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.gw-card-meta small {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
   font-weight: 600;
+  color: var(--color-muted);
+}
+.gw-card-meta em {
+  margin: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--color-paper-3);
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-ink-2, var(--color-muted));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.gw-card summary b {
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 1.35;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -624,50 +640,107 @@ body:has(.gw) {
   overflow: hidden;
   min-width: 0;
 }
-.gw-tl-item summary span {
-  grid-column: 1/-1;
-  font-size: var(--text-caption);
+.gw-card summary span {
+  font-size: 10px;
   color: var(--color-muted);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
-  line-clamp: 1;
   overflow: hidden;
-}
-/* Collapsed board cards stay short; expanded body scrolls inside the panel. */
-.gw-tl-item > details:not([open]) > summary b {
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-.gw-board .gw-tl-item > details[open] .gw-ticket {
-  max-height: min(42vh, 360px);
-  overflow: auto;
-}
-.gw-tl-state {
-  font-style: normal;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--color-muted);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.gw-tl-item[data-state='in_progress'] .gw-tl-state {
-  color: var(--color-type-tool);
+.gw-lane-done {
+  padding: 4px;
+  background: var(--color-paper);
+  border: var(--gw-edge);
+  border-radius: 12px;
+  min-width: 0;
 }
-.gw-tl-item[data-state='awaiting_review'] .gw-tl-state {
-  color: var(--color-warning);
+.gw-done-row {
+  min-width: 0;
 }
-.gw-tl-item[data-state='done'] .gw-tl-state {
+.gw-done-row > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.gw-done-row > summary::-webkit-details-marker {
+  display: none;
+}
+.gw-done-row > summary:hover {
+  background: var(--color-paper-3);
+}
+.gw-done-row > summary > span[aria-hidden] {
+  flex-shrink: 0;
+  font-weight: 700;
   color: var(--color-success);
 }
-.gw-board .gw-ticket {
+.gw-done-row > summary small {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+.gw-done-row > summary b {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--color-ink-2, var(--color-muted));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gw-done-row[open] > summary b {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.gw-done-row[open] .gw-ticket,
+.gw-card[open] .gw-ticket {
+  max-height: min(42vh, 360px);
+  overflow: auto;
+  margin: 0 8px 8px;
+  padding-top: 8px;
+  border-top: var(--gw-edge);
+}
+.gw-lane-more {
+  display: block;
+  width: 100%;
+  margin-top: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+.gw-lane-more:hover {
+  background: var(--color-paper-3);
+  color: var(--color-ink, inherit);
+}
+.gw-board .gw-ticket,
+.gw-kanban .gw-ticket {
   border: 0;
   padding: 8px 0 0;
 }
 .gw-board .gw-ticket > .gw-row,
-.gw-board .gw-ticket > small {
+.gw-board .gw-ticket > small,
+.gw-kanban .gw-ticket > .gw-row,
+.gw-kanban .gw-ticket > small {
   display: none;
 }
-.gw-board .gw-ticket p {
+.gw-board .gw-ticket p,
+.gw-kanban .gw-ticket p {
   font-size: var(--text-caption);
 }
 @media (min-width: 1001px) {
@@ -871,20 +944,9 @@ body:has(.gw) {
 .gw[data-palette='gold'] progress::-moz-progress-bar {
   background: linear-gradient(90deg, var(--gold-line), var(--gold-deep));
 }
-.gw[data-palette='gold'] .gw-timeline::before {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--gold-line) 70%, var(--color-soft-rule)),
-    var(--color-soft-rule),
-    color-mix(in srgb, var(--color-success) 35%, var(--color-soft-rule))
-  );
-}
-.gw[data-palette='gold'] .gw-tl-item::before {
-  border-color: var(--gold-line);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold-soft, #f3e8cf) 55%, transparent);
-}
-.gw[data-palette='gold'] .gw-tl-item > details:hover,
-.gw[data-palette='gold'] .gw-tl-item > details[open] {
+.gw[data-palette='gold'] .gw-card:hover,
+.gw[data-palette='gold'] .gw-card[open],
+.gw[data-palette='gold'] .gw-lane-done {
   border-color: var(--gold-line);
 }
 @media (max-width: 1000px) {
