@@ -22,7 +22,7 @@ import {
   DISCUSSION_REFUSED,
   DISCUSSION_SPEAK_ONLY,
 } from './discussion.mjs';
-import { isDiscussionAlreadyApplied, readGroupCursor, writeGroupCursor } from './group-cursors.mjs';
+import { isDiscussionAlreadyApplied, readGroupCursor, writeGroupCursor, writeGroupPending } from './group-cursors.mjs';
 import { handleGroupWaitOnLink } from './group-discuss-flow.mjs';
 import { execFile } from 'node:child_process';
 import { AGENTS } from './agents.mjs';
@@ -158,6 +158,9 @@ export class WorkerLink {
    * each on one task at a time, so one on a long job does not keep another from answering in its own conversation.
    */
   #running = new Map();
+  /** Active group_wait subscription loops keyed by `groupId|seatId` (T-43 groupSync). */
+  #groupSubs = new Map();
+  #groupSyncRev = 0;
   /**
    * What employees on this computer share and only one task can drive at a time: 'browser' (the employees' browser)
    * and 'screen' (Windows programs, the mouse and keyboard). Held by a task id from its first use until it ends.
@@ -711,6 +714,14 @@ export class WorkerLink {
     return { ...project, directory };
   }
 
+  /** True when heartbeat groupSync has an active group_wait loop for this group. */
+  #subscribedToGroup(groupId) {
+    if (typeof groupId !== 'string' || !groupId) return false;
+    const prefix = groupId + '|';
+    for (const key of this.#groupSubs.keys()) if (key.startsWith(prefix)) return true;
+    return false;
+  }
+
   #wake(event) {
     const { roomTaskId, projectId, prompt } = event.payload ?? {};
     const room = WorkerLink.#groupOf(event.payload);
@@ -722,12 +733,18 @@ export class WorkerLink {
     const chat = typeof event.payload?.chat === 'string' && /^[\w-]{1,64}$/.test(event.payload.chat) ? event.payload.chat : said?.roomId ?? room?.id;
     // Discussion short-session (§9.1): separate from the seat's task session; speak/summarize only.
     const discussion = discussionOf(event.payload);
+    const ask = event.payload?.kind === 'ask' ? { kind: 'ask', message: event.payload.message } : null;
+    const work = event.payload?.kind === 'work' ? { kind: 'work', work: event.payload.work } : null;
     const known = this.#state.jobs.find((job) => job.id === roomTaskId);
     if (!known) {
       this.#state.jobs.push({
         id: roomTaskId, projectId, prompt, status: 'queued', attempt,
         ...(room ? { room } : {}), ...(said ? { said } : {}), ...(chat ? { chat } : {}),
         ...(discussion ? { kind: 'discussion', discussion } : {}),
+        ...(ask ?? {}),
+        ...(work ?? {}),
+        ...(event.payload?.groupId ? { groupId: event.payload.groupId } : {}),
+        ...(event.payload?.seatId ? { seatId: event.payload.seatId } : {}),
       });
       return;
     }
@@ -738,8 +755,10 @@ export class WorkerLink {
     if (room) known.room = room; else delete known.room;
     if (said) known.said = said; else delete known.said;
     if (chat) known.chat = chat;
-    if (discussion) { known.kind = 'discussion'; known.discussion = discussion; }
-    else { delete known.kind; delete known.discussion; }
+    if (discussion) { known.kind = 'discussion'; known.discussion = discussion; delete known.message; delete known.work; }
+    else if (ask) { Object.assign(known, ask); delete known.discussion; }
+    else if (work) { Object.assign(known, work); delete known.discussion; delete known.message; }
+    else { delete known.kind; delete known.discussion; delete known.message; delete known.work; }
     delete known.outcome;
   }
 
@@ -749,7 +768,15 @@ export class WorkerLink {
    * Null from an older server.
    */
   static #chatKey(job) {
-    if (job.groupWaitTurn) return [job.projectId, job.discussion.groupId, job.discussion.seatId, 'discussion:' + job.discussion.id].join('|');
+    if (job.groupWaitTurn && isDiscussionJob(job)) {
+      return [job.projectId, job.discussion.groupId, job.discussion.seatId, 'discussion:' + job.discussion.id].join('|');
+    }
+    if (job.groupWaitTurn && job.kind === 'ask') {
+      return [job.projectId, job.groupId ?? job.room?.id, job.seatId, 'ask:' + (job.message?.seq ?? job.id)].join('|');
+    }
+    if (job.groupWaitTurn && job.kind === 'work') {
+      return [job.projectId, job.groupId ?? job.room?.id, job.seatId, 'work:' + (job.work?.eventId ?? job.id)].join('|');
+    }
     if (isDiscussionJob(job)) return job.projectId + '|discussion:' + job.discussion.id;
     return job.chat ? job.projectId + '|' + job.chat : null;
   }
@@ -942,7 +969,12 @@ export class WorkerLink {
     const { events } = await this.#api('/poll', { since: this.#state.cursor, waitMs, eventsOnly: true }, signal);
     for (const event of events ?? []) {
       if (!Number.isSafeInteger(event.seq) || event.seq <= this.#state.cursor) continue;
-      if (event.kind === 'wake') this.#wake(event);
+      // T-45: when groupSync owns a group, do not also consume that group's work via legacy poll.
+      // Device commands (cancel/mcp/client/browser) and non-group wakes still run. Cursor always advances.
+      if (event.kind === 'wake') {
+        const room = WorkerLink.#groupOf(event.payload);
+        if (!(room && this.#subscribedToGroup(room.id))) this.#wake(event);
+      }
       if (event.kind === 'cancel') this.#cancel(event);
       if (event.kind === 'mcp_login') this.#mcpLogin(event);
       if (event.kind === 'client_setup') this.#clientSetup(event);
@@ -996,7 +1028,7 @@ export class WorkerLink {
   }
 
   /**
-   * Last confirmed group_wait cursor for a seat in a group (T-10). Persisted in state.groupCursors.
+   * Last confirmed group_wait cursor for a seat in a group (T-10 / T-43). Persisted in state.groupCursors.
    */
   groupCursor(groupId, seatId) {
     return readGroupCursor(this.#state, groupId, seatId);
@@ -1009,6 +1041,13 @@ export class WorkerLink {
   async confirmGroupCursor(groupId, seatId, cursor) {
     const saved = writeGroupCursor(this.#state, groupId, seatId, cursor);
     if (saved) await this.#save();
+    return saved;
+  }
+
+  /** Persist pending wakes for a seat before cursor confirm (T-43 pending-first). */
+  async saveGroupPending(groupId, seatId, pending) {
+    const saved = writeGroupPending(this.#state, groupId, seatId, pending);
+    await this.#save();
     return saved;
   }
 
@@ -1044,20 +1083,28 @@ export class WorkerLink {
   async runGroupTurn(wake) {
     this.enqueueWake(wake);
     const job = this.#state.jobs.find(item => item.id === wake.roomTaskId);
-    if (!job || !isDiscussionJob(job) || job.discussion.groupId !== wake.groupId ||
-        job.discussion.seatId !== wake.seatId || job.projectId !== wake.projectId ||
+    const disc = isDiscussionJob(job);
+    const askOrWork = job && (job.kind === 'ask' || job.kind === 'work' || wake?.kind === 'ask' || wake?.kind === 'work');
+    if (!job || (!disc && !askOrWork) || job.projectId !== wake.projectId ||
         this.#running.has(job.projectId) || !['queued', 'reporting'].includes(job.status)) {
+      throw new Error('Group turn is not ready');
+    }
+    if (disc && (job.discussion.groupId !== wake.groupId || job.discussion.seatId !== wake.seatId)) {
       throw new Error('Discussion turn is not ready');
     }
     job.groupWaitTurn = true;
     delete job.groupReceipt;
     await this.runNext(undefined, job);
-    if (!job.groupReceipt) throw new Error('Discussion turn was not acknowledged');
+    if (!job.groupReceipt) {
+      // Ask/work turns acknowledge by finishing the agent run (no group_discuss receipt).
+      if (askOrWork && job.status === 'done') job.groupReceipt = true;
+      else throw new Error('Group turn was not acknowledged');
+    }
   }
 
   /**
    * Held wait via the worker group-wait bridge (real MCP/PG on the server). Pass back
-   * `groupCursor(groupId, seatId)` as after/afterEvent on reconnect.
+   * `groupCursor(groupId, seatId)` as after/afterEvent/afterWork on reconnect.
    */
   async groupWait(groupId, seatId, cursor = {}, timeoutMs = 25_000, signal) {
     const body = {
@@ -1065,6 +1112,7 @@ export class WorkerLink {
       seatId,
       after: Number.isInteger(cursor.after) ? cursor.after : 0,
       afterEvent: Number.isInteger(cursor.afterEvent) ? cursor.afterEvent : 0,
+      afterWork: Number.isInteger(cursor.afterWork) ? cursor.afterWork : 0,
       timeoutMs,
     };
     return this.#api('/room-documents/group-wait', body, signal ?? AbortSignal.timeout(Math.min(60_000, timeoutMs + 10_000)));
@@ -1167,9 +1215,9 @@ export class WorkerLink {
         await this.#update(job, 'progress', 'Link received the task.');
       } catch (error) {
         if (error.status !== 404 && error.status !== 409) throw error;
-        // Discussion wakes are not room-task dispatches (progress 404 is expected). Prefer runGroupTurn
+        // Discussion / ask / work wakes are not room-task dispatches (progress 404 is expected). Prefer runGroupTurn
         // which sets groupWaitTurn and skips #update; this guard covers enqueueWake+runNext too.
-        if (!isDiscussionJob(job)) {
+        if (!isDiscussionJob(job) && !job.groupWaitTurn) {
           // Super Agent no longer has this run for this computer: not retried, but said in the log and to the admins.
           job.status = 'done';
           delete job.prompt;
@@ -1355,6 +1403,97 @@ export class WorkerLink {
     }
   }
 
+  /**
+   * Apply a heartbeat groupSync snapshot: start/stop per-seat group_wait loops.
+   * Missing groupSync keeps the legacy poll-only path (no subscription changes).
+   * Empty assignments explicitly stops every subscription.
+   * Exposed for T-45 unit tests (same body as the private heartbeat path).
+   */
+  applyGroupSync(groupSync, signal = new AbortController().signal, schedule = () => {}) {
+    return this.#applyGroupSync(groupSync, signal, schedule);
+  }
+
+  /** Active subscription count (tests). */
+  groupSubscriptionCount() {
+    return this.#groupSubs.size;
+  }
+
+  /** Whether this group is covered by an active groupSync subscription (tests + dual-consume). */
+  isGroupSubscribed(groupId) {
+    return this.#subscribedToGroup(groupId);
+  }
+
+  /**
+   * Apply a heartbeat groupSync snapshot: start/stop per-seat group_wait loops.
+   * Missing groupSync keeps the legacy poll-only path (no subscription changes).
+   * Empty assignments explicitly stops every subscription.
+   */
+  #applyGroupSync(groupSync, signal, schedule) {
+    if (!groupSync || groupSync.protocol !== 2 || !Array.isArray(groupSync.assignments)) return;
+    const rev = Number.isFinite(groupSync.revision) ? groupSync.revision : 0;
+    if (rev && rev < this.#groupSyncRev) return; // ignore stale snapshots
+    this.#groupSyncRev = rev || this.#groupSyncRev;
+    const next = new Map();
+    for (const a of groupSync.assignments) {
+      if (!a || typeof a.groupId !== 'string' || typeof a.seatId !== 'string' || typeof a.projectId !== 'string') continue;
+      if (!this.#projects.has(a.projectId)) continue; // project unknown: never fall back to p1
+      next.set(`${a.groupId}|${a.seatId}`, a);
+    }
+    for (const [key, entry] of this.#groupSubs) {
+      if (next.has(key)) continue;
+      entry.abort.abort();
+      this.#groupSubs.delete(key);
+    }
+    for (const [key, assignment] of next) {
+      if (this.#groupSubs.has(key)) continue;
+      const abort = new AbortController();
+      const linked = AbortSignal.any([signal, abort.signal]);
+      const run = this.#runGroupSubscription(assignment, linked, schedule).finally(() => {
+        if (this.#groupSubs.get(key)?.abort === abort) this.#groupSubs.delete(key);
+      });
+      this.#groupSubs.set(key, { abort, assignment, run });
+    }
+  }
+
+  /** One seat's group_wait loop: hold, handle wakes (pending-first), confirm cursor. */
+  async #runGroupSubscription(assignment, signal, schedule) {
+    const { groupId, seatId, projectId, startCursor } = assignment;
+    const key = `${groupId}|${seatId}`;
+    // New binding: seed from server startCursor only when we have no local confirmed cursor.
+    const existing = this.groupCursor(groupId, seatId);
+    if (existing.after === 0 && existing.afterEvent === 0 && existing.afterWork === 0
+        && startCursor && Number.isInteger(startCursor.after)) {
+      await this.confirmGroupCursor(groupId, seatId, {
+        after: startCursor.after ?? 0,
+        afterEvent: startCursor.afterEvent ?? 0,
+        afterWork: startCursor.afterWork ?? 0,
+      });
+    }
+    while (!signal.aborted) {
+      try {
+        const cursor = this.groupCursor(groupId, seatId);
+        const wait = await this.groupWait(groupId, seatId, cursor, 25_000, signal);
+        if (signal.aborted) break;
+        if (wait?.woken) {
+          await this.handleGroupWait(groupId, seatId, wait, { projectId });
+          schedule?.();
+        }
+      } catch (error) {
+        if (signal.aborted || error?.name === 'AbortError') break;
+        // T-45: device revoked mid-wait → stop this seat's subscription (do not retry).
+        if (error?.status === 401) {
+          const entry = this.#groupSubs.get(key);
+          if (entry) {
+            entry.abort.abort();
+            this.#groupSubs.delete(key);
+          }
+          break;
+        }
+        await this.#sleep(2_000, undefined, { signal }).catch(() => {});
+      }
+    }
+  }
+
   async start(externalSignal) {
     const shutdown = new AbortController();
     const signal = AbortSignal.any([externalSignal, shutdown.signal]);
@@ -1408,9 +1547,15 @@ export class WorkerLink {
         schedule();
         try {
           if (Date.now() >= publishAfter) {
-            await this.#api('/heartbeat', { capabilities: this.#capabilities() }, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+            const hb = await this.#api(
+              '/heartbeat',
+              { capabilities: this.#capabilities(), groupProtocol: 2 },
+              AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+            );
+            this.#applyGroupSync(hb?.groupSync, signal, schedule);
             publishAfter = Date.now() + 30_000;
           }
+          // Without groupSync, keep the legacy device poll. With subscriptions, still poll for device commands.
           await this.poll(AbortSignal.any([signal, AbortSignal.timeout(POLL_TIMEOUT_MS)]));
           markStatus('connected');
           // Events kept while Super Agent could not be reached go out once it can.
@@ -1439,6 +1584,8 @@ export class WorkerLink {
       }
     } finally {
       shutdown.abort();
+      for (const entry of this.#groupSubs.values()) entry.abort.abort();
+      this.#groupSubs.clear();
       for (const entry of this.#running.values()) entry.process.cancel();
       this.#closeIdleLives(true);
       await work;

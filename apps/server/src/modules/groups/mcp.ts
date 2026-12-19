@@ -21,7 +21,7 @@ import { groupAccess, speakingSeat, type GroupAccess } from './access.js';
 import { groupDocStore } from './docs.js';
 import { DocError, docTool } from './doc-tool.js';
 import { groupEventHub } from './listen.js';
-import type { DiscussionState, GroupDiscussion, GroupStore, GroupTask, Message, NewTask, Seat, TaskEvidence } from './store.js';
+import type { DiscussionState, GroupDiscussion, GroupStore, GroupTask, Message, MessageAttachment, NewTask, Seat, TaskEvidence } from './store.js';
 
 /** Server clock. Discussions advance on this time only; callers never supply a timestamp. Tests swap it. */
 let clock: () => number = () => Date.now();
@@ -29,7 +29,28 @@ export function setGroupClock(fn?: () => number): void { clock = fn ?? (() => Da
 
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const MAX_BODY = 32_000;
+const MAX_ATTACHMENTS = 5;
+const MAX_DATA_URL = 180_000;
 const TAG_RE = /^\s*\[(DECISION|TODO|STATUS|RESULT|PLAN|BLOCKER)\]/gm;
+
+/** Inline attachments for group_send: max 5 files, each dataUrl capped. */
+function parseAttachments(raw: unknown): MessageAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MessageAttachment[] = [];
+  for (const item of raw.slice(0, MAX_ATTACHMENTS)) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const id = typeof row.id === 'string' ? row.id.slice(0, 128) : '';
+    const name = typeof row.name === 'string' ? row.name.slice(0, 200) : '';
+    const size = typeof row.size === 'number' && Number.isFinite(row.size) ? Math.max(0, Math.floor(row.size)) : NaN;
+    const mimeType = typeof row.mimeType === 'string' ? row.mimeType.slice(0, 120) : '';
+    if (!id || !name || !mimeType || !Number.isFinite(size)) continue;
+    const dataUrl = typeof row.dataUrl === 'string' ? row.dataUrl : undefined;
+    if (dataUrl !== undefined && dataUrl.length > MAX_DATA_URL) continue;
+    out.push(dataUrl !== undefined ? { id, name, size, mimeType, dataUrl } : { id, name, size, mimeType });
+  }
+  return out;
+}
 
 const seatArg = { type: 'string', description: 'Your seat id in the group (an agent seat you own). Omit to act as your own person seat.' };
 export const groupTools = [
@@ -52,16 +73,16 @@ export const groupTools = [
   },
   {
     name: 'group_inbox',
-    description: 'Messages after `after` that wake your seat, your task inbox and the next action the room expects from you.',
-    inputSchema: { type: 'object', required: ['groupId'], additionalProperties: false, properties: { groupId: { type: 'string' }, seatId: seatArg, after: { type: 'integer', minimum: 0 } } },
+    description: 'Messages after `after` that wake your seat, work events after `afterWork`, your task inbox and the next action the room expects from you.',
+    inputSchema: { type: 'object', required: ['groupId'], additionalProperties: false, properties: { groupId: { type: 'string' }, seatId: seatArg, after: { type: 'integer', minimum: 0 }, afterWork: { type: 'integer', minimum: 0 } } },
     annotations: { readOnlyHint: true },
   },
   {
     name: 'group_wait',
-    description: 'Hold until something wakes your seat in this group: a message addressed to you (@, reply, assignment) after `after`, or a discussion turn/summary/decision for you opened after `afterEvent`. Returns at once if one is already there. Pass back the returned cursor as after/afterEvent; on reconnect pass the last cursor you confirmed and everything since is returned. timeoutMs: 1000–55000 (default 25000).',
+    description: 'Hold until something wakes your seat in this group: a message addressed to you (@, reply, assignment) after `after`, a discussion turn/summary/decision for you opened after `afterEvent`, or a task/plan work event for you after `afterWork`. Returns at once if one is already there. Pass back the returned cursor as after/afterEvent/afterWork; on reconnect pass the last cursor you confirmed and everything since is returned. timeoutMs: 1000–55000 (default 25000).',
     inputSchema: {
       type: 'object', required: ['groupId'], additionalProperties: false,
-      properties: { groupId: { type: 'string' }, seatId: seatArg, after: { type: 'integer', minimum: 0 }, afterEvent: { type: 'integer', minimum: 0 }, timeoutMs: { type: 'integer', minimum: 1000, maximum: 55000 } },
+      properties: { groupId: { type: 'string' }, seatId: seatArg, after: { type: 'integer', minimum: 0 }, afterEvent: { type: 'integer', minimum: 0 }, afterWork: { type: 'integer', minimum: 0 }, timeoutMs: { type: 'integer', minimum: 1000, maximum: 55000 } },
     },
     annotations: { readOnlyHint: true },
   },
@@ -360,6 +381,47 @@ async function discussionWakes(store: GroupStore, tenantId: string, access: Grou
   return { discussions: out, cursor };
 }
 
+/**
+ * Task/plan events after `afterWork` that target `me`. Cursor advances over every scanned event id
+ * (same pattern as discussion afterEvent), even when the event wakes someone else.
+ */
+async function workWakes(store: GroupStore, tenantId: string, access: GroupAccess, me: Seat, afterWork: number) {
+  const events = await store.listTaskEvents(tenantId, access.group.id);
+  const tasks = await store.listTasks(tenantId, access.group.id);
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  type WorkItem = {
+    eventId: number; targetSeatId: string; kind: 'task' | 'plan_start';
+    taskId?: string; state?: string; cause?: string; sourceMessageSeq?: number | null;
+  };
+  const work: WorkItem[] = [];
+  let cursor = afterWork;
+  for (const e of events) {
+    cursor = Math.max(cursor, e.eventId);
+    if (e.eventId <= afterWork) continue;
+    if (e.kind === 'plan_start') {
+      // Owners of plan-gated todos still waiting for plan-start.
+      for (const t of tasks) {
+        if (!t.requiresPlanStart || t.state !== 'todo' || !t.ownerSeatId || t.ownerSeatId !== me.id) continue;
+        work.push({ eventId: e.eventId, targetSeatId: me.id, kind: 'plan_start' });
+      }
+      continue;
+    }
+    const task = e.taskId && e.taskId !== '-' ? byId.get(e.taskId) : undefined;
+    let target: string | null = null;
+    let cause: string | null = null;
+    if (e.kind === 'create') { target = task?.ownerSeatId ?? null; cause = 'assign'; }
+    else if (e.kind === 'submit') { target = task?.verifierSeatId ?? null; cause = 'submit'; }
+    else if (e.kind === 'verify' && e.toState === 'rejected') { target = task?.ownerSeatId ?? null; cause = 'reject'; }
+    else continue;
+    if (!target || target !== me.id || !task || !cause) continue;
+    work.push({
+      eventId: e.eventId, targetSeatId: target, kind: 'task', taskId: task.id, state: task.state, cause,
+      sourceMessageSeq: task.sourceMessageSeq,
+    });
+  }
+  return { work, cursor };
+}
+
 async function resolveSeat(store: GroupStore, user: UserContext, groupId: string, args: Args) {
   const access = await groupAccess(store, user, groupId);
   if (!access?.read) throw new ToolError('forbidden', 'No access to this group');
@@ -375,8 +437,9 @@ async function waitTool(store: GroupStore, user: UserContext, groupId: string, a
   const first = await resolveSeat(store, user, groupId, args);
   const after = Number.isInteger(args.after) ? Math.max(0, args.after as number) : 0;
   const afterEvent = Number.isInteger(args.afterEvent) ? Math.max(0, args.afterEvent as number) : 0;
+  const afterWork = Number.isInteger(args.afterWork) ? Math.max(0, args.afterWork as number) : 0;
   const timeoutMs = Number.isInteger(args.timeoutMs) ? Math.min(55_000, Math.max(1_000, args.timeoutMs as number)) : 25_000;
-  let cursor = { after, afterEvent };
+  let cursor = { after, afterEvent, afterWork };
   const started = Date.now();
   let checks = 0;
   const check = async () => {
@@ -385,13 +448,17 @@ async function waitTool(store: GroupStore, user: UserContext, groupId: string, a
     // Each check reads from the caller's cursor, so what was scanned but did not wake this seat is still skipped.
     const m = await addressedTo(store, tenantId, access, me, after);
     const d = await discussionWakes(store, tenantId, access, me, afterEvent);
-    cursor = { after: m.cursor, afterEvent: d.cursor };
-    return m.addressed.length || d.discussions.length ? { addressed: m.addressed, discussions: d.discussions } : null;
+    const w = await workWakes(store, tenantId, access, me, afterWork);
+    cursor = { after: m.cursor, afterEvent: d.cursor, afterWork: w.cursor };
+    return m.addressed.length || d.discussions.length || w.work.length
+      ? { addressed: m.addressed, discussions: d.discussions, work: w.work }
+      : null;
   };
   const r = await groupEventHub().wait(tenantId, groupId, check, { timeoutMs, signal, afterFirstCheck: waitHook });
   return {
     seat: { id: first.me.id, displayName: first.me.displayName }, woken: r.value !== null, timedOut: r.timedOut,
-    addressed: r.value?.addressed ?? [], discussions: r.value?.discussions ?? [], cursor, waitedMs: Date.now() - started, checks,
+    addressed: r.value?.addressed ?? [], discussions: r.value?.discussions ?? [], work: r.value?.work ?? [],
+    cursor, waitedMs: Date.now() - started, checks,
   };
 }
 
@@ -410,11 +477,16 @@ export async function callGroupTool(store: GroupStore, user: UserContext, name: 
   if (name === 'group_send') {
     if (access.group.archivedAt) throw new ToolError('archived', 'The group is archived');
     const body = typeof args.text === 'string' ? args.text : '';
-    if (!body.trim() || body.length > MAX_BODY) throw new ToolError('invalid', 'text must be 1–32000 characters');
+    const attachments = parseAttachments(args.attachments);
+    if (body.length > MAX_BODY) throw new ToolError('invalid', 'text must be at most 32000 characters');
+    if (!body.trim() && !attachments.length) throw new ToolError('invalid', 'text or attachments required');
     const clientMessageId = str(args.clientMessageId, 128);
     if (!clientMessageId) throw new ToolError('invalid', 'clientMessageId is required');
     const kindArg = args.kind ?? 'chat';
     if (!['chat', 'ask', 'assign', 'status', 'plan'].includes(kindArg as string)) throw new ToolError('invalid', 'unknown kind');
+    const taskArg = record(args.task);
+    // §9.4: only kind=assign may carry task; other kinds with task are refused (do not silently create a card).
+    if (taskArg && kindArg !== 'assign') throw new ToolError('invalid', 'task is only allowed with kind=assign');
     const mentions = resolveMentions(body, seats.filter((s) => s.id !== me.id));
     let replyToSeq: number | null = null;
     if (args.replyToSeq !== undefined) {
@@ -424,8 +496,7 @@ export async function callGroupTool(store: GroupStore, user: UserContext, name: 
       replyToSeq = target.seq;
       if (target.authorSeatId && target.authorSeatId !== me.id && seats.some((s) => s.id === target.authorSeatId)) mentions.push(target.authorSeatId);
     }
-    const taskArg = record(args.task);
-    const action = classifyGroupAction({ kind: kindArg === 'chat' ? undefined : (kindArg as 'ask'), createTask: Boolean(taskArg), mentions });
+    const action = classifyGroupAction({ kind: kindArg === 'chat' ? undefined : (kindArg as 'ask' | 'assign'), createTask: Boolean(taskArg), mentions });
     let draft: NewTask | null = null;
     if (action.createsTask) {
       if (!taskArg) throw new ToolError('invalid', 'assign needs task {title, owner, verifier}');
@@ -444,12 +515,15 @@ export async function callGroupTool(store: GroupStore, user: UserContext, name: 
     const kind = kindArg === 'status' ? 'status' : kindArg === 'plan' ? 'plan' : 'message';
     const saved = await store.appendWithTask(tenantId, groupId, {
       authorSeatId: me.id, kind, action: action.action === 'plain' ? 'plain' : action.action, body, mentions: [...new Set(mentions)],
-      tags: [...new Set([...body.matchAll(TAG_RE)].map((m) => m[1]!))], replyToSeq, clientMessageId,
+      tags: [...new Set([...body.matchAll(TAG_RE)].map((m) => m[1]!))], replyToSeq, clientMessageId, attachments,
     }, draft);
     if (!saved) throw new ToolError('archived', 'The group is archived');
+    if (!saved.duplicate) groupEventHub().wakeGroup(tenantId, groupId);
     return {
       duplicate: saved.duplicate, action: saved.message.action, message: saved.message,
-      task: saved.task ? publicTask(saved.task, seats) : null, wakes: messageWakes(saved.message, saved.task, access),
+      task: saved.task ? publicTask(saved.task, seats) : null,
+      // Retries with the same clientMessageId must not look like fresh wakes.
+      wakes: saved.duplicate ? [] : messageWakes(saved.message, saved.task, access),
     };
   }
 
@@ -469,11 +543,13 @@ export async function callGroupTool(store: GroupStore, user: UserContext, name: 
 
   if (name === 'group_inbox') {
     const after = Number.isInteger(args.after) ? (args.after as number) : 0;
+    const afterWork = Number.isInteger(args.afterWork) ? Math.max(0, args.afterWork as number) : 0;
     const { addressed, cursor } = await addressedTo(store, tenantId, access, me, after);
+    const w = await workWakes(store, tenantId, access, me, afterWork);
     const inbox = taskInboxFor(board, me.displayName);
     return {
       seat: { id: me.id, displayName: me.displayName }, mode: access.group.mode, planStarted,
-      cursor, addressed, taskInbox: inbox,
+      cursor, afterWork: w.cursor, addressed, work: w.work, taskInbox: inbox,
       nextAction: nextActionFor({ inbox, mode: access.group.mode, planStarted }),
       discussions: await discussionInbox(store, tenantId, access, me),
     };
@@ -487,6 +563,7 @@ export async function callGroupTool(store: GroupStore, user: UserContext, name: 
     const allowed = me.id === access.group.leadSeatId || (me.kind === 'human' && me.role === 'manager');
     if (!allowed) throw new ToolError('forbidden', 'Only the Lead or a manager may issue plan-start');
     const g = await store.startPlan(tenantId, groupId, me.id);
+    groupEventHub().wakeGroup(tenantId, groupId);
     return { mode: g!.mode, planStarted: Boolean(g!.planStartedAt), planStartedAt: g!.planStartedAt };
   }
   const id = str(args.id, 50);
@@ -515,6 +592,7 @@ export async function callGroupTool(store: GroupStore, user: UserContext, name: 
     const evidence: TaskEvidence = { ...ev.value, submittedBySeatId: me.id, at: new Date().toISOString() };
     const next = await store.transitionTask(tenantId, groupId, task.id, { from: task.state, to: 'awaiting_review', kind: 'submit', actorSeatId: me.id, evidence });
     if (!next) refuse('conflict', 'The task changed; read it again');
+    groupEventHub().wakeGroup(tenantId, groupId);
     return { task: publicTask(next!, seats), wakes: woken(whoWakes({ type: 'task', seatIds: next!.verifierSeatId ? [next!.verifierSeatId] : [] }, protoGroup(access))) };
   }
   if (act === 'verify') {
@@ -529,6 +607,7 @@ export async function callGroupTool(store: GroupStore, user: UserContext, name: 
       verdict: { verdict: verdict as 'done' | 'rejected', note, bySeatId: me.id, at: new Date().toISOString() },
     });
     if (!next) refuse('conflict', 'The task changed; read it again');
+    groupEventHub().wakeGroup(tenantId, groupId);
     return { task: publicTask(next!, seats) };
   }
   throw new ToolError('invalid', 'unknown action');

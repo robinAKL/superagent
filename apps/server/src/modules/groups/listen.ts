@@ -118,6 +118,11 @@ export class GroupEventHub {
 
   wakeAll(): void { for (const set of [...this.waiters.values()]) for (const fire of [...set]) fire('rescan'); }
 
+  /** Kick waiters for one group (memory-store task events, or after a local write). */
+  wakeGroup(tenantId: string, groupId: string): void {
+    for (const fire of [...(this.waiters.get(keyOf(tenantId, groupId)) ?? [])]) fire('notify');
+  }
+
   /** Releases the LISTEN connection and stops reconnecting (shutdown, tests). */
   async stop(): Promise<void> {
     this.stopped = true;

@@ -11,9 +11,10 @@ import {
 test('groupCursorKey and read/write round-trip', () => {
   assert.equal(groupCursorKey('g1', 's1'), 'g1|s1');
   const state = {};
-  assert.deepEqual(readGroupCursor(state, 'g1', 's1'), { after: 0, afterEvent: 0 });
-  assert.deepEqual(writeGroupCursor(state, 'g1', 's1', { after: 3, afterEvent: 9 }), { after: 3, afterEvent: 9 });
-  assert.deepEqual(readGroupCursor(state, 'g1', 's1'), { after: 3, afterEvent: 9 });
+  assert.deepEqual(readGroupCursor(state, 'g1', 's1'), { after: 0, afterEvent: 0, afterWork: 0 });
+  assert.deepEqual(writeGroupCursor(state, 'g1', 's1', { after: 3, afterEvent: 9 }), { after: 3, afterEvent: 9, afterWork: 0 });
+  assert.deepEqual(readGroupCursor(state, 'g1', 's1'), { after: 3, afterEvent: 9, afterWork: 0 });
+  assert.deepEqual(writeGroupCursor(state, 'g1', 's1', { after: 3, afterEvent: 9, afterWork: 4 }), { after: 3, afterEvent: 9, afterWork: 4 });
   assert.equal(writeGroupCursor(state, 'g1', 's1', { after: 1.5, afterEvent: 2 }), null);
 });
 

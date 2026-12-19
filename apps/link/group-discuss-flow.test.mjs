@@ -88,7 +88,7 @@ test('T-10 flow: wait → speak → confirm cursor; task session key unused', as
     link: f.link, groupId: 'g1', seatId: 'seat-coder', projectId: 'p1', wait,
   });
   assert.equal(out.confirmed, true);
-  assert.deepEqual(out.cursor, { after: 4, afterEvent: 3 });
+  assert.deepEqual(out.cursor, { after: 4, afterEvent: 3, afterWork: 0 });
   assert.equal(out.ran.length, 1);
   const discuss = f.requests.filter(({ path }) => path.endsWith('/group-discuss'));
   assert.equal(discuss.length, 1);
@@ -96,7 +96,7 @@ test('T-10 flow: wait → speak → confirm cursor; task session key unused', as
   assert.equal(discuss[0].body.id, 'D-10');
   assert.match(discuss[0].body.text, /LISTEN/);
   const st = await f.state();
-  assert.deepEqual(st.groupCursors['g1|seat-coder'], { after: 4, afterEvent: 3 });
+  assert.deepEqual(st.groupCursors['g1|seat-coder'], { after: 4, afterEvent: 3, afterWork: 0 });
   assert.ok(st.chats['p1|g1|seat-coder|discussion:D-10']?.session);
 });
 
@@ -113,7 +113,7 @@ test('T-10 disconnect: speak landed, cursor not saved → reconnect addressed-on
     hooks: { skipCursorConfirm: true },
   });
   assert.equal(crashed.confirmed, false);
-  assert.deepEqual(f.link.groupCursor('g1', 'sA'), { after: 0, afterEvent: 0 });
+  assert.deepEqual(f.link.groupCursor('g1', 'sA'), { after: 0, afterEvent: 0, afterWork: 0 });
   assert.equal(f.speakCounts.get('D-22:sA:speak'), 1);
 
   // Reconnect: server often returns addressed-only (empty discussions); confirm cursor, no speak replay.
@@ -127,7 +127,7 @@ test('T-10 disconnect: speak landed, cursor not saved → reconnect addressed-on
   });
   assert.equal(out.confirmed, true);
   assert.equal(out.ran.length, 0);
-  assert.deepEqual(out.cursor, { after: 1, afterEvent: 8 });
+  assert.deepEqual(out.cursor, { after: 1, afterEvent: 8, afterWork: 0 });
   assert.equal(f.speakCounts.get('D-22:sA:speak'), 1);
   const plan = reconnectSpeakPlan({
     lastConfirmed: { after: 0, afterEvent: 0 },
@@ -159,7 +159,7 @@ test('T-10: after confirm, next wait with advanced cursor can still wake summari
       cursor: { after: 5, afterEvent: 10 },
     },
   });
-  assert.deepEqual(f.link.groupCursor('g1', 'sB'), { after: 5, afterEvent: 10 });
+  assert.deepEqual(f.link.groupCursor('g1', 'sB'), { after: 5, afterEvent: 10, afterWork: 0 });
 
   const sum = await handleGroupWaitOnLink({
     link: f.link, groupId: 'g1', seatId: 'sB', projectId: 'p1',
@@ -170,7 +170,7 @@ test('T-10: after confirm, next wait with advanced cursor can still wake summari
     },
   });
   assert.equal(sum.confirmed, true);
-  assert.deepEqual(sum.cursor, { after: 5, afterEvent: 14 });
+  assert.deepEqual(sum.cursor, { after: 5, afterEvent: 14, afterWork: 0 });
   const actions = f.requests.filter(({ path }) => path.endsWith('/group-discuss')).map(({ body }) => body.action);
   assert.deepEqual(actions, ['speak', 'summarize']);
   assert.match(
@@ -194,14 +194,35 @@ test('WorkerLink.enqueueWake + confirmGroupCursor round-trip via state file', as
   await f.link.runNext();
   await f.link.confirmGroupCursor('g9', 's1', { after: 9, afterEvent: 2 });
   const st = await f.state();
-  assert.deepEqual(readGroupCursor(st, 'g9', 's1'), { after: 9, afterEvent: 2 });
+  assert.deepEqual(readGroupCursor(st, 'g9', 's1'), { after: 9, afterEvent: 2, afterWork: 0 });
 });
 
 test('group_wait never reports a synthetic task or confirms a missing receipt', async (t) => {
   const f = await linkFixture(t, { onGroupDiscuss: () => ({ error: 'discussion_not_summarizer', status: 409 }) });
   const wait = { woken: true, discussions: [{ id: 'D-07', need: 'summarize', round: 0, eventId: 7 }], cursor: { after: 2, afterEvent: 7 } };
   await assert.rejects(f.link.handleGroupWait('g7', 's1', wait));
-  assert.deepEqual(f.link.groupCursor('g7', 's1'), { after: 0, afterEvent: 0 });
+  assert.deepEqual(f.link.groupCursor('g7', 's1'), { after: 0, afterEvent: 0, afterWork: 0 });
   assert.ok(f.requests.some(r => r.path.endsWith('/group-discuss')));
   assert.ok(!f.requests.some(r => r.path.includes('/room-tasks/')));
+});
+
+test('T-43: @ask-only batch runs seq before cursor confirm', async () => {
+  const actions = [];
+  let c = { after: 6, afterEvent: 8, afterWork: 0 };
+  const link = {
+    runGroupTurn: async (wake) => { actions.push(wake.message?.seq ?? wake.discussionId); },
+    groupCursor: () => c,
+    confirmGroupCursor: async (_g, _s, v) => { c = v; return v; },
+    saveGroupPending: async () => {},
+  };
+  const wait = {
+    woken: true,
+    addressed: [{ seq: 7, id: 'm7', action: 'ask', body: 'question', authorSeatId: 'x' }],
+    discussions: [],
+    cursor: { after: 7, afterEvent: 8 },
+  };
+  const r = await handleGroupWaitOnLink({ link, groupId: 'g', seatId: 's', projectId: 'p1', wait });
+  assert.deepEqual(actions, [7]);
+  assert.equal(r.confirmed, true);
+  assert.equal(r.cursor.after, 7);
 });

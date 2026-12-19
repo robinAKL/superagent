@@ -1001,7 +1001,7 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
   });
 
   app.post('/heartbeat', async (req, reply) => {
-    const body = (req.body ?? {}) as { busy?: unknown; waitingAuthReason?: unknown; capabilities?: unknown };
+    const body = (req.body ?? {}) as { busy?: unknown; waitingAuthReason?: unknown; capabilities?: unknown; groupProtocol?: unknown };
     const now = workersState.now();
     const input = {
       ...(typeof body.busy === 'boolean' ? { busy: body.busy } : {}),
@@ -1050,7 +1050,46 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
         void dispatchWaitingRoomTasks(fresh.tenantId, employeeId).catch((error: unknown) => req.log.warn({ err: error }, 'room re-dispatch failed'));
       }
     }
-    return { status: fresh ? workerStatus(fresh, now) : 'revoked', at: now, capabilities: fresh?.capabilities ?? worker.capabilities };
+    const base = { status: fresh ? workerStatus(fresh, now) : 'revoked', at: now, capabilities: fresh?.capabilities ?? worker.capabilities };
+    // T-43 / §9.4: Link negotiates groupProtocol=2 → full groupSync snapshot for seat subscriptions.
+    if (body.groupProtocol === 2 && fresh && fresh.revokedAt === null && fresh.kind === 'link') {
+      try {
+        const { groupStore } = await import('../groups/index.js');
+        const store = groupStore();
+        const groups = await store.listGroups(fresh.tenantId, fresh.createdBy, false);
+        const assignments: Array<Record<string, unknown>> = [];
+        for (const g of groups) {
+          const seats = await store.listSeats(fresh.tenantId, g.id);
+          for (const s of seats) {
+            if (s.kind !== 'agent' || s.deviceId !== fresh.id) continue;
+            const binding = (fresh.capabilities.roomAssignments ?? []).find((b) => b.employeeId === s.employeeId);
+            const projectId = binding?.projectId
+              ?? fresh.capabilities.projects?.find((p) => p.agent === s.adapter)?.id
+              ?? null;
+            if (!projectId) continue; // project unknown: do not fall back to test default p1
+            assignments.push({
+              groupId: g.id,
+              seatId: s.id,
+              employeeId: s.employeeId,
+              projectId,
+              adapter: s.adapter ?? 'employee',
+              mode: g.mode,
+              leadSeatId: g.leadSeatId,
+              permissionMode: s.permissionMode ?? 'standard',
+              wakeRules: s.wakeRules ?? {},
+              startCursor: { after: 0, afterEvent: 0, afterWork: 0 },
+            });
+          }
+        }
+        return {
+          ...base,
+          groupSync: { protocol: 2 as const, revision: now, features: ['workCursor', 'docs'], assignments },
+        };
+      } catch (error) {
+        req.log.warn({ err: error }, 'groupSync build failed');
+      }
+    }
+    return base;
   });
 
   /**
@@ -1292,22 +1331,30 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
   app.post('/room-documents/:action', { bodyLimit: Math.ceil(MAX_DOCUMENT_BYTES / 3) * 4 + 64 * 1024 }, async (req, reply) => {
     const { action } = req.params as { action: string };
     const body = (req.body ?? {}) as { roomTaskId?: unknown; documentId?: unknown; offset?: unknown; name?: unknown; mimeType?: unknown; base64?: unknown; query?: unknown; version?: unknown; secretId?: unknown; label?: unknown; kind?: unknown; note?: unknown; waitMs?: unknown; title?: unknown; doneWhen?: unknown; groupId?: unknown; seatId?: unknown; action?: unknown; id?: unknown; text?: unknown; tool?: unknown };
-    // T-10: Link ↔ group MCP (no room-task document binding): group_discuss + group_wait.
-    if (action === 'group-discuss' || action === 'group-wait') {
+    // T-10 / T-44 §9.4: Link ↔ group MCP (no room-task document binding).
+    const GROUP_BRIDGE = ['group-discuss', 'group-wait', 'group-inbox', 'group-send', 'group-task', 'group-doc'] as const;
+    if ((GROUP_BRIDGE as readonly string[]).includes(action)) {
       const worker = req.worker!;
       if (!(await stillValid(worker, workersState.now()))) return reply.code(401).send({ error: 'bad_worker_token' });
       const groupId = typeof body.groupId === 'string' ? body.groupId.trim().slice(0, 64) : '';
       const seatId = typeof body.seatId === 'string' ? body.seatId.trim().slice(0, 200) : '';
       if (!groupId) return reply.code(400).send({ error: 'invalid_group' });
-      // seatId required; only the agent seat bound to this worker (deviceId === worker.id).
+      // seatId required; only the agent seat bound to this worker (deviceId + ownerUserId).
       if (!seatId) return reply.code(403).send({ error: 'forbidden', message: 'seatId required for group tools' });
+      const toolStatus = (code: string) => (
+        code === 'forbidden' ? 403
+          : code === 'not_found' ? 404
+            : code === 'conflict' || code === 'frozen' ? 409
+              : 400
+      );
       try {
         const { callGroupTool } = await import('../groups/mcp.js');
         const { groupStore } = await import('../groups/index.js');
         const store = groupStore();
         const seats = await store.listSeats(worker.tenantId, groupId);
         const seat = seats.find((s) => s.id === seatId);
-        if (!seat || seat.kind !== 'agent' || seat.deviceId !== worker.id) {
+        if (!seat) return reply.code(404).send({ error: 'not_found', message: 'seat not found in this group' });
+        if (seat.kind !== 'agent' || seat.deviceId !== worker.id || seat.ownerUserId !== worker.createdBy) {
           return reply.code(403).send({ error: 'forbidden', message: 'seat not bound to this worker' });
         }
         const user: import('@superagent/shared').UserContext = {
@@ -1316,30 +1363,89 @@ export const workerLinkModule: FastifyPluginAsync = async (app) => {
           roles: ['employee' as import('@superagent/shared').Role],
           projectScopes: [],
         };
+        const raw = body as Record<string, unknown>;
+        const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+        const strField = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : undefined);
+
         if (action === 'group-wait') {
-          const after = typeof (body as { after?: unknown }).after === 'number' ? (body as { after: number }).after : 0;
-          const afterEvent = typeof (body as { afterEvent?: unknown }).afterEvent === 'number' ? (body as { afterEvent: number }).afterEvent : 0;
-          const timeoutMs = typeof (body as { timeoutMs?: unknown }).timeoutMs === 'number' ? (body as { timeoutMs: number }).timeoutMs : 25_000;
-          return await callGroupTool(
-            store,
-            user,
-            'group_wait',
-            { groupId, seatId, after, afterEvent, timeoutMs },
-          );
+          return await callGroupTool(store, user, 'group_wait', {
+            groupId, seatId,
+            after: num(raw.after) ?? 0,
+            afterEvent: num(raw.afterEvent) ?? 0,
+            afterWork: num(raw.afterWork) ?? 0,
+            timeoutMs: num(raw.timeoutMs) ?? 25_000,
+          });
         }
-        const discussAction = typeof body.action === 'string' ? body.action.trim().slice(0, 20) : '';
-        const id = typeof body.id === 'string' ? body.id.trim().slice(0, 64) : '';
-        const text = typeof body.text === 'string' ? body.text.slice(0, 6000) : '';
-        if (!discussAction || !id) return reply.code(400).send({ error: 'invalid_discussion' });
-        return await callGroupTool(
-          store,
-          user,
-          'group_discuss',
-          { groupId, action: discussAction, id, text, seatId },
-        );
+        if (action === 'group-inbox') {
+          return await callGroupTool(store, user, 'group_inbox', {
+            groupId, seatId, after: num(raw.after) ?? 0, afterWork: num(raw.afterWork) ?? 0,
+          });
+        }
+        if (action === 'group-send') {
+          // §9.4: only kind=assign may carry task; other kinds with task → 400.
+          if (raw.task !== undefined && raw.task !== null && raw.kind !== 'assign') {
+            return reply.code(400).send({ error: 'invalid', message: 'task is only allowed with kind=assign' });
+          }
+          const result = await callGroupTool(store, user, 'group_send', {
+            groupId, seatId,
+            text: typeof raw.text === 'string' ? raw.text : '',
+            clientMessageId: strField(raw.clientMessageId, 128),
+            kind: strField(raw.kind, 20),
+            replyToSeq: num(raw.replyToSeq),
+            task: raw.task && typeof raw.task === 'object' ? raw.task : undefined,
+            attachments: raw.attachments,
+          }) as { duplicate?: boolean; wakes?: unknown[] };
+          // Duplicate retries must not look like fresh wakes to the Link receiver.
+          if (result?.duplicate && Array.isArray(result.wakes)) result.wakes = [];
+          return result;
+        }
+        if (action === 'group-task') {
+          const taskAction = typeof raw.action === 'string' ? raw.action.trim().slice(0, 20) : '';
+          if (!['list', 'plan_start', 'claim', 'submit', 'verify'].includes(taskAction)) {
+            return reply.code(400).send({ error: 'invalid', message: 'group-task action must be list|plan_start|claim|submit|verify' });
+          }
+          return await callGroupTool(store, user, 'group_task', {
+            groupId, seatId, action: taskAction, id: strField(raw.id, 50),
+            fileListing: raw.fileListing, fileExcerpt: raw.fileExcerpt, runOutput: raw.runOutput,
+            exitCode: raw.exitCode, checks: raw.checks, verdict: raw.verdict, note: raw.note,
+          });
+        }
+        if (action === 'group-doc') {
+          const docAction = typeof raw.action === 'string' ? raw.action.trim().slice(0, 20) : '';
+          // Device bridge: read/write subset only — no freeze/unfreeze/archive.
+          if (!['list', 'outline', 'read', 'write', 'patch', 'history', 'diff'].includes(docAction)) {
+            return reply.code(403).send({ error: 'forbidden', message: 'device bridge does not allow this document action' });
+          }
+          return await callGroupTool(store, user, 'group_doc', {
+            groupId, seatId, action: docAction,
+            slug: raw.slug, title: raw.title, content: raw.content, summary: raw.summary,
+            find: raw.find, replace: raw.replace,
+            startLine: raw.startLine, endLine: raw.endLine, expectedRev: raw.expectedRev,
+            idempotencyKey: raw.idempotencyKey, fromRev: raw.fromRev, toRev: raw.toRev,
+            limit: raw.limit, includeArchived: raw.includeArchived,
+          });
+        }
+        // group-discuss: list/start/get/speak/summarize (no decide — human host only).
+        const discussAction = typeof raw.action === 'string' ? raw.action.trim().slice(0, 20) : '';
+        if (!discussAction) return reply.code(400).send({ error: 'invalid_discussion' });
+        if (discussAction === 'decide') {
+          return reply.code(403).send({ error: 'forbidden', message: 'device bridge cannot decide discussion options' });
+        }
+        if (!['list', 'start', 'get', 'speak', 'summarize'].includes(discussAction)) {
+          return reply.code(400).send({ error: 'invalid_discussion' });
+        }
+        if ((discussAction === 'get' || discussAction === 'speak' || discussAction === 'summarize') && !strField(raw.id, 64)) {
+          return reply.code(400).send({ error: 'invalid_discussion' });
+        }
+        return await callGroupTool(store, user, 'group_discuss', {
+          groupId, seatId, action: discussAction,
+          id: strField(raw.id, 64), text: typeof raw.text === 'string' ? raw.text.slice(0, 6000) : undefined,
+          question: raw.question, participants: raw.participants, summarizer: raw.summarizer,
+          minutes: raw.minutes, rounds: raw.rounds, clientMessageId: raw.clientMessageId,
+        });
       } catch (error) {
         const code = typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : null;
-        if (code) return reply.code(409).send({ error: code, message: (error as Error).message });
+        if (code) return reply.code(toolStatus(code)).send({ error: code, message: (error as Error).message });
         throw error;
       }
     }

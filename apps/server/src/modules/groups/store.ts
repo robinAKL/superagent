@@ -54,6 +54,9 @@ export interface Seat {
 /** Name-book entry for a removed seat that still authored messages — id + displayName only. */
 export type AuthorSeatName = { id: string; displayName: string };
 
+/** File carried on a group message (inline dataUrl for small images / chips). */
+export type MessageAttachment = { id: string; name: string; size: number; mimeType: string; dataUrl?: string };
+
 export interface Message {
   id: string;
   groupId: string;
@@ -68,6 +71,7 @@ export interface Message {
   replyToSeq: number | null;
   clientMessageId: string;
   action: MessageAction;
+  attachments?: MessageAttachment[];
   createdAt: string;
 }
 
@@ -93,7 +97,8 @@ export interface GroupTask {
 
 export interface NewTask { title: string; doneWhen: string; ownerSeatId: string | null; verifierSeatId: string | null; requiresPlanStart?: boolean; createdBySeatId: string | null }
 export type TaskEventKind = 'create' | 'claim' | 'submit' | 'verify' | 'plan_start';
-export interface TaskEvent { taskId: string; kind: TaskEventKind; actorSeatId: string | null; fromState: string | null; toState: string | null; detail: Record<string, unknown>; createdAt: string }
+/** eventId is a per-group monotonic seq (PG: group_task_events.id) for group_wait afterWork. */
+export interface TaskEvent { eventId: number; taskId: string; kind: TaskEventKind; actorSeatId: string | null; fromState: string | null; toState: string | null; detail: Record<string, unknown>; createdAt: string }
 /** A board change applied only if the task is still in `from` (refused or raced attempts change nothing). */
 export interface TaskTransition { from: TaskState; to: TaskState; kind: TaskEventKind; actorSeatId: string; ownerSeatId?: string; evidence?: TaskEvidence; verdict?: TaskVerdict }
 
@@ -108,7 +113,7 @@ export interface StartResult { message: Message; duplicate: boolean; /** null wh
 
 export interface NewGroup { kind?: GroupKind; name: string; purpose?: string; mode?: GroupMode; visibility?: Visibility; retentionDays?: number | null; createdBy: string }
 export type NewSeat = Omit<Seat, 'id' | 'groupId' | 'createdAt' | 'role' | 'wakeRules' | 'permissionMode' | 'deviceId' | 'workspacePath' | 'userId' | 'ownerUserId' | 'adapter'> & Partial<Pick<Seat, 'role' | 'wakeRules' | 'permissionMode' | 'deviceId' | 'workspacePath' | 'userId' | 'ownerUserId' | 'adapter'>>;
-export interface NewMessage { authorSeatId: string | null; kind?: MessageKind; action?: MessageAction; body: string; mentions: string[]; tags: string[]; replyToSeq: number | null; clientMessageId: string }
+export interface NewMessage { authorSeatId: string | null; kind?: MessageKind; action?: MessageAction; body: string; mentions: string[]; tags: string[]; replyToSeq: number | null; clientMessageId: string; attachments?: MessageAttachment[] }
 export interface AppendResult { message: Message; duplicate: boolean; task: GroupTask | null }
 export type GroupPatch = Partial<Pick<Group, 'name' | 'purpose' | 'mode' | 'leadSeatId' | 'visibility' | 'retentionDays'>>;
 
@@ -177,7 +182,7 @@ const newId = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, '').sl
 
 interface MemGroup {
   deleted?: boolean;
-  group: Group; seats: Map<string, Seat & { removed: boolean }>; messages: Message[]; tasks: GroupTask[]; events: TaskEvent[]; nextTaskNo: number; tenantId: string;
+  group: Group; seats: Map<string, Seat & { removed: boolean }>; messages: Message[]; tasks: GroupTask[]; events: TaskEvent[]; nextTaskNo: number; nextTaskEventId: number; tenantId: string;
   discussions: GroupDiscussion[]; discussionEvents: DiscussionEvent[]; nextDiscussionNo: number;
 }
 
@@ -193,7 +198,7 @@ export class MemoryGroupStore implements GroupStore {
       leadSeatId: null, visibility: input.visibility ?? 'private', retentionDays: input.retentionDays ?? null,
       createdBy: input.createdBy, createdAt: new Date().toISOString(), archivedAt: null, planStartedAt: null,
     };
-    this.groups.set(this.key(tenantId, group.id), { group, seats: new Map(), messages: [], tasks: [], events: [], nextTaskNo: 0, tenantId, discussions: [], discussionEvents: [], nextDiscussionNo: 0 });
+    this.groups.set(this.key(tenantId, group.id), { group, seats: new Map(), messages: [], tasks: [], events: [], nextTaskNo: 0, nextTaskEventId: 0, tenantId, discussions: [], discussionEvents: [], nextDiscussionNo: 0 });
     try {
       const seat = await this.addSeat(tenantId, group.id, creatorSeat);
       for (const agent of agents) await this.addSeat(tenantId, group.id, agent);
@@ -255,9 +260,18 @@ export class MemoryGroupStore implements GroupStore {
     const g = this.get(tenantId, groupId); if (!g || g.group.archivedAt) return null;
     const existing = g.messages.find((m) => m.clientMessageId === input.clientMessageId);
     if (existing) return { message: { ...existing }, duplicate: true };
-    const message: Message = { ...input, kind: input.kind ?? 'message', action: input.action ?? 'plain', id: newId('m'), groupId, seq: g.messages.length + 1, createdAt: new Date().toISOString() };
+    const message: Message = {
+      ...input,
+      kind: input.kind ?? 'message',
+      action: input.action ?? 'plain',
+      attachments: input.attachments ? input.attachments.map((a) => ({ ...a })) : [],
+      id: newId('m'),
+      groupId,
+      seq: g.messages.length + 1,
+      createdAt: new Date().toISOString(),
+    };
     g.messages.push(message);
-    return { message: { ...message }, duplicate: false };
+    return { message: { ...message, attachments: message.attachments?.map((a) => ({ ...a })) }, duplicate: false };
   }
   async appendWithTask(tenantId: string, groupId: string, input: NewMessage, task: NewTask | null) {
     const g = this.get(tenantId, groupId); if (!g || g.group.archivedAt) return null;
@@ -274,7 +288,7 @@ export class MemoryGroupStore implements GroupStore {
       sourceMessageSeq: saved.message.seq, createdAt: now, updatedAt: now,
     };
     g.tasks.push(created);
-    g.events.push({ taskId: created.id, kind: 'create', actorSeatId: task.createdBySeatId, fromState: null, toState: 'todo', detail: { sourceMessageSeq: saved.message.seq }, createdAt: now });
+    g.events.push({ eventId: ++g.nextTaskEventId, taskId: created.id, kind: 'create', actorSeatId: task.createdBySeatId, fromState: null, toState: 'todo', detail: { sourceMessageSeq: saved.message.seq }, createdAt: now });
     return { ...saved, task: { ...created } };
   }
   async listTasks(tenantId: string, groupId: string) { return (this.get(tenantId, groupId)?.tasks ?? []).map((t) => ({ ...t })); }
@@ -287,14 +301,14 @@ export class MemoryGroupStore implements GroupStore {
     if (tr.ownerSeatId) t.ownerSeatId = tr.ownerSeatId;
     if (tr.evidence) t.evidence = tr.evidence;
     if (tr.verdict) t.verdict = tr.verdict;
-    g.events.push({ taskId: id, kind: tr.kind, actorSeatId: tr.actorSeatId, fromState: tr.from, toState: tr.to, detail: eventDetail(tr), createdAt: now });
+    g.events.push({ eventId: ++g.nextTaskEventId, taskId: id, kind: tr.kind, actorSeatId: tr.actorSeatId, fromState: tr.from, toState: tr.to, detail: eventDetail(tr), createdAt: now });
     return { ...t };
   }
   async startPlan(tenantId: string, groupId: string, seatId: string) {
     const g = this.get(tenantId, groupId); if (!g || g.group.archivedAt) return null;
     if (!g.group.planStartedAt) {
       g.group.planStartedAt = new Date().toISOString();
-      g.events.push({ taskId: '-', kind: 'plan_start', actorSeatId: seatId, fromState: null, toState: null, detail: {}, createdAt: g.group.planStartedAt });
+      g.events.push({ eventId: ++g.nextTaskEventId, taskId: '-', kind: 'plan_start', actorSeatId: seatId, fromState: null, toState: null, detail: {}, createdAt: g.group.planStartedAt });
     }
     return { ...g.group };
   }
@@ -363,8 +377,8 @@ function seatDefaults(input: NewSeat): Omit<Seat, 'id' | 'groupId' | 'createdAt'
 
 const GROUP_COLS = `id, kind, name, purpose, mode, lead_seat_id, visibility, retention_days, created_by, created_at, archived_at, plan_started_at`;
 const SEAT_COLS = `id, group_id, kind, user_id, owner_user_id, device_id, adapter, workspace_path, display_name, role, wake_rules, permission_mode, legacy_employee_id, created_at`;
-const MSG_COLS = `id, group_id, seq, author_seat_id, kind, body, mentions, tags, reply_to_seq, client_message_id, action, created_at`;
-const MSG_COLS_NAMED = `m.id, m.group_id, m.seq, m.author_seat_id, m.kind, m.body, m.mentions, m.tags, m.reply_to_seq, m.client_message_id, m.action, m.created_at, s.display_name AS author_display_name`;
+const MSG_COLS = `id, group_id, seq, author_seat_id, kind, body, mentions, tags, reply_to_seq, client_message_id, action, attachments, created_at`;
+const MSG_COLS_NAMED = `m.id, m.group_id, m.seq, m.author_seat_id, m.kind, m.body, m.mentions, m.tags, m.reply_to_seq, m.client_message_id, m.action, m.attachments, m.created_at, s.display_name AS author_display_name`;
 const TASK_COLS = `id, group_id, title, done_when, owner_seat_id, verifier_seat_id, state, evidence, verdict, requires_plan_start, created_by_seat_id, source_message_seq, created_at, updated_at`;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -378,11 +392,19 @@ const toSeat = (r: any): Seat => ({
   id: r.id, groupId: r.group_id, kind: r.kind, userId: r.user_id, ownerUserId: r.owner_user_id, deviceId: r.device_id, adapter: r.adapter,
   workspacePath: r.workspace_path, displayName: r.display_name, role: r.role, wakeRules: r.wake_rules, permissionMode: r.permission_mode, createdAt: iso(r.created_at)!,
 });
+const toAttachments = (value: unknown): MessageAttachment[] => {
+  if (!Array.isArray(value)) return [];
+  return value.filter((a): a is MessageAttachment => !!a && typeof a === 'object' && typeof (a as MessageAttachment).id === 'string'
+    && typeof (a as MessageAttachment).name === 'string' && typeof (a as MessageAttachment).size === 'number'
+    && typeof (a as MessageAttachment).mimeType === 'string');
+};
 const toMessage = (r: any): Message => ({
   id: r.id, groupId: r.group_id, seq: Number(r.seq), authorSeatId: r.author_seat_id,
   authorDisplayName: r.author_display_name ?? null,
   kind: r.kind, body: r.body, mentions: r.mentions, tags: r.tags,
-  replyToSeq: r.reply_to_seq == null ? null : Number(r.reply_to_seq), clientMessageId: r.client_message_id, action: r.action, createdAt: iso(r.created_at)!,
+  replyToSeq: r.reply_to_seq == null ? null : Number(r.reply_to_seq), clientMessageId: r.client_message_id, action: r.action,
+  attachments: toAttachments(r.attachments),
+  createdAt: iso(r.created_at)!,
 });
 const toTask = (r: any): GroupTask => ({
   id: r.id, groupId: r.group_id, title: r.title, doneWhen: r.done_when, ownerSeatId: r.owner_seat_id, verifierSeatId: r.verifier_seat_id, state: r.state,
@@ -390,7 +412,8 @@ const toTask = (r: any): GroupTask => ({
   sourceMessageSeq: r.source_message_seq == null ? null : Number(r.source_message_seq), createdAt: iso(r.created_at)!, updatedAt: iso(r.updated_at)!,
 });
 const toEvent = (r: any): TaskEvent => ({
-  taskId: r.task_id, kind: r.kind, actorSeatId: r.actor_seat_id, fromState: r.from_state, toState: r.to_state, detail: r.detail, createdAt: iso(r.created_at)!,
+  eventId: Number(r.id), taskId: r.task_id, kind: r.kind, actorSeatId: r.actor_seat_id, fromState: r.from_state, toState: r.to_state,
+  detail: r.detail ?? {}, createdAt: iso(r.created_at)!,
 });
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
@@ -548,6 +571,7 @@ export class PgGroupStore implements GroupStore {
          WHERE tenant_id = $1 AND id = $2 AND archived_at IS NULL AND plan_started_at IS NULL RETURNING ${GROUP_COLS}`, [tenantId, groupId, seatId]);
       if (r.rows[0]) {
         await c.query(`INSERT INTO group_task_events (tenant_id, group_id, task_id, kind, actor_seat_id) VALUES ($1,$2,'-','plan_start',$3)`, [tenantId, groupId, seatId]);
+        await c.query('SELECT pg_notify($1, $2)', [GROUP_EVENTS_CHANNEL, JSON.stringify({ t: tenantId, g: groupId, plan_start: true })]);
         return toGroup(r.rows[0]);
       }
       const g = await c.query(`SELECT ${GROUP_COLS} FROM groups WHERE tenant_id = $1 AND id = $2 AND archived_at IS NULL`, [tenantId, groupId]);
@@ -555,7 +579,7 @@ export class PgGroupStore implements GroupStore {
     });
   }
   async listTaskEvents(tenantId: string, groupId: string) {
-    const r = await this.pool.query(`SELECT task_id, kind, actor_seat_id, from_state, to_state, detail, created_at FROM group_task_events WHERE tenant_id = $1 AND group_id = $2 ORDER BY id`, [tenantId, groupId]);
+    const r = await this.pool.query(`SELECT id, task_id, kind, actor_seat_id, from_state, to_state, detail, created_at FROM group_task_events WHERE tenant_id = $1 AND group_id = $2 ORDER BY id`, [tenantId, groupId]);
     return r.rows.map(toEvent);
   }
   async listMessages(tenantId: string, groupId: string, afterSeq: number, limit: number) {
@@ -676,9 +700,9 @@ async function appendIn(c: pg.PoolClient, tenantId: string, groupId: string, inp
   }
   const seq = Number(bumped.rows[0].next_seq);
   const r = await c.query(
-    `INSERT INTO group_messages (tenant_id, group_id, seq, id, author_seat_id, kind, body, mentions, tags, reply_to_seq, client_message_id, action)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12) RETURNING ${MSG_COLS}`,
-    [tenantId, groupId, seq, newId('m'), input.authorSeatId, input.kind ?? 'message', input.body, JSON.stringify(input.mentions), JSON.stringify(input.tags), input.replyToSeq, input.clientMessageId, input.action ?? 'plain'],
+    `INSERT INTO group_messages (tenant_id, group_id, seq, id, author_seat_id, kind, body, mentions, tags, reply_to_seq, client_message_id, action, attachments)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13::jsonb) RETURNING ${MSG_COLS}`,
+    [tenantId, groupId, seq, newId('m'), input.authorSeatId, input.kind ?? 'message', input.body, JSON.stringify(input.mentions), JSON.stringify(input.tags), input.replyToSeq, input.clientMessageId, input.action ?? 'plain', JSON.stringify(input.attachments ?? [])],
   );
   await c.query('SELECT pg_notify($1, $2)', [GROUP_EVENTS_CHANNEL, JSON.stringify({ t: tenantId, g: groupId, s: seq })]);
   return { message: toMessage(r.rows[0]), duplicate: false };
