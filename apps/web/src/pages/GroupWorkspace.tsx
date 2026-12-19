@@ -5,6 +5,7 @@ import { useLang } from '../i18n';
 import { groups, action, roomData, type Group, type Room, type Seat, type Task, type Args } from './groupClient';
 import { Avatar, Thread, Ticket, type Run, type Words } from './GroupThread';
 import { GroupDocs } from './GroupDocs';
+import { GroupComposer } from './GroupComposer';
 import './groupWorkspace.css';
 import { EmployeePicker, GroupSettings } from './GroupDialogs';
 
@@ -761,44 +762,17 @@ function Conversation({ id, t, modes, updated }: {
         ) : (
           tab === 'chat' &&
           me && (
-            <form className="gw-compose" onSubmit={submit}>
-              {reply && (
-                <button className="gw-link" type="button" onClick={() => quote(undefined)}>
-                  {t('取消回复', 'Cancel reply')} #{reply}
-                </button>
-              )}
-              <textarea
-                disabled={busy}
-                ref={draft}
-                value={text}
-                onChange={(e) => write(e.target.value)}
-                maxLength={32000}
-                placeholder={t('输入消息，@ 提及群成员', 'Message the group or @mention a member')}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    e.currentTarget.form?.requestSubmit();
-                  }
-                }}
-              />
-              <div className="gw-row">
-                <select
-                  aria-label={t('提及成员', 'Mention a member')}
-                  value=""
-                  onChange={(e) => mention(e.target.value)}
-                >
-                  <option value="">@ {t('提及', 'Mention')}</option>
-                  {seats
-                    .filter((s) => s.id !== me.id)
-                    .map((s) => (
-                      <option key={s.id}>{s.displayName}</option>
-                    ))}
-                </select>
-                <button className="btn primary" disabled={busy || !text.trim()}>
-                  {t('发送', 'Send')}
-                </button>
-              </div>
-            </form>
+            <GroupComposer
+              t={t}
+              text={text}
+              write={write}
+              busy={busy}
+              people={seats.filter((s) => s.id !== me.id)}
+              reply={reply}
+              cancelReply={() => quote(undefined)}
+              onSubmit={submit}
+              draft={draft}
+            />
           )
         )}
       </div>
